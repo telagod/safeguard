@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { httpStatusTone } from "@/lib/status";
-import { cn, copyText } from "@/lib/utils";
+import { cn, copyText, mapOccurrences } from "@/lib/utils";
 
 function StartLine({ line }: { line: string }) {
   // Recorded response heads are "HTTP <status>" without a version (traffic.go).
@@ -189,22 +189,26 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
           selection.addRange(range);
         }}
       >
-        {lines.map((line, index) => (
-          <div
-            key={`${index}-${line}`}
-            data-line={index + 1}
-            className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
-          >
-            <code
-              className={cn(
-                "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
-                wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
-              )}
+        {mapOccurrences(
+          lines,
+          (line) => line,
+          (line, key, index) => (
+            <div
+              key={key}
+              data-line={index + 1}
+              className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
             >
-              {renderLine(line, index)}
-            </code>
-          </div>
-        ))}
+              <code
+                className={cn(
+                  "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
+                  wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
+                )}
+              >
+                {renderLine(line, index)}
+              </code>
+            </div>
+          ),
+        )}
       </div>
     </div>
   );

@@ -1196,6 +1196,9 @@ function ChatView({
     }
   }
 
+  const loadingHistory = !historyLoaded && messages.length === 0;
+  const emptyHistory = historyLoaded && messages.length === 0 && !running;
+
   return (
     <SideQuestionWorkspace side={side} label={agent?.name ?? conv.agent_key} composerLayout="inline">
       <div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1275,9 +1278,11 @@ function ChatView({
                     </Badge>
                   )}
                 </>
-              ) : linkedFindingFailed ? (
-                <span className="text-muted-foreground">{t("Linked finding is no longer available")}</span>
-              ) : null}
+              ) : (
+                linkedFindingFailed && (
+                  <span className="text-muted-foreground">{t("Linked finding is no longer available")}</span>
+                )
+              )}
               {conv.finding_context_key && (
                 <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
                   <KeyRoundIcon className="size-2.5" />
@@ -1370,10 +1375,9 @@ function ChatView({
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
             <div className="mx-auto w-full min-w-0 max-w-4xl px-3 py-3 sm:px-5 sm:py-4" ref={contentRef}>
-              {!historyLoaded && messages.length === 0 ? (
-                <ChatTranscriptSkeleton />
-              ) : messages.length === 0 && !running ? (
-                conv.finding_id ? (
+              {loadingHistory && <ChatTranscriptSkeleton />}
+              {emptyHistory &&
+                (conv.finding_id ? (
                   <div className="mx-auto flex max-w-2xl flex-col items-center gap-4 py-10 text-center">
                     <div className="space-y-1">
                       <p className="text-sm font-medium text-foreground">
@@ -1437,8 +1441,8 @@ function ChatView({
                   <div className="text-muted-foreground py-10 text-center text-sm">
                     {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
                   </div>
-                )
-              ) : (
+                ))}
+              {!loadingHistory && !emptyHistory && (
                 <>
                   {hasMore && (
                     <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
@@ -2361,6 +2365,67 @@ export default function ChatPage() {
     onShowMore: () => dispatch({ type: "moreConversationsShown" }),
   };
 
+  const waitingForSelection = selectedId !== null && !convsLoaded;
+  let workspace: React.ReactNode;
+  if (selected) {
+    workspace = (
+      <ChatView
+        key={selected.id}
+        conv={selected}
+        agents={agents}
+        profiles={profiles}
+        initial={pendingByConv[selected.id]}
+        headerLeft={headerLeft}
+        headerQuickNew={headerQuickNew}
+        onTitleMaybeChanged={reloadConvs}
+        onConvUpdated={reloadConvs}
+        onConversationStarted={(nextConv) => {
+          dispatch({ type: "conversationStarted", conversation: nextConv });
+          selectConversation(nextConv.id);
+        }}
+      />
+    );
+  } else if (waitingForSelection || sourceRequested) {
+    workspace = (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
+          <div className="flex items-center gap-2">
+            {headerLeft}
+            <Bot className="text-muted-foreground size-4 shrink-0" />
+            <span className="truncate text-sm font-medium">{t("Conversations")}</span>
+          </div>
+          {headerQuickNew}
+        </div>
+        {waitingForSelection ? (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <ChatTranscriptSkeleton />
+          </div>
+        ) : (
+          <div role="status" className="text-muted-foreground p-6 text-sm">
+            {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
+          </div>
+        )}
+      </div>
+    );
+  } else {
+    workspace = (
+      <DraftChat
+        agents={chatAgents}
+        profiles={profiles}
+        defaultAgentKey={agentFilter}
+        headerLeft={headerLeft}
+        onStarted={(c, pending) => {
+          // Insert the new conversation immediately so `selected` resolves to
+          // it on this render (switching to ChatView right away, before the
+          // async reloadConvs lands); reloadConvs then reconciles titles etc.
+          dispatch({ type: "conversationStarted", conversation: c, pending });
+          setSelectedId(c.id);
+          void reloadConvs();
+        }}
+      />
+    );
+  }
+
   return (
     <div
       data-content-padding="false"
@@ -2379,68 +2444,7 @@ export default function ChatPage() {
         )}
 
         {/* right: active chat or draft workspace */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {selected ? (
-            <ChatView
-              key={selected.id}
-              conv={selected}
-              agents={agents}
-              profiles={profiles}
-              initial={pendingByConv[selected.id]}
-              headerLeft={headerLeft}
-              headerQuickNew={headerQuickNew}
-              onTitleMaybeChanged={reloadConvs}
-              onConvUpdated={reloadConvs}
-              onConversationStarted={(nextConv) => {
-                dispatch({ type: "conversationStarted", conversation: nextConv });
-                selectConversation(nextConv.id);
-              }}
-            />
-          ) : selectedId !== null && !convsLoaded ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
-                <div className="flex items-center gap-2">
-                  {headerLeft}
-                  <Bot className="text-muted-foreground size-4 shrink-0" />
-                  <span className="truncate text-sm font-medium">{t("Conversations")}</span>
-                </div>
-                {headerQuickNew}
-              </div>
-              <div className="min-h-0 flex-1 overflow-auto">
-                <ChatTranscriptSkeleton />
-              </div>
-            </div>
-          ) : sourceRequested ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 sm:px-4">
-                <div className="flex items-center gap-2">
-                  {headerLeft}
-                  <Bot className="text-muted-foreground size-4 shrink-0" />
-                  <span className="truncate text-sm font-medium">{t("Conversations")}</span>
-                </div>
-                {headerQuickNew}
-              </div>
-              <div role="status" className="text-muted-foreground p-6 text-sm">
-                {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
-              </div>
-            </div>
-          ) : (
-            <DraftChat
-              agents={chatAgents}
-              profiles={profiles}
-              defaultAgentKey={agentFilter}
-              headerLeft={headerLeft}
-              onStarted={(c, pending) => {
-                // Insert the new conversation immediately so `selected` resolves to
-                // it on this render (switching to ChatView right away, before the
-                // async reloadConvs lands); reloadConvs then reconciles titles etc.
-                dispatch({ type: "conversationStarted", conversation: c, pending });
-                setSelectedId(c.id);
-                void reloadConvs();
-              }}
-            />
-          )}
-        </div>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{workspace}</div>
       </div>
 
       {/* mobile & tablet slide-over conversation drawer */}

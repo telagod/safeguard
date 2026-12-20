@@ -48,6 +48,75 @@ export function HighPriorityAssetsPanel({
   ] as const;
   const scoring = t("How priorities are calculated");
 
+  function renderAssets() {
+    if (read.error)
+      return (
+        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
+          {snapshotLabel(read)}
+          <Button size="xs" variant="outline" disabled={loading} onClick={() => void read.refresh()}>
+            {t("Retry")}
+          </Button>
+        </div>
+      );
+    if (!data) return <div className="text-muted-foreground py-6 text-center text-xs">{t("Loading…")}</div>;
+    if (assets.length === 0)
+      return (
+        <div className="text-muted-foreground flex flex-col items-center gap-1 py-6 text-center text-xs">
+          <ShieldAlertIcon className="size-5 opacity-40" />
+          <span>{t("No pending P0/P1 exposure surfaces")}</span>
+        </div>
+      );
+    return (
+      <div className="divide-y rounded-md border">
+        {assets.slice(0, 6).map((a) => {
+          const tier = priorityTierForScore(a.priority_tier, a.triage_score);
+          const cat = surfaceCategoryMeta(a.triage_category);
+          const target = a.target || `#${a.id}`;
+          return (
+            <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+              <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
+                <Badge variant="outline" className={cn("shrink-0 font-mono text-[10px]", priorityTierClass(tier))}>
+                  {tier} · {a.triage_score ?? 0}
+                </Badge>
+                <Badge variant="secondary" className="shrink-0 text-[10px]">
+                  {cat.label}
+                </Badge>
+                <Link
+                  prefetch={false}
+                  className="min-w-0 max-w-full flex-1 basis-24 truncate font-mono font-medium underline-offset-4 hover:underline"
+                  title={target}
+                  href={
+                    hitHref({ kind: "asset", id: String(a.id), asset_type: a.type, label: target }) ??
+                    "/function/assets"
+                  }
+                >
+                  {target}
+                </Link>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {a.status_code != null && (
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {a.status_code}
+                  </Badge>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={busyId !== null || loading}
+                  onClick={() => void markDone(a.id)}
+                >
+                  <CheckIcon className="mr-1 size-3" />
+                  {t("Done")}
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <Card className="min-w-0 gap-3 rounded-lg p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -99,69 +168,7 @@ export function HighPriorityAssetsPanel({
         </div>
       </div>
 
-      {read.error ? (
-        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-destructive">
-          {snapshotLabel(read)}
-          <Button size="xs" variant="outline" disabled={loading} onClick={() => void read.refresh()}>
-            {t("Retry")}
-          </Button>
-        </div>
-      ) : !data ? (
-        <div className="text-muted-foreground py-6 text-center text-xs">{t("Loading…")}</div>
-      ) : assets.length === 0 ? (
-        <div className="text-muted-foreground flex flex-col items-center gap-1 py-6 text-center text-xs">
-          <ShieldAlertIcon className="size-5 opacity-40" />
-          <span>{t("No pending P0/P1 exposure surfaces")}</span>
-        </div>
-      ) : (
-        <div className="divide-y rounded-md border">
-          {assets.slice(0, 6).map((a) => {
-            const tier = priorityTierForScore(a.priority_tier, a.triage_score);
-            const cat = surfaceCategoryMeta(a.triage_category);
-            const target = a.target || `#${a.id}`;
-            return (
-              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
-                  <Badge variant="outline" className={cn("shrink-0 font-mono text-[10px]", priorityTierClass(tier))}>
-                    {tier} · {a.triage_score ?? 0}
-                  </Badge>
-                  <Badge variant="secondary" className="shrink-0 text-[10px]">
-                    {cat.label}
-                  </Badge>
-                  <Link
-                    prefetch={false}
-                    className="min-w-0 max-w-full flex-1 basis-24 truncate font-mono font-medium underline-offset-4 hover:underline"
-                    title={target}
-                    href={
-                      hitHref({ kind: "asset", id: String(a.id), asset_type: a.type, label: target }) ??
-                      "/function/assets"
-                    }
-                  >
-                    {target}
-                  </Link>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {a.status_code != null && (
-                    <Badge variant="outline" className="font-mono text-[10px]">
-                      {a.status_code}
-                    </Badge>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-[11px]"
-                    disabled={busyId !== null || loading}
-                    onClick={() => void markDone(a.id)}
-                  >
-                    <CheckIcon className="mr-1 size-3" />
-                    {t("Done")}
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {renderAssets()}
     </Card>
   );
 }

@@ -260,8 +260,14 @@ function nodeStroke(d: G6NodeDatum): string {
 // ---------------------------------------------------------------------------
 // Drawers: asset nodes show details; fold nodes show the hidden list + "Show more".
 // ---------------------------------------------------------------------------
-function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
-  if (children === undefined || children === null || children === "") return null;
+function TestStatus({ node }: { node: CoverageGraphNode }) {
+  if (!node.in_scope) return <span className="text-neutral-400">{t("Out of scope (connecting node)")}</span>;
+  if (!node.tested) return <span className="text-neutral-500">{t("No linked observations")}</span>;
+  return <span className="text-emerald-600 dark:text-emerald-400">{t("Linked to observations")}</span>;
+}
+
+function DetailRow({ label, children }: { label: string; children?: React.ReactNode }) {
+  if (children == null || children === "") return null;
   return (
     <div className="flex items-start gap-3 py-1 text-sm">
       <span className="text-muted-foreground w-16 shrink-0">{label}</span>
@@ -358,15 +364,7 @@ function AssetSheet({
                   <h4 className="text-muted-foreground mb-1 text-xs font-medium">{t("Properties")}</h4>
                   <DetailRow label={t("Type")}>{meta.label}</DetailRow>
                   <DetailRow label={t("Test status")}>
-                    {node.in_scope ? (
-                      node.tested ? (
-                        <span className="text-emerald-600 dark:text-emerald-400">{t("Linked to observations")}</span>
-                      ) : (
-                        <span className="text-neutral-500">{t("No linked observations")}</span>
-                      )
-                    ) : (
-                      <span className="text-neutral-400">{t("Out of scope (connecting node)")}</span>
-                    )}
+                    <TestStatus node={node} />
                   </DetailRow>
                   <DetailRow label={t("Domain")}>{node.domain}</DetailRow>
                   <DetailRow label={t("Root domain")}>{node.root_domain}</DetailRow>
@@ -515,7 +513,10 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const sig = React.useMemo(
     () =>
       `${renderNodes
-        .map((n) => `${n.key}:${n.fold ? "f" : n.node.tested ? "t" : "u"}`)
+        .map((n) => {
+          if (n.fold) return `${n.key}:f`;
+          return `${n.key}:${n.node.tested ? "t" : "u"}`;
+        })
         .sort()
         .join(",")}|${renderEdges.length}`,
     [renderNodes, renderEdges],

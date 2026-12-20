@@ -287,7 +287,8 @@ export default function NotifyPage() {
             }
           : { notify_revision: meta.settings_revision, notify_enabled: on },
       );
-      toast.success(on === undefined ? t("Saved") : on ? t("Push enabled") : t("Push paused"));
+      if (on === undefined) toast.success(t("Saved"));
+      else toast.success(on ? t("Push enabled") : t("Push paused"));
       await loadMeta(on === undefined ? "save" : "toggle");
     } catch (e) {
       if (e instanceof ApiError && e.status === 412) {
@@ -306,6 +307,14 @@ export default function NotifyPage() {
   const fields = CHANNEL_FIELDS[form.kind] ?? [];
   const secretKeys = new Set(meta?.kinds.find((k) => k.kind === form.kind)?.secret_keys ?? []);
   const defaultRate = meta?.kinds.find((k) => k.kind === form.kind)?.default_rate_per_min ?? 0;
+
+  function rateLimitHelp() {
+    if (!rateValid) return t("Enter a whole number from 0 to 2147483647.");
+    if (editing) return t("Leave blank to keep the saved limit. Zero removes the limit.");
+    return t(
+      "Leave empty to use the channel default; 0 means no limit. Going over the limit never drops messages, only delays them.",
+    );
+  }
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-4 [overflow-wrap:anywhere] md:gap-6">
@@ -737,13 +746,7 @@ export default function NotifyPage() {
                   id="n-rate-help"
                   className={rateValid ? "text-muted-foreground text-xs" : "text-destructive text-xs"}
                 >
-                  {rateValid
-                    ? editing
-                      ? t("Leave blank to keep the saved limit. Zero removes the limit.")
-                      : t(
-                          "Leave empty to use the channel default; 0 means no limit. Going over the limit never drops messages, only delays them.",
-                        )
-                    : t("Enter a whole number from 0 to 2147483647.")}
+                  {rateLimitHelp()}
                 </p>
               </div>
 

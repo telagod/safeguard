@@ -322,6 +322,11 @@ export function LocalizationChoice({
   const optedIn = eligible && localize;
   const descriptionId = React.useId();
   const consentId = React.useId();
+  function generateLabel() {
+    if (generating) return t("Generating…");
+    if (optedIn) return t("Send and generate once");
+    return t("Generate locally");
+  }
   return (
     <div className="min-w-0 space-y-2 rounded-md border p-3 text-xs leading-relaxed">
       <div className="flex min-w-0 items-start gap-2">
@@ -360,7 +365,7 @@ export function LocalizationChoice({
         onClick={onGenerate}
         disabled={disabled}
       >
-        {generating ? t("Generating…") : optedIn ? t("Send and generate once") : t("Generate locally")}
+        {generateLabel()}
       </Button>
       {notice && <p role="status">{notice}</p>}
     </div>

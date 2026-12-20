@@ -21,6 +21,7 @@ import { VerifiersRadarPanel } from "@/components/verifiers-radar-panel";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { isJsonObject } from "@/lib/json-object";
 import type { Agent, Tool } from "@/lib/types";
 
 import {
@@ -30,99 +31,13 @@ import {
   type ExecState,
   initialCustomToolDialogState,
 } from "./_state/custom-tool-dialog.reducer";
-import { createToolEditorState, type ParamRow, toolEditorReducer } from "./_state/tool-editor.reducer";
+import { createToolEditorState, toolEditorReducer } from "./_state/tool-editor.reducer";
+import { applyParameterRows, parameterRows } from "./_state/tool-parameters";
 import { initialToolsPageState, toolsPageReducer } from "./_state/tools-page.reducer";
 
 // Traffic tools are host tools gated by the global traffic capture switch: bindable, but
 // only usable when capture is on. Keep in sync with traffic.SeedToolMetas.
 const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function toRows(schema: Record<string, any>): ParamRow[] {
-  const props = (schema?.properties ?? {}) as Record<string, Record<string, unknown>>;
-  const required = new Set<string>((schema?.required as string[]) ?? []);
-  const rows: ParamRow[] = [];
-  for (const [name, p] of Object.entries(props)) {
-    const type = String(p?.type ?? "");
-    const hasDefault = p != null && "default" in p && (p as Record<string, unknown>).default != null;
-    rows.push({
-      name,
-      type,
-      required: required.has(name),
-      description: String(p?.description ?? ""),
-      defaultStr: hasDefault ? String((p as Record<string, unknown>).default) : "",
-      scalar: ["string", "integer", "number", "boolean"].includes(type),
-    });
-    // Expand items.properties for array params so sub-fields are editable.
-    if (type === "array") {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const itemProps = (p as any)?.items?.properties as Record<string, Record<string, unknown>> | undefined;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const itemRequired = new Set<string>(((p as any)?.items?.required as string[]) ?? []);
-      if (itemProps) {
-        for (const [subName, subP] of Object.entries(itemProps)) {
-          const subType = String((subP as Record<string, unknown>)?.type ?? "");
-          const subHasDefault = subP != null && "default" in subP && subP.default != null;
-          rows.push({
-            name: subName,
-            type: subType,
-            required: itemRequired.has(subName),
-            description: String(subP?.description ?? ""),
-            defaultStr: subHasDefault ? String(subP.default) : "",
-            scalar: ["string", "integer", "number", "boolean"].includes(subType),
-            parentKey: name,
-          });
-        }
-      }
-    }
-  }
-  return rows;
-}
-
-// coerceDefault turns the edited default string back into a typed JSON value, or
-// undefined to drop the "default" key entirely.
-function coerceDefault(type: string, raw: string): unknown {
-  const s = raw.trim();
-  if (s === "") return undefined;
-  if (type === "integer" || type === "number") {
-    const n = Number(s);
-    return Number.isNaN(n) ? undefined : n;
-  }
-  if (type === "boolean") return s === "true";
-  return raw;
-}
-
-// applyRows writes edited rows back into a deep-copied schema (structure untouched).
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function applyRows(schema: Record<string, any>, rows: ParamRow[]): Record<string, any> {
-  const next = structuredClone(schema ?? {});
-  const props = (next.properties ?? {}) as Record<string, Record<string, unknown>>;
-  for (const r of rows) {
-    if (r.parentKey) {
-      // Sub-field of an array param's items.properties
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const parent = props[r.parentKey] as any;
-      const subP = parent?.items?.properties?.[r.name] as Record<string, unknown> | undefined;
-      if (!subP) continue;
-      subP.description = r.description;
-      if (r.scalar) {
-        const dv = coerceDefault(r.type, r.defaultStr);
-        if (dv === undefined) delete subP.default;
-        else subP.default = dv;
-      }
-    } else {
-      const p = props[r.name];
-      if (!p) continue;
-      p.description = r.description;
-      if (r.scalar) {
-        const dv = coerceDefault(r.type, r.defaultStr);
-        if (dv === undefined) delete p.default;
-        else p.default = dv;
-      }
-    }
-  }
-  return next;
-}
 
 // ToolEditor is the full edit form for one tool, rendered inside the drawer.
 function ToolEditor({
@@ -140,18 +55,25 @@ function ToolEditor({
 }) {
   // traffic tools can't be bound/enabled until the global traffic capture switch is on.
   const trafficGated = TRAFFIC_TOOL_KEYS.has(tool.key) && !captureOn;
+  const initialRows = React.useMemo(() => parameterRows(tool.schema), [tool.schema]);
   const [state, dispatch] = React.useReducer(toolEditorReducer, tool, (initial) =>
-    createToolEditorState(initial, toRows(initial.schema)),
+    createToolEditorState(initial, initialRows ?? []),
   );
   const { description, bound, enabled, rows } = state.form;
   const saving = state.requests.save.pending;
 
   async function save() {
+    if (initialRows === null) return;
     dispatch({ type: "request/started", key: "save" });
     try {
+      const schema = applyParameterRows(tool.schema, rows);
+      if (!schema) {
+        toast.error(t("Invalid parameter JSON Schema"));
+        return;
+      }
       await api.saveTool(tool.key, {
         description,
-        schema: applyRows(tool.schema, rows),
+        schema,
         agents: bound,
         enabled,
       });
@@ -244,10 +166,17 @@ function ToolEditor({
           <Label className="text-muted-foreground text-xs">
             {t("Parameters (name / type / required are read-only; description and default are editable)")}
           </Label>
-          {rows.length === 0 && <span className="text-muted-foreground text-xs">{t("(no parameters)")}</span>}
+          {initialRows === null && (
+            <span role="alert" className="text-destructive text-xs">
+              {t("Invalid parameter JSON Schema")}
+            </span>
+          )}
+          {initialRows !== null && rows.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no parameters)")}</span>
+          )}
           {rows.map((r, i) => (
             <div
-              key={(r.parentKey ?? "") + "." + r.name}
+              key={JSON.stringify([r.parentKey, r.name])}
               className={
                 r.parentKey ? "border-l-2 border-muted ml-3 pl-3 grid gap-2 py-2" : "grid gap-2 rounded-md border p-3"
               }
@@ -292,7 +221,7 @@ function ToolEditor({
 
       <Separator className="mt-4" />
       <div className="flex flex-wrap gap-2 p-4">
-        <Button size="sm" onClick={save} disabled={saving}>
+        <Button size="sm" onClick={save} disabled={saving || initialRows === null}>
           <SaveIcon /> {t("Save")}
         </Button>
         <Button size="sm" variant="outline" onClick={reset}>
@@ -540,6 +469,11 @@ export default function ToolsPage() {
 
 // ---- custom tool editor ----
 
+function customToolTitle(edit: Tool | "new" | null) {
+  if (edit === "new") return t("Create custom tool");
+  return t("Edit {key}", { key: edit?.key ?? "" });
+}
+
 function CustomToolDialog({
   edit,
   agents,
@@ -592,6 +526,7 @@ function CustomToolDialog({
   }
 
   async function save() {
+    if (edit === null) return;
     if (isNew && !/^[a-z][a-z0-9_]*$/.test(key.trim())) {
       toast.error(t("key must start with a lowercase letter and contain only lowercase letters/digits/underscores"));
       return;
@@ -599,7 +534,12 @@ function CustomToolDialog({
     let schema: Record<string, unknown> = {};
     if (schemaText.trim()) {
       try {
-        schema = JSON.parse(schemaText);
+        const parsed: unknown = JSON.parse(schemaText);
+        if (!isJsonObject(parsed)) {
+          toast.error(t("Invalid parameter JSON Schema"));
+          return;
+        }
+        schema = parsed;
       } catch {
         toast.error(t("Invalid parameter JSON Schema"));
         return;
@@ -614,8 +554,8 @@ function CustomToolDialog({
       }
     }
     if (kind === "http") {
-      const props = (schema as { properties?: Record<string, unknown> }).properties;
-      if (!props || Object.keys(props).length === 0) {
+      const props = schema.properties;
+      if (!isJsonObject(props) || Object.keys(props).length === 0) {
         toast.error(t("http tools must provide a parameter JSON Schema (with properties; cannot be empty)"));
         return;
       }
@@ -631,8 +571,8 @@ function CustomToolDialog({
       deferred: kind === "shell" ? false : deferred,
     };
     try {
-      if (isNew) await api.createCustomTool({ key: key.trim(), ...payload });
-      else await api.updateCustomTool(tool!.key, payload);
+      if (edit === "new") await api.createCustomTool({ key: key.trim(), ...payload });
+      else await api.updateCustomTool(edit.key, payload);
       toast.success(isNew ? t("Custom tool created") : t("Saved"));
       onSaved();
     } catch (e) {
@@ -690,7 +630,7 @@ function CustomToolDialog({
         className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
       >
         <SheetHeader className="px-4">
-          <SheetTitle>{isNew ? t("Create custom tool") : t("Edit {key}", { key: tool?.key ?? "" })}</SheetTitle>
+          <SheetTitle>{customToolTitle(edit)}</SheetTitle>
           <SheetDescription>
             {t(
               "shell = a bash environment declaration (name + description only, telling the model bash is available); command/script/http need an execution spec.",

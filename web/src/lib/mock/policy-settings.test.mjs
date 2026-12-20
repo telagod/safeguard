@@ -76,3 +76,18 @@ test("mock repair cannot override already valid settings", async () => {
   await assert.rejects(api.repairDispatch("f".repeat(64), { workers: 4 }), (e) => e.status === 412);
   assert.deepEqual(await api.dispatchSettings(), saved);
 });
+
+test("mock settings handle missing, malformed and non-object request bodies", async () => {
+  const { mockHandle } = await import("./handler.ts");
+  const defaults = { enabled: false, server: "", domain: "", token_set: false };
+  for (const body of [undefined, "not JSON", "null", "[]", "1", "false", '"text"']) {
+    assert.deepEqual(await mockHandle("PUT", "/settings/dnslog", body), defaults);
+  }
+  const fixture = JSON.stringify({ enabled: true, server: "test.invalid", domain: "test.invalid", token: "fixture" });
+  assert.deepEqual(await mockHandle("PUT", "/settings/dnslog", fixture), {
+    enabled: true,
+    server: "test.invalid",
+    domain: "test.invalid",
+    token_set: true,
+  });
+});

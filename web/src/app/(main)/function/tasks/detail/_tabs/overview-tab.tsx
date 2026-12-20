@@ -323,12 +323,16 @@ export function OverviewTab({
   const addScope = async () => {
     const value = scopeValueInput.trim();
     if (!value || unavailableScope || scopeBusy) return;
-    const effect =
-      scopeKind === "company"
-        ? t("Approval grants network access to the selected scope. Company grants use current members.")
-        : scopeKind === "root_domain" || scopeKind === "subdomain"
-          ? t("Includes this domain and its subdomains.")
-          : "";
+    function scopeEffect() {
+      if (scopeKind === "company") {
+        return t("Approval grants network access to the selected scope. Company grants use current members.");
+      }
+      if (scopeKind === "root_domain" || scopeKind === "subdomain") {
+        return t("Includes this domain and its subdomains.");
+      }
+      return "";
+    }
+    const effect = scopeEffect();
     if (
       !window.confirm(
         [`${t("Add scope to task #{id}", { id: taskId })} · ${scopeKind} · ${value}?`, effect]
@@ -495,17 +499,243 @@ export function OverviewTab({
     { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 },
   );
 
-  return (
-    <div className="flex min-w-0 flex-col">
-      {overviewError ? (
+  function renderOverviewStatus() {
+    if (overviewError) {
+      return (
         <p role="alert" className="mb-3 text-sm text-destructive">
           {t("Overview")} · {t("Unavailable")}
         </p>
-      ) : !task ? (
+      );
+    }
+    if (!task) {
+      return (
         <p role="status" className="mb-3 text-sm text-muted-foreground">
           {t("Loading…")}
         </p>
-      ) : null}
+      );
+    }
+    return null;
+  }
+
+  function renderGoals() {
+    if (goals.length > 0) {
+      return (
+        <div className="flex flex-col gap-1.5">
+          {goals.map((g) =>
+            editingGoalId === g.id ? (
+              <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+                <Input
+                  className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                  aria-label={t("Goal")}
+                  value={editText}
+                  onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveEditGoal(g);
+                    if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
+                  }}
+                  disabled={goalBusy}
+                  autoFocus
+                />
+                <Input
+                  className="h-7 w-full text-sm sm:w-32"
+                  placeholder={t("Weakness class (optional)")}
+                  value={editVuln}
+                  onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveEditGoal(g);
+                    if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
+                  }}
+                  disabled={goalBusy}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={goalBusy || !editText.trim()}
+                  aria-label={`${t("Save")} · ${g.text}`}
+                  onClick={() => void saveEditGoal(g)}
+                >
+                  <CheckIcon className="size-3.5 text-emerald-500" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={goalBusy}
+                  aria-label={`${t("Cancel")} · ${g.text}`}
+                  onClick={() => dispatch({ type: "goalEditCancelled" })}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+            ) : (
+              <div key={g.id} className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
+                <StatusBadge domain="goal" value={g.state} />
+                <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{g.text}</span>
+                {g.vulnclass && (
+                  <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                    {g.vulnclass}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={goalBusy}
+                  aria-label={`${t("Edit")} · ${g.text}`}
+                  onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
+                >
+                  <PencilIcon className="size-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={goalBusy}
+                  aria-label={`${t("Delete")} · ${g.text}`}
+                  onClick={() => void removeGoal(g)}
+                >
+                  <Trash2Icon className="size-3.5 text-red-500" />
+                </Button>
+              </div>
+            ),
+          )}
+        </div>
+      );
+    }
+    if (goalsRead === "ready") {
+      return (
+        <p className="text-muted-foreground text-sm">
+          {t("No goals yet. Once added, the planner dispatches exploration intents from them and judges completion.")}
+        </p>
+      );
+    }
+    return null;
+  }
+
+  function renderConstraints() {
+    if (constraints.length > 0) {
+      return (
+        <div className="flex flex-col gap-1.5">
+          {constraints.map((c) =>
+            editingConId === c.id ? (
+              <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+                <NativeSelect
+                  size="sm"
+                  aria-label={t("Type")}
+                  value={editConKind}
+                  onChange={(e) =>
+                    dispatch({
+                      type: "constraintEditorChanged",
+                      patch: { kind: e.target.value as TaskConstraint["kind"] },
+                    })
+                  }
+                >
+                  <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
+                  <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+                </NativeSelect>
+                <Input
+                  className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                  aria-label={t("Operation constraints")}
+                  value={editConText}
+                  onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveEditConstraint(c);
+                    if (e.key === "Escape") dispatch({ type: "constraintEditCancelled" });
+                  }}
+                  disabled={conBusy}
+                  autoFocus
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={conBusy || !editConText.trim()}
+                  aria-label={`${t("Save")} · ${c.text}`}
+                  onClick={() => void saveEditConstraint(c)}
+                >
+                  <CheckIcon className="size-3.5 text-emerald-500" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={conBusy}
+                  aria-label={`${t("Cancel")} · ${c.text}`}
+                  onClick={() => dispatch({ type: "constraintEditCancelled" })}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+            ) : (
+              <div key={c.id} className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
+                    c.kind === "allow"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-red-500/15 text-red-600 dark:text-red-400"
+                  }`}
+                >
+                  {c.kind === "allow" ? t("Allow") : t("Deny")}
+                </span>
+                <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{c.text}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={conBusy}
+                  aria-label={`${t("Edit")} · ${c.text}`}
+                  onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
+                >
+                  <PencilIcon className="size-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={conBusy}
+                  aria-label={`${t("Delete")} · ${c.text}`}
+                  onClick={() => void removeConstraint(c)}
+                >
+                  <Trash2Icon className="size-3.5 text-red-500" />
+                </Button>
+              </div>
+            ),
+          )}
+        </div>
+      );
+    }
+    if (constraintsRead === "ready") {
+      return (
+        <p className="text-muted-foreground text-sm">
+          {t(
+            "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
+          )}
+        </p>
+      );
+    }
+    return null;
+  }
+
+  function scopePlaceholder() {
+    if (scopeKind === "company") {
+      return t("Company name or id");
+    }
+    if (scopeKind === "ip" || scopeKind === "cidr") {
+      return t("e.g. 10.0.0.1 or 10.0.0.0/24");
+    }
+    if (scopeKind === "icp") {
+      return t("e.g. Beijing ICP No.12345678-1");
+    }
+    if (scopeKind === "keyword") {
+      return t("e.g. a company-name keyword");
+    }
+    return t("e.g. example.com");
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col">
+      {renderOverviewStatus()}
       <TaskProgress
         task={task}
         stats={data.stats}
@@ -623,98 +853,7 @@ export function OverviewTab({
           )}
           <SectionReadNotice state={goalsRead} retry={loadGoals} />
           {/* Goal list */}
-          {goals.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {goals.map((g) =>
-                editingGoalId === g.id ? (
-                  <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
-                    <Input
-                      className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-                      aria-label={t("Goal")}
-                      value={editText}
-                      onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { text: e.target.value } })}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
-                      }}
-                      disabled={goalBusy}
-                      autoFocus
-                    />
-                    <Input
-                      className="h-7 w-full text-sm sm:w-32"
-                      placeholder={t("Weakness class (optional)")}
-                      value={editVuln}
-                      onChange={(e) => dispatch({ type: "goalEditorChanged", patch: { vulnclass: e.target.value } })}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditGoal(g);
-                        if (e.key === "Escape") dispatch({ type: "goalEditCancelled" });
-                      }}
-                      disabled={goalBusy}
-                    />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy || !editText.trim()}
-                      aria-label={`${t("Save")} · ${g.text}`}
-                      onClick={() => void saveEditGoal(g)}
-                    >
-                      <CheckIcon className="size-3.5 text-emerald-500" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      aria-label={`${t("Cancel")} · ${g.text}`}
-                      onClick={() => dispatch({ type: "goalEditCancelled" })}
-                    >
-                      <XIcon className="size-3.5" />
-                    </Button>
-                  </div>
-                ) : (
-                  <div
-                    key={g.id}
-                    className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
-                  >
-                    <StatusBadge domain="goal" value={g.state} />
-                    <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{g.text}</span>
-                    {g.vulnclass && (
-                      <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">
-                        {g.vulnclass}
-                      </span>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      aria-label={`${t("Edit")} · ${g.text}`}
-                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      aria-label={`${t("Delete")} · ${g.text}`}
-                      onClick={() => void removeGoal(g)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
-                  </div>
-                ),
-              )}
-            </div>
-          ) : goalsRead === "ready" ? (
-            <p className="text-muted-foreground text-sm">
-              {t(
-                "No goals yet. Once added, the planner dispatches exploration intents from them and judges completion.",
-              )}
-            </p>
-          ) : null}
+          {renderGoals()}
         </div>
       </section>
       {/* Original task description and goal as supplied at creation. */}
@@ -781,17 +920,7 @@ export function OverviewTab({
               </NativeSelect>
               <Input
                 className="h-7 w-full text-sm sm:w-56"
-                placeholder={
-                  scopeKind === "company"
-                    ? t("Company name or id")
-                    : scopeKind === "ip" || scopeKind === "cidr"
-                      ? t("e.g. 10.0.0.1 or 10.0.0.0/24")
-                      : scopeKind === "icp"
-                        ? t("e.g. Beijing ICP No.12345678-1")
-                        : scopeKind === "keyword"
-                          ? t("e.g. a company-name keyword")
-                          : t("e.g. example.com")
-                }
+                placeholder={scopePlaceholder()}
                 aria-label={t("Test scope")}
                 value={scopeValueInput}
                 onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
@@ -935,104 +1064,7 @@ export function OverviewTab({
           )}
           <SectionReadNotice state={constraintsRead} retry={loadConstraints} />
           {/* Constraint list */}
-          {constraints.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {constraints.map((c) =>
-                editingConId === c.id ? (
-                  <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
-                    <NativeSelect
-                      size="sm"
-                      aria-label={t("Type")}
-                      value={editConKind}
-                      onChange={(e) =>
-                        dispatch({
-                          type: "constraintEditorChanged",
-                          patch: { kind: e.target.value as TaskConstraint["kind"] },
-                        })
-                      }
-                    >
-                      <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
-                      <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-                    </NativeSelect>
-                    <Input
-                      className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-                      aria-label={t("Operation constraints")}
-                      value={editConText}
-                      onChange={(e) => dispatch({ type: "constraintEditorChanged", patch: { text: e.target.value } })}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void saveEditConstraint(c);
-                        if (e.key === "Escape") dispatch({ type: "constraintEditCancelled" });
-                      }}
-                      disabled={conBusy}
-                      autoFocus
-                    />
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy || !editConText.trim()}
-                      aria-label={`${t("Save")} · ${c.text}`}
-                      onClick={() => void saveEditConstraint(c)}
-                    >
-                      <CheckIcon className="size-3.5 text-emerald-500" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      aria-label={`${t("Cancel")} · ${c.text}`}
-                      onClick={() => dispatch({ type: "constraintEditCancelled" })}
-                    >
-                      <XIcon className="size-3.5" />
-                    </Button>
-                  </div>
-                ) : (
-                  <div
-                    key={c.id}
-                    className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
-                  >
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
-                        c.kind === "allow"
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                          : "bg-red-500/15 text-red-600 dark:text-red-400"
-                      }`}
-                    >
-                      {c.kind === "allow" ? t("Allow") : t("Deny")}
-                    </span>
-                    <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">{c.text}</span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      aria-label={`${t("Edit")} · ${c.text}`}
-                      onClick={() => dispatch({ type: "constraintEditStarted", constraint: c })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy}
-                      aria-label={`${t("Delete")} · ${c.text}`}
-                      onClick={() => void removeConstraint(c)}
-                    >
-                      <Trash2Icon className="size-3.5 text-red-500" />
-                    </Button>
-                  </div>
-                ),
-              )}
-            </div>
-          ) : constraintsRead === "ready" ? (
-            <p className="text-muted-foreground text-sm">
-              {t(
-                "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
-              )}
-            </p>
-          ) : null}
+          {renderConstraints()}
         </div>
       </section>
       {(coverage?.enabled || !coverage || evidence.error) && (
@@ -1492,33 +1524,44 @@ function TaskEgressCard({ taskId, scope }: { taskId: string; scope: TaskScopeSta
                     ))}
                   </div>
                 )}
-                {domains.length + cidrs.length + exactDomains.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {[...domains, ...cidrs].map((value) => (
-                      <Badge
-                        key={value}
-                        variant="outline"
-                        className="max-w-full whitespace-normal font-mono [overflow-wrap:anywhere]"
-                      >
-                        {domains.includes(value) ? t("Domain suffix") + " · " : ""}
-                        {value}
-                      </Badge>
-                    ))}
-                  </div>
-                ) : view.revocation_pending || err ? null : view?.allow_public_egress ? (
-                  <p className="text-xs text-emerald-600 dark:text-emerald-400">
-                    {t(
-                      "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.",
-                      { count: view.deny_rule_count ?? 0 },
-                    )}
-                  </p>
-                ) : (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    {t(
-                      "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
-                    )}
-                  </p>
-                )}
+                {(function renderAllowedScope() {
+                  if (domains.length + cidrs.length + exactDomains.length > 0) {
+                    return (
+                      <div className="flex flex-wrap gap-1">
+                        {[...domains, ...cidrs].map((value) => (
+                          <Badge
+                            key={value}
+                            variant="outline"
+                            className="max-w-full whitespace-normal font-mono [overflow-wrap:anywhere]"
+                          >
+                            {domains.includes(value) ? t("Domain suffix") + " · " : ""}
+                            {value}
+                          </Badge>
+                        ))}
+                      </div>
+                    );
+                  }
+                  if (view.revocation_pending || err) {
+                    return null;
+                  }
+                  if (view?.allow_public_egress) {
+                    return (
+                      <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                        {t(
+                          "Public internet egress is enabled without approval. Private/loopback/metadata IPs and global/task block rules ({count}) remain enforced.",
+                          { count: view.deny_rule_count ?? 0 },
+                        )}
+                      </p>
+                    );
+                  }
+                  return (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      {t(
+                        "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
+                      )}
+                    </p>
+                  );
+                })()}
                 {!view.revocation_pending &&
                 !err &&
                 view?.allow_public_egress &&
@@ -1750,6 +1793,158 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const blockRuleCount = rules.filter((r) => r.enabled && r.action !== "allow").length;
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
+  function renderRules() {
+    if (rules.length > 0) {
+      return (
+        <div className="flex flex-col gap-1.5">
+          {rules.map((r) =>
+            editId === r.id ? (
+              <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+                <NativeSelect
+                  size="sm"
+                  aria-label={t("Actions")}
+                  value={editAction}
+                  onChange={(e) =>
+                    dispatch({ type: "editorChanged", patch: { action: e.target.value as "block" | "allow" } })
+                  }
+                >
+                  <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
+                  <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+                </NativeSelect>
+                <NativeSelect
+                  size="sm"
+                  aria-label={t("Type")}
+                  value={editKind}
+                  onChange={(e) =>
+                    dispatch({ type: "editorChanged", patch: { kind: e.target.value as AssetInterceptKind } })
+                  }
+                >
+                  {TASK_RULE_KIND_OPTIONS.map((o) => (
+                    <NativeSelectOption key={o.value} value={o.value}>
+                      {o.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Input
+                  className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
+                  aria-label={t("Pattern")}
+                  value={editPattern}
+                  onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void saveEdit(r);
+                    if (e.key === "Escape") dispatch({ type: "editCancelled" });
+                  }}
+                  disabled={busy}
+                  autoFocus
+                />
+                <Input
+                  className="h-7 w-full text-sm sm:w-36"
+                  placeholder={t("Note (optional)")}
+                  value={editNote}
+                  onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}
+                  disabled={busy}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={busy || !editPattern.trim()}
+                  aria-label={`${t("Save")} · ${r.pattern}`}
+                  onClick={() => void saveEdit(r)}
+                >
+                  <CheckIcon className="size-3.5 text-emerald-500" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={busy}
+                  aria-label={`${t("Cancel")} · ${r.pattern}`}
+                  onClick={() => dispatch({ type: "editCancelled" })}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+            ) : (
+              <div key={r.id} className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0">
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
+                    r.action === "allow"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-red-500/15 text-red-600 dark:text-red-400"
+                  }`}
+                >
+                  {r.action === "allow" ? t("Allow") : t("Block")}
+                </span>
+                <span className="text-muted-foreground shrink-0 text-xs">{TASK_RULE_KIND_LABEL[r.kind]}</span>
+                <code className="min-w-0 grow basis-44 text-xs [overflow-wrap:anywhere]">{r.pattern}</code>
+                {r.note && (
+                  <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">{r.note}</span>
+                )}
+                <Switch
+                  aria-label={r.pattern}
+                  disabled={busy}
+                  checked={r.enabled}
+                  onCheckedChange={() => void changeRule(r, "toggle")}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={busy}
+                  aria-label={`${t("Edit")} · ${r.pattern}`}
+                  onClick={() => dispatch({ type: "editStarted", rule: r })}
+                >
+                  <PencilIcon className="size-3.5" />
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 shrink-0 px-1.5"
+                  disabled={busy}
+                  aria-label={`${t("Delete")} · ${r.pattern}`}
+                  onClick={() => void changeRule(r, "remove")}
+                >
+                  <Trash2Icon className="size-3.5 text-red-500" />
+                </Button>
+              </div>
+            ),
+          )}
+        </div>
+      );
+    }
+    if (rulesRead === "ready") {
+      return (
+        <p className="text-muted-foreground text-sm">
+          {t(
+            'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
+          )}
+        </p>
+      );
+    }
+    return null;
+  }
+
+  function gateDescription() {
+    if (targetGate === undefined) {
+      if (gateErr) {
+        return t("The gate state could not be read.");
+      }
+      return t("Reading the gate state…");
+    }
+    if (targetGate) {
+      return t(
+        "On: a block rule stops the call before it runs. A destination that no approval pin covers waits about five minutes for your decision, then the call is refused.",
+      );
+    }
+    if (blockRuleCount > 0) {
+      return t(
+        "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network endpoints. Turn the gate on to enforce them.",
+      );
+    }
+    return t("Off: outbound connections are not checked against these rules.");
+  }
+
   return (
     <section className="min-w-0 space-y-3 border-t py-4">
       <div>
@@ -1784,19 +1979,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 : "text-muted-foreground"
             }`}
           >
-            {targetGate === undefined
-              ? gateErr
-                ? t("The gate state could not be read.")
-                : t("Reading the gate state…")
-              : targetGate
-                ? t(
-                    "On: a block rule stops the call before it runs. A destination that no approval pin covers waits about five minutes for your decision, then the call is refused.",
-                  )
-                : blockRuleCount > 0
-                  ? t(
-                      "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network endpoints. Turn the gate on to enforce them.",
-                    )
-                  : t("Off: outbound connections are not checked against these rules.")}
+            {gateDescription()}
           </span>
           {targetGate === undefined && gateErr && (
             <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => void loadGate()}>
@@ -1874,132 +2057,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         )}
         <SectionReadNotice state={rulesRead} retry={load} />
         {/* Rule list */}
-        {rules.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            {rules.map((r) =>
-              editId === r.id ? (
-                <div key={r.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
-                  <NativeSelect
-                    size="sm"
-                    aria-label={t("Actions")}
-                    value={editAction}
-                    onChange={(e) =>
-                      dispatch({ type: "editorChanged", patch: { action: e.target.value as "block" | "allow" } })
-                    }
-                  >
-                    <NativeSelectOption value="block">{t("Block")}</NativeSelectOption>
-                    <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-                  </NativeSelect>
-                  <NativeSelect
-                    size="sm"
-                    aria-label={t("Type")}
-                    value={editKind}
-                    onChange={(e) =>
-                      dispatch({ type: "editorChanged", patch: { kind: e.target.value as AssetInterceptKind } })
-                    }
-                  >
-                    {TASK_RULE_KIND_OPTIONS.map((o) => (
-                      <NativeSelectOption key={o.value} value={o.value}>
-                        {o.label}
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                  <Input
-                    className="h-7 min-w-0 w-full flex-1 text-sm sm:w-auto sm:min-w-56"
-                    aria-label={t("Pattern")}
-                    value={editPattern}
-                    onChange={(e) => dispatch({ type: "editorChanged", patch: { pattern: e.target.value } })}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") void saveEdit(r);
-                      if (e.key === "Escape") dispatch({ type: "editCancelled" });
-                    }}
-                    disabled={busy}
-                    autoFocus
-                  />
-                  <Input
-                    className="h-7 w-full text-sm sm:w-36"
-                    placeholder={t("Note (optional)")}
-                    value={editNote}
-                    onChange={(e) => dispatch({ type: "editorChanged", patch: { note: e.target.value } })}
-                    disabled={busy}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy || !editPattern.trim()}
-                    aria-label={`${t("Save")} · ${r.pattern}`}
-                    onClick={() => void saveEdit(r)}
-                  >
-                    <CheckIcon className="size-3.5 text-emerald-500" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    aria-label={`${t("Cancel")} · ${r.pattern}`}
-                    onClick={() => dispatch({ type: "editCancelled" })}
-                  >
-                    <XIcon className="size-3.5" />
-                  </Button>
-                </div>
-              ) : (
-                <div
-                  key={r.id}
-                  className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
-                >
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
-                      r.action === "allow"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : "bg-red-500/15 text-red-600 dark:text-red-400"
-                    }`}
-                  >
-                    {r.action === "allow" ? t("Allow") : t("Block")}
-                  </span>
-                  <span className="text-muted-foreground shrink-0 text-xs">{TASK_RULE_KIND_LABEL[r.kind]}</span>
-                  <code className="min-w-0 grow basis-44 text-xs [overflow-wrap:anywhere]">{r.pattern}</code>
-                  {r.note && (
-                    <span className="max-w-full text-muted-foreground text-xs [overflow-wrap:anywhere]">{r.note}</span>
-                  )}
-                  <Switch
-                    aria-label={r.pattern}
-                    disabled={busy}
-                    checked={r.enabled}
-                    onCheckedChange={() => void changeRule(r, "toggle")}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    aria-label={`${t("Edit")} · ${r.pattern}`}
-                    onClick={() => dispatch({ type: "editStarted", rule: r })}
-                  >
-                    <PencilIcon className="size-3.5" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 shrink-0 px-1.5"
-                    disabled={busy}
-                    aria-label={`${t("Delete")} · ${r.pattern}`}
-                    onClick={() => void changeRule(r, "remove")}
-                  >
-                    <Trash2Icon className="size-3.5 text-red-500" />
-                  </Button>
-                </div>
-              ),
-            )}
-          </div>
-        ) : rulesRead === "ready" ? (
-          <p className="text-muted-foreground text-sm">
-            {t(
-              'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
-            )}
-          </p>
-        ) : null}
+        {renderRules()}
       </div>
     </section>
   );

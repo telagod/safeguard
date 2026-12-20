@@ -54,6 +54,32 @@ export function ReportTab({ taskId, onNavigate }: { taskId: string; onNavigate: 
     }
   }
 
+  function renderReportStatus() {
+    if (!current) {
+      return <p role="status">{t("Loading…")}</p>;
+    }
+    if (current.failed) {
+      return (
+        <>
+          <p role="alert" className="text-destructive">
+            {t("Failed to load the report.")}
+          </p>
+          <Button size="sm" variant="outline" onClick={refresh}>
+            {t("Retry")}
+          </Button>
+        </>
+      );
+    }
+    return (
+      <>
+        <p>{t("No report yet")}</p>
+        <Button size="sm" variant="outline" onClick={() => onNavigate("overview")}>
+          {t("View progress")}
+        </Button>
+      </>
+    );
+  }
+
   return (
     <section className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
@@ -94,25 +120,7 @@ export function ReportTab({ taskId, onNavigate }: { taskId: string; onNavigate: 
         </ScrollToEndArea>
       ) : (
         <div className="flex flex-col items-center gap-3 py-12 text-sm text-muted-foreground">
-          {!current ? (
-            <p role="status">{t("Loading…")}</p>
-          ) : current.failed ? (
-            <>
-              <p role="alert" className="text-destructive">
-                {t("Failed to load the report.")}
-              </p>
-              <Button size="sm" variant="outline" onClick={refresh}>
-                {t("Retry")}
-              </Button>
-            </>
-          ) : (
-            <>
-              <p>{t("No report yet")}</p>
-              <Button size="sm" variant="outline" onClick={() => onNavigate("overview")}>
-                {t("View progress")}
-              </Button>
-            </>
-          )}
+          {renderReportStatus()}
         </div>
       )}
     </section>

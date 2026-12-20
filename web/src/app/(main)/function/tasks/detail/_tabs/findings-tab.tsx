@@ -44,11 +44,11 @@ const FILTERS = [
   { id: "severe", label: t("High and critical") },
 ] as const;
 
-function findingLabel(finding: Finding): string {
+function findingLabel(finding: Omit<Finding, "vulnclass"> & { vulnclass?: string | null }): string {
   return finding.name?.trim() || finding.vulnclass?.trim() || t("Uncategorized");
 }
 
-function FindingEvidence({ finding }: { finding: Finding }) {
+function FindingEvidence({ finding }: { finding: Omit<Finding, "evidence"> & { evidence?: string | null } }) {
   return (
     <div className="grid min-w-0 gap-4 rounded-md bg-muted/40 p-3 text-sm [overflow-wrap:anywhere] @3xl/findings:grid-cols-[minmax(0,2fr)_minmax(12rem,1fr)]">
       <div className="min-w-0 space-y-1.5">

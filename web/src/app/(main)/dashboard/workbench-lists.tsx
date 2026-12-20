@@ -57,9 +57,9 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
         {status}
         {needsReview ? (
           <span className="text-xs text-amber-800 dark:text-amber-300">{t("Pending review")}</span>
-        ) : task.stalled || task.engine_mode === "stalled" ? (
-          <StatusBadge domain="engine" value="stalled" />
-        ) : null}
+        ) : (
+          (task.stalled || task.engine_mode === "stalled") && <StatusBadge domain="engine" value="stalled" />
+        )}
         <span className="min-w-0 flex-1 truncate" title={name}>
           {name}
         </span>

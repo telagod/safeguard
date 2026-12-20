@@ -390,6 +390,19 @@ export default function TrafficPage() {
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + exchanges.length;
 
+  function deleteConfirmationLabel() {
+    if (deleting) {
+      if (purging) {
+        return t("Purging…");
+      }
+      return t("Deleting…");
+    }
+    if (purging) {
+      return t("Confirm purge");
+    }
+    return t("Confirm delete");
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -1093,13 +1106,7 @@ export default function TrafficPage() {
                   disabled={deleting}
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 >
-                  {deleting
-                    ? purging
-                      ? t("Purging…")
-                      : t("Deleting…")
-                    : purging
-                      ? t("Confirm purge")
-                      : t("Confirm delete")}
+                  {deleteConfirmationLabel()}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>

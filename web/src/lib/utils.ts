@@ -7,6 +7,23 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+// Read-only lists may contain repeated labels or rows without an ID. Count
+// duplicates per identity so inserting another item does not change their keys.
+// Editable rows need their own persistent IDs instead.
+export function mapOccurrences<T, R>(
+  items: readonly T[],
+  identity: (item: T) => string,
+  render: (item: T, key: string, index: number) => R,
+): R[] {
+  const counts = new Map<string, number>();
+  return items.map((item, index) => {
+    const id = identity(item);
+    const occurrence = counts.get(id) ?? 0;
+    counts.set(id, occurrence + 1);
+    return render(item, `${occurrence}:${id}`, index);
+  });
+}
+
 // Helper for onInteractOutside close decisions in sheets/dialogs (Sheet/Dialog).
 //
 // Background: Radix popovers inside a sheet (Select dropdowns, DropdownMenu, Popover, etc.)

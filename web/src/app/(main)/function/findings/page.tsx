@@ -1243,11 +1243,15 @@ function CompanyFindings({ company }: { company?: string }) {
                         />
                         <div className="flex min-w-0 flex-col gap-1">
                           <CardTitle className="truncate text-sm">
-                            {group.task_id === null
-                              ? t("Unlinked / task deleted")
-                              : group.task_name
-                                ? t("{name} (task #{id})", { name: group.task_name, id: group.task_id })
-                                : t("Task #{id}", { id: group.task_id })}
+                            {(function groupTitle() {
+                              if (group.task_id === null) {
+                                return t("Unlinked / task deleted");
+                              }
+                              if (group.task_name) {
+                                return t("{name} (task #{id})", { name: group.task_name, id: group.task_id });
+                              }
+                              return t("Task #{id}", { id: group.task_id });
+                            })()}
                           </CardTitle>
                           <CardDescription className="truncate" title={group.task_description}>
                             {group.task_description || t("Source task unavailable")}

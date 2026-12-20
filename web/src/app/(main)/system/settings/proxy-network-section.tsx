@@ -120,28 +120,19 @@ function rotationSummary(mode: ProxyPoolRotateMode, intervalSec: string): string
 
 function formatProxyCheckError(raw?: string): string {
   const s = (raw ?? "").trim();
-  switch (s) {
-    case "proxy authentication failed":
-      return t("Proxy authentication failed (407)");
-    case "proxy did not respond within 15s":
-      return t("Proxy did not respond within 15s");
-    case "proxy connection refused":
-      return t("Proxy connection refused");
-    case "proxy host DNS lookup failed":
-      return t("Proxy host DNS lookup failed");
-    case "SOCKS5 proxy handshake/auth failed":
-      return t("SOCKS5 proxy handshake/auth failed");
-    case "TLS handshake failed through proxy":
-      return t("TLS handshake failed through proxy");
-    case "could not connect through the proxy":
-      return t("Could not connect through the proxy");
-    case "no enabled proxy pool entries configured":
-      return t("No enabled proxy pool entries configured");
-    case "all enabled proxies failed health check":
-      return t("All enabled proxies failed health check");
-    default:
-      return s;
-  }
+  const messages = new Map<string, () => string>([
+    ["proxy authentication failed", () => t("Proxy authentication failed (407)")],
+    ["proxy did not respond within 15s", () => t("Proxy did not respond within 15s")],
+    ["proxy connection refused", () => t("Proxy connection refused")],
+    ["proxy host DNS lookup failed", () => t("Proxy host DNS lookup failed")],
+    ["SOCKS5 proxy handshake/auth failed", () => t("SOCKS5 proxy handshake/auth failed")],
+    ["TLS handshake failed through proxy", () => t("TLS handshake failed through proxy")],
+    ["could not connect through the proxy", () => t("Could not connect through the proxy")],
+    ["no enabled proxy pool entries configured", () => t("No enabled proxy pool entries configured")],
+    ["all enabled proxies failed health check", () => t("All enabled proxies failed health check")],
+  ]);
+  const message = messages.get(s);
+  return message ? message() : s;
 }
 
 interface ProxyNetworkSectionProps {
@@ -218,8 +209,11 @@ export function ProxyNetworkSection({
   const [deleteTarget, setDeleteTarget] = React.useState<ProxyPoolEntry | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = React.useState(false);
 
-  const serverMode: EgressMode =
-    globalProxyPoolEntry || proxyRotation.mode !== "off" ? "pool" : globalProxySet ? "manual" : "direct";
+  function currentServerMode(): EgressMode {
+    if (globalProxyPoolEntry || proxyRotation.mode !== "off") return "pool";
+    return globalProxySet ? "manual" : "direct";
+  }
+  const serverMode = currentServerMode();
   const [selectedMode, setSelectedMode] = React.useState<EgressMode>(serverMode);
   const prevServerModeRef = React.useRef<EgressMode>(serverMode);
 
@@ -577,6 +571,193 @@ export function ProxyNetworkSection({
   const enabledCount = poolEntries.filter((e) => e.enabled).length;
   const healthyCount = poolEntries.filter((e) => e.enabled && e.last_check_ok === true).length;
 
+  function webSearchLabel() {
+    if (!webSearchEnabled) return t("Disabled");
+    return webSearchProxy.trim() ? t("Dedicated proxy") : t("Direct");
+  }
+
+  function addButtonLabel() {
+    if (addSubmitting) return t("Saving…");
+    return addTab === "single" ? t("Add node") : t("Import nodes");
+  }
+
+  function renderEntryStatus(entry: ProxyPoolEntry) {
+    if (!entry.enabled) {
+      return <Badge variant="outline">{t("Disabled")}</Badge>;
+    }
+    if (entry.last_check_ok === true) {
+      return (
+        <Badge variant="secondary" className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+          {t("Healthy")}
+        </Badge>
+      );
+    }
+    if (entry.last_check_ok === false) {
+      return (
+        <>
+          <Badge variant="destructive">{t("Failed")}</Badge>
+          {entry.last_check_error && (
+            <span className="text-destructive text-[11px] leading-tight">
+              {formatProxyCheckError(entry.last_check_error)}
+            </span>
+          )}
+        </>
+      );
+    }
+    return <Badge variant="outline">{t("Unchecked")}</Badge>;
+  }
+
+  function renderPoolEntries() {
+    if (!poolLoaded) {
+      return <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>;
+    }
+    if (poolEntries.length === 0) {
+      return (
+        <div className="bg-muted/20 flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-8 text-center">
+          <p className="text-sm font-medium">{t("No proxy nodes yet")}</p>
+          <p className="text-muted-foreground max-w-md text-xs">
+            {t("Add one or batch-import multiple HTTP/HTTPS/SOCKS5 proxies to enable multi-IP rotation.")}
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={() => setAddOpen(true)}>
+            <PlusIcon className="mr-1.5 size-3.5" />
+            {t("Add proxy nodes")}
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <div className="overflow-x-auto">
+        <Table aria-label={t("Proxy pool nodes")}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("Node")}</TableHead>
+              <TableHead>{t("Status")}</TableHead>
+              <TableHead>{t("Egress IP")}</TableHead>
+              <TableHead>{t("Last checked")}</TableHead>
+              <TableHead>{t("Enabled")}</TableHead>
+              <TableHead className="text-right">{t("Actions")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {poolEntries.map((entry) => {
+              const isBusy = rowBusyId === entry.id || checkingId === entry.id;
+              return (
+                <TableRow key={entry.id}>
+                  <TableCell className="font-medium">
+                    <div className="flex items-center gap-2">
+                      <span>{entry.label}</span>
+                      {entry.active && (
+                        <Badge variant="secondary" className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2Icon className="mr-1 size-3" />
+                          {t("Active")}
+                        </Badge>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-col items-start gap-1">{renderEntryStatus(entry)}</div>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{entry.egress_ip || "-"}</TableCell>
+                  <TableCell className="text-muted-foreground text-xs">
+                    {formatCheckTimestamp(entry.last_check_at)}
+                  </TableCell>
+                  <TableCell>
+                    <Switch
+                      checked={entry.enabled}
+                      disabled={entry.active || isBusy}
+                      aria-label={t("Toggle node")}
+                      onCheckedChange={(v) => void handleToggleEntry(entry, v)}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      {!entry.active && entry.enabled && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          disabled={isBusy}
+                          onClick={() => void handleActivateEntry(entry)}
+                        >
+                          {t("Activate")}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("Check connectivity")}
+                        disabled={isBusy}
+                        onClick={() => void handleCheckEntry(entry)}
+                      >
+                        <ActivityIcon className={`size-3.5 ${checkingId === entry.id ? "animate-spin" : ""}`} />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("Edit node")}
+                        disabled={isBusy}
+                        onClick={() => openEdit(entry)}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={t("Delete node")}
+                        disabled={entry.active || isBusy}
+                        onClick={() => setDeleteTarget(entry)}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
+    );
+  }
+
+  function renderDestinationBadge() {
+    if (serverMode === "pool") {
+      return (
+        <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" variant="secondary">
+          {t("Proxy pool")}
+        </Badge>
+      );
+    }
+    if (serverMode === "manual") {
+      return <Badge variant="secondary">{t("Single proxy")}</Badge>;
+    }
+    return <Badge variant="outline">{t("Direct")}</Badge>;
+  }
+
+  function renderDestinationDescription() {
+    if (serverMode === "pool" && globalProxyPoolEntry) {
+      return (
+        <>
+          {t("Active node: {label}", {
+            label: activeEntry?.egress_ip
+              ? `${globalProxyPoolEntry.label} (${activeEntry.egress_ip})`
+              : globalProxyPoolEntry.label,
+          })}
+          {" · "}
+          {rotationSummary(proxyRotation.mode, proxyRotation.intervalSec)}
+        </>
+      );
+    }
+    if (serverMode === "manual") {
+      return t("All destination traffic exits through a single static upstream proxy.");
+    }
+    return t("Agents connect directly to destination endpoints without an upstream proxy.");
+  }
+
   return (
     <div className="space-y-4">
       {proxyIsolationStatus === "unavailable" && (
@@ -616,41 +797,15 @@ export function ProxyNetworkSection({
           <div className="bg-muted/30 flex flex-col justify-between gap-2 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium">{t("Destination egress")}</span>
-              {serverMode === "pool" ? (
-                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" variant="secondary">
-                  {t("Proxy pool")}
-                </Badge>
-              ) : serverMode === "manual" ? (
-                <Badge variant="secondary">{t("Single proxy")}</Badge>
-              ) : (
-                <Badge variant="outline">{t("Direct")}</Badge>
-              )}
+              {renderDestinationBadge()}
             </div>
-            <p className="text-muted-foreground text-xs leading-relaxed">
-              {serverMode === "pool" && globalProxyPoolEntry ? (
-                <>
-                  {t("Active node: {label}", {
-                    label: activeEntry?.egress_ip
-                      ? `${globalProxyPoolEntry.label} (${activeEntry.egress_ip})`
-                      : globalProxyPoolEntry.label,
-                  })}
-                  {" · "}
-                  {rotationSummary(proxyRotation.mode, proxyRotation.intervalSec)}
-                </>
-              ) : serverMode === "manual" ? (
-                t("All destination traffic exits through a single static upstream proxy.")
-              ) : (
-                t("Agents connect directly to destination endpoints without an upstream proxy.")
-              )}
-            </p>
+            <p className="text-muted-foreground text-xs leading-relaxed">{renderDestinationDescription()}</p>
           </div>
 
           <div className="bg-muted/30 flex flex-col justify-between gap-2 rounded-lg border p-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-medium">{t("Web search egress")}</span>
-              <Badge variant={webSearchProxy.trim() ? "secondary" : "outline"}>
-                {webSearchEnabled ? (webSearchProxy.trim() ? t("Dedicated proxy") : t("Direct")) : t("Disabled")}
-              </Badge>
+              <Badge variant={webSearchProxy.trim() ? "secondary" : "outline"}>{webSearchLabel()}</Badge>
             </div>
             <div className="flex items-end justify-between gap-2">
               <p className="text-muted-foreground text-xs leading-relaxed">
@@ -967,143 +1122,7 @@ export function ProxyNetworkSection({
                   </div>
                 </div>
 
-                {!poolLoaded ? (
-                  <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
-                ) : poolEntries.length === 0 ? (
-                  <div className="bg-muted/20 flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-8 text-center">
-                    <p className="text-sm font-medium">{t("No proxy nodes yet")}</p>
-                    <p className="text-muted-foreground max-w-md text-xs">
-                      {t("Add one or batch-import multiple HTTP/HTTPS/SOCKS5 proxies to enable multi-IP rotation.")}
-                    </p>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setAddOpen(true)}>
-                      <PlusIcon className="mr-1.5 size-3.5" />
-                      {t("Add proxy nodes")}
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <Table aria-label={t("Proxy pool nodes")}>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>{t("Node")}</TableHead>
-                          <TableHead>{t("Status")}</TableHead>
-                          <TableHead>{t("Egress IP")}</TableHead>
-                          <TableHead>{t("Last checked")}</TableHead>
-                          <TableHead>{t("Enabled")}</TableHead>
-                          <TableHead className="text-right">{t("Actions")}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {poolEntries.map((entry) => {
-                          const isBusy = rowBusyId === entry.id || checkingId === entry.id;
-                          return (
-                            <TableRow key={entry.id}>
-                              <TableCell className="font-medium">
-                                <div className="flex items-center gap-2">
-                                  <span>{entry.label}</span>
-                                  {entry.active && (
-                                    <Badge
-                                      variant="secondary"
-                                      className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                                    >
-                                      <CheckCircle2Icon className="mr-1 size-3" />
-                                      {t("Active")}
-                                    </Badge>
-                                  )}
-                                </div>
-                              </TableCell>
-                              <TableCell>
-                                <div className="flex flex-col items-start gap-1">
-                                  {!entry.enabled ? (
-                                    <Badge variant="outline">{t("Disabled")}</Badge>
-                                  ) : entry.last_check_ok === true ? (
-                                    <Badge
-                                      variant="secondary"
-                                      className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                                    >
-                                      {t("Healthy")}
-                                    </Badge>
-                                  ) : entry.last_check_ok === false ? (
-                                    <>
-                                      <Badge variant="destructive">{t("Failed")}</Badge>
-                                      {entry.last_check_error && (
-                                        <span className="text-destructive text-[11px] leading-tight">
-                                          {formatProxyCheckError(entry.last_check_error)}
-                                        </span>
-                                      )}
-                                    </>
-                                  ) : (
-                                    <Badge variant="outline">{t("Unchecked")}</Badge>
-                                  )}
-                                </div>
-                              </TableCell>
-                              <TableCell className="font-mono text-xs">{entry.egress_ip || "-"}</TableCell>
-                              <TableCell className="text-muted-foreground text-xs">
-                                {formatCheckTimestamp(entry.last_check_at)}
-                              </TableCell>
-                              <TableCell>
-                                <Switch
-                                  checked={entry.enabled}
-                                  disabled={entry.active || isBusy}
-                                  aria-label={t("Toggle node")}
-                                  onCheckedChange={(v) => void handleToggleEntry(entry, v)}
-                                />
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <div className="flex items-center justify-end gap-1">
-                                  {!entry.active && entry.enabled && (
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      className="h-7 px-2 text-xs"
-                                      disabled={isBusy}
-                                      onClick={() => void handleActivateEntry(entry)}
-                                    >
-                                      {t("Activate")}
-                                    </Button>
-                                  )}
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    aria-label={t("Check connectivity")}
-                                    disabled={isBusy}
-                                    onClick={() => void handleCheckEntry(entry)}
-                                  >
-                                    <ActivityIcon
-                                      className={`size-3.5 ${checkingId === entry.id ? "animate-spin" : ""}`}
-                                    />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    aria-label={t("Edit node")}
-                                    disabled={isBusy}
-                                    onClick={() => openEdit(entry)}
-                                  >
-                                    <PencilIcon className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    aria-label={t("Delete node")}
-                                    disabled={entry.active || isBusy}
-                                    onClick={() => setDeleteTarget(entry)}
-                                  >
-                                    <Trash2Icon className="size-3.5" />
-                                  </Button>
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
+                {renderPoolEntries()}
               </div>
             </TabsContent>
           </Tabs>
@@ -1219,7 +1238,7 @@ export function ProxyNetworkSection({
               disabled={addSubmitting}
               onClick={() => void (addTab === "single" ? submitAddSingle() : submitAddBatch())}
             >
-              {addSubmitting ? t("Saving…") : addTab === "single" ? t("Add node") : t("Import nodes")}
+              {addButtonLabel()}
             </Button>
           </DialogFooter>
         </DialogContent>

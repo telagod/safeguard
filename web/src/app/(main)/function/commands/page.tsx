@@ -112,6 +112,106 @@ export default function CommandsPage() {
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + commands.length;
 
+  function renderCommandRows() {
+    if (loading && commands.length === 0) {
+      return (
+        <TableRow>
+          <TableCell colSpan={6} className="py-12 text-center">
+            <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+          </TableCell>
+        </TableRow>
+      );
+    }
+    if (commands.length === 0) {
+      return (
+        <TableRow>
+          <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
+            {t("No tool execution records yet")}
+          </TableCell>
+        </TableRow>
+      );
+    }
+    return commands.map((cmd) => (
+      <TableRow
+        key={cmd.id}
+        className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
+        onClick={() => selectCommand(cmd)}
+      >
+        <TableCell className="text-xs text-muted-foreground tabular-nums">
+          {formatShortDateTime(cmd.created_at)}
+        </TableCell>
+        <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
+        <TableCell>
+          <Badge variant="outline" className="text-xs font-mono">
+            {cmd.worker || "-"}
+          </Badge>
+        </TableCell>
+        <TableCell>
+          <Badge variant="secondary" className="text-xs font-mono">
+            {cmd.tool || "-"}
+          </Badge>
+        </TableCell>
+        <TableCell className="max-w-0">
+          <code className="block truncate font-mono text-xs">{truncate(toolInput(cmd.command), CMD_MAX_LEN)}</code>
+        </TableCell>
+        <TableCell>
+          {cmd.is_error ? (
+            <Badge variant="destructive" className="text-xs">
+              {t("Failed")}
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="text-xs text-emerald-600">
+              {t("Success")}
+            </Badge>
+          )}
+        </TableCell>
+      </TableRow>
+    ));
+  }
+
+  function renderStats() {
+    if (stats.loading && stats.items.length === 0) {
+      return (
+        <div className="py-10 text-center">
+          <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+        </div>
+      );
+    }
+    if (stats.items.length === 0) {
+      return <div className="py-10 text-center text-sm text-muted-foreground">{t("No stats data")}</div>;
+    }
+    return (
+      <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
+        {stats.items.map((s) => (
+          <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="truncate font-mono text-xs font-medium">{s.tool}</span>
+                {s.errors > 0 && (
+                  <span className="text-[11px] tabular-nums text-red-600 dark:text-red-400">
+                    {t("Failed {count}", { count: s.errors })}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                <div
+                  className="h-full rounded-full bg-primary"
+                  style={{ width: `${statsMax > 0 ? (s.total / statsMax) * 100 : 0}%` }}
+                />
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-semibold tabular-nums">{s.total}</div>
+              <div className="text-[11px] tabular-nums text-muted-foreground">
+                {statsTotal > 0 ? ((s.total / statsTotal) * 100).toFixed(1) : "0.0"}%
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {/* Header */}
@@ -209,60 +309,7 @@ export default function CommandsPage() {
                   <TableHead className="w-[60px]">{t("Status")}</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {loading && commands.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center">
-                      <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-                    </TableCell>
-                  </TableRow>
-                ) : commands.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
-                      {t("No tool execution records yet")}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  commands.map((cmd) => (
-                    <TableRow
-                      key={cmd.id}
-                      className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
-                      onClick={() => selectCommand(cmd)}
-                    >
-                      <TableCell className="text-xs text-muted-foreground tabular-nums">
-                        {formatShortDateTime(cmd.created_at)}
-                      </TableCell>
-                      <TableCell className="text-xs font-mono text-muted-foreground">#{cmd.exploration_id}</TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="text-xs font-mono">
-                          {cmd.worker || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="secondary" className="text-xs font-mono">
-                          {cmd.tool || "-"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-0">
-                        <code className="block truncate font-mono text-xs">
-                          {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
-                        </code>
-                      </TableCell>
-                      <TableCell>
-                        {cmd.is_error ? (
-                          <Badge variant="destructive" className="text-xs">
-                            {t("Failed")}
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary" className="text-xs text-emerald-600">
-                            {t("Success")}
-                          </Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
+              <TableBody>{renderCommandRows()}</TableBody>
             </Table>
           </div>
         </Card>
@@ -294,42 +341,7 @@ export default function CommandsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {stats.loading && stats.items.length === 0 ? (
-            <div className="py-10 text-center">
-              <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
-            </div>
-          ) : stats.items.length === 0 ? (
-            <div className="py-10 text-center text-sm text-muted-foreground">{t("No stats data")}</div>
-          ) : (
-            <div className="-mr-2 max-h-[55vh] space-y-1 overflow-auto pr-2">
-              {stats.items.map((s) => (
-                <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-mono text-xs font-medium">{s.tool}</span>
-                      {s.errors > 0 && (
-                        <span className="text-[11px] tabular-nums text-red-600 dark:text-red-400">
-                          {t("Failed {count}", { count: s.errors })}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary"
-                        style={{ width: `${statsMax > 0 ? (s.total / statsMax) * 100 : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-xs font-semibold tabular-nums">{s.total}</div>
-                    <div className="text-[11px] tabular-nums text-muted-foreground">
-                      {statsTotal > 0 ? ((s.total / statsTotal) * 100).toFixed(1) : "0.0"}%
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          {renderStats()}
         </DialogContent>
       </Dialog>
 

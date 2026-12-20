@@ -116,6 +116,84 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
 
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  function renderRows() {
+    if (loading && rows.length === 0)
+      return (
+        <TableRow>
+          <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+            {t("Loading…")}
+          </TableCell>
+        </TableRow>
+      );
+    if (rows.length === 0)
+      return (
+        <TableRow>
+          <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+            {t("No assets match the selected attack surface filter")}
+          </TableCell>
+        </TableRow>
+      );
+    return rows.map((a) => {
+      const tier = priorityTierForScore(a.priority_tier, a.triage_score);
+      const cat = surfaceCategoryMeta(a.triage_category);
+      const target = a.url || a.domain || a.ip || a.app_name || `#${a.id}`;
+      return (
+        <TableRow key={a.id}>
+          <TableCell>
+            <Badge variant="outline" className={cn("font-mono text-[10px]", priorityTierClass(tier))}>
+              {tier} · {a.triage_score ?? 0}
+            </Badge>
+          </TableCell>
+          <TableCell>
+            <Select value={cat.key} onValueChange={(v) => void updateCategory(a.id, v)}>
+              <SelectTrigger className="h-7 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SURFACE_CATEGORIES.map((opt) => (
+                  <SelectItem key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </TableCell>
+          <TableCell className="max-w-xs font-mono text-xs">
+            <div className="truncate font-medium" title={target}>
+              {target}
+            </div>
+            <div className="text-muted-foreground text-[10px]">{a.type}</div>
+          </TableCell>
+          <TableCell className="font-mono text-xs">{a.status_code ?? "—"}</TableCell>
+          <TableCell className="max-w-sm text-xs">
+            {a.page_title && <div className="truncate font-medium">{a.page_title}</div>}
+            {a.triage_reason && (
+              <div className="text-muted-foreground truncate text-[11px]" title={a.triage_reason}>
+                {a.triage_reason}
+              </div>
+            )}
+          </TableCell>
+          <TableCell>
+            <Select
+              value={a.triage_status ?? "unprocessed"}
+              onValueChange={(v) => void updateStatus(a.id, v as "unprocessed" | "processing" | "done" | "ignored")}
+            >
+              <SelectTrigger className="h-7 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="unprocessed">{t("Unprocessed")}</SelectItem>
+                <SelectItem value="processing">{t("In progress")}</SelectItem>
+                <SelectItem value="done">{t("Done")}</SelectItem>
+                <SelectItem value="ignored">{t("Ignored")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </TableCell>
+        </TableRow>
+      );
+    });
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row">
       {/* Left Attack-Surface Rail */}
@@ -278,83 +356,7 @@ export function AttackSurfaceWorkbench({ companyId }: { companyId?: number }) {
                   <TableHead className="w-32">{t("Triage")}</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {loading && rows.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
-                      {t("Loading…")}
-                    </TableCell>
-                  </TableRow>
-                ) : rows.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
-                      {t("No assets match the selected attack surface filter")}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  rows.map((a) => {
-                    const tier = priorityTierForScore(a.priority_tier, a.triage_score);
-                    const cat = surfaceCategoryMeta(a.triage_category);
-                    const target = a.url || a.domain || a.ip || a.app_name || `#${a.id}`;
-                    return (
-                      <TableRow key={a.id}>
-                        <TableCell>
-                          <Badge variant="outline" className={cn("font-mono text-[10px]", priorityTierClass(tier))}>
-                            {tier} · {a.triage_score ?? 0}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Select value={cat.key} onValueChange={(v) => void updateCategory(a.id, v)}>
-                            <SelectTrigger className="h-7 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {SURFACE_CATEGORIES.map((opt) => (
-                                <SelectItem key={opt.key} value={opt.key}>
-                                  {opt.label}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </TableCell>
-                        <TableCell className="max-w-xs font-mono text-xs">
-                          <div className="truncate font-medium" title={target}>
-                            {target}
-                          </div>
-                          <div className="text-muted-foreground text-[10px]">{a.type}</div>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{a.status_code ?? "—"}</TableCell>
-                        <TableCell className="max-w-sm text-xs">
-                          {a.page_title && <div className="truncate font-medium">{a.page_title}</div>}
-                          {a.triage_reason && (
-                            <div className="text-muted-foreground truncate text-[11px]" title={a.triage_reason}>
-                              {a.triage_reason}
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <Select
-                            value={a.triage_status ?? "unprocessed"}
-                            onValueChange={(v) =>
-                              void updateStatus(a.id, v as "unprocessed" | "processing" | "done" | "ignored")
-                            }
-                          >
-                            <SelectTrigger className="h-7 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="unprocessed">{t("Unprocessed")}</SelectItem>
-                              <SelectItem value="processing">{t("In progress")}</SelectItem>
-                              <SelectItem value="done">{t("Done")}</SelectItem>
-                              <SelectItem value="ignored">{t("Ignored")}</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
-                )}
-              </TableBody>
+              <TableBody>{renderRows()}</TableBody>
             </Table>
           </div>
 

@@ -21,6 +21,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { LLMErrorRule, LLMRetryOverride, LLMRetryPolicy, LLMRetryRule } from "@/lib/types";
+import { mapOccurrences } from "@/lib/utils";
 
 export const ZERO_RULE: LLMRetryRule = { attempts: 0, interval_ms: 0 };
 export const ZERO_OVERRIDE: LLMRetryOverride = {
@@ -29,13 +30,68 @@ export const ZERO_OVERRIDE: LLMRetryOverride = {
   stream: ZERO_RULE,
 };
 
-function ErrorRulesEditor({ value, onChange }: { value?: LLMErrorRule[]; onChange: (rules: LLMErrorRule[]) => void }) {
+type ErrorRuleRow = { rule: LLMErrorRule; key: string };
+type ErrorRuleRows = { value?: LLMErrorRule[]; rows: ErrorRuleRow[]; nextId: number };
+
+function sameErrorRule(left: LLMErrorRule, right: LLMErrorRule) {
+  return (
+    left.status_code === right.status_code &&
+    left.action === right.action &&
+    left.max_attempts === right.max_attempts &&
+    left.cooldown_ms === right.cooldown_ms
+  );
+}
+
+function reconcileErrorRuleRows(previous: ErrorRuleRows, value: LLMErrorRule[] | undefined): ErrorRuleRows {
+  const available = [...previous.rows];
+  let nextId = previous.nextId;
   const rules = value ?? [];
+  const referenceMatches = rules.map((rule) => {
+    const match = available.findIndex((row) => row.rule === rule);
+    if (match < 0) return undefined;
+    return available.splice(match, 1)[0];
+  });
+  const rows = rules.map((rule, occurrence) => {
+    const reference = referenceMatches[occurrence];
+    if (reference) return { rule, key: reference.key };
+    const match = available.findIndex((row) => sameErrorRule(row.rule, rule));
+    if (match >= 0) {
+      const [existing] = available.splice(match, 1);
+      return { rule, key: existing.key };
+    }
+    return { rule, key: `error-rule-${nextId++}` };
+  });
+  return { value, rows, nextId };
+}
+
+function ErrorRulesEditor({ value, onChange }: { value?: LLMErrorRule[]; onChange: (rules: LLMErrorRule[]) => void }) {
+  const [storedRows, setStoredRows] = React.useState(() => reconcileErrorRuleRows({ rows: [], nextId: 0 }, value));
+  let editorRows = storedRows;
+  if (storedRows.value !== value) {
+    editorRows = reconcileErrorRuleRows(storedRows, value);
+    setStoredRows(editorRows);
+  }
+
+  function changeRows(rows: ErrorRuleRow[], nextId = editorRows.nextId) {
+    const nextValue = rows.map((row) => row.rule);
+    setStoredRows({ value: nextValue, rows, nextId });
+    onChange(nextValue);
+  }
+
   const addRule = () =>
-    onChange([...rules, { status_code: 429, action: "switch_profile", max_attempts: 2, cooldown_ms: 5000 }]);
+    changeRows(
+      [
+        ...editorRows.rows,
+        {
+          key: `error-rule-${editorRows.nextId}`,
+          rule: { status_code: 429, action: "switch_profile", max_attempts: 2, cooldown_ms: 5000 },
+        },
+      ],
+      editorRows.nextId + 1,
+    );
   const updateAt = (index: number, patch: Partial<LLMErrorRule>) =>
-    onChange(rules.map((r, i) => (i === index ? { ...r, ...patch } : r)));
-  const removeAt = (index: number) => onChange(rules.filter((_, i) => i !== index));
+    changeRows(editorRows.rows.map((row, i) => (i === index ? { ...row, rule: { ...row.rule, ...patch } } : row)));
+  const removeAt = (index: number) => changeRows(editorRows.rows.filter((_, i) => i !== index));
 
   return (
     <div className="grid gap-2 rounded-lg border p-3">
@@ -50,12 +106,12 @@ function ErrorRulesEditor({ value, onChange }: { value?: LLMErrorRule[]; onChang
           <PlusIcon /> {t("Add rule")}
         </Button>
       </div>
-      {rules.length === 0 ? (
+      {editorRows.rows.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t("No custom error rules.")}</p>
       ) : (
         <div className="grid gap-2">
-          {rules.map((r, idx) => (
-            <div key={idx} className="grid grid-cols-12 items-center gap-2 rounded border bg-muted/20 p-2">
+          {editorRows.rows.map(({ rule: r, key }, idx) => (
+            <div key={key} className="grid grid-cols-12 items-center gap-2 rounded border bg-muted/20 p-2">
               <Input
                 type="number"
                 className="col-span-2 h-8 font-mono text-xs"
@@ -417,20 +473,20 @@ export function RetryPolicyPanel() {
   return (
     <div className="grid gap-4">
       <div className="rounded-lg border bg-muted/30 p-3 text-muted-foreground text-xs leading-relaxed">
-        {t(
-          "A failed model call passes through five retry layers in turn, innermost to outermost: <b>connect → empty response → same-provider safe window → pool breaker → intent rerun</b>. An outer layer only gets what the inner ones exhausted, so the attempt counts <b>multiply</b> — max out every layer and a single hiccup can burn dozens of requests. Leaving everything empty keeps the current defaults, identical to the behavior before this page existed. The first three layers can be overridden per model profile.",
-        )
-          .split(/<b>(.*?)<\/b>/)
-          .map((part, i) =>
+        {mapOccurrences(
+          t(
+            "A failed model call passes through five retry layers in turn, innermost to outermost: <b>connect → empty response → same-provider safe window → pool breaker → intent rerun</b>. An outer layer only gets what the inner ones exhausted, so the attempt counts <b>multiply</b> — max out every layer and a single hiccup can burn dozens of requests. Leaving everything empty keeps the current defaults, identical to the behavior before this page existed. The first three layers can be overridden per model profile.",
+          ).split(/<b>(.*?)<\/b>/),
+          (part) => part,
+          (part, key, i) =>
             i % 2 === 1 ? (
-              // biome-ignore lint/suspicious/noArrayIndexKey: static split of one translated sentence
-              <span key={i} className="text-foreground">
+              <span key={key} className="text-foreground">
                 {part}
               </span>
             ) : (
               part
             ),
-          )}
+        )}
       </div>
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

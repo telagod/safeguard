@@ -226,13 +226,18 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
     s.global_proxy_set !== undefined ? !!s.global_proxy_set : Boolean(s.global_proxy?.trim()),
   );
   const incomingEntry = s.global_proxy_pool_entry ?? null;
-  const nextPoolEntry = incomingEntry
-    ? next.globalProxyPoolEntry &&
+  let nextPoolEntry = null;
+  if (incomingEntry) {
+    if (
+      next.globalProxyPoolEntry &&
       next.globalProxyPoolEntry.id === incomingEntry.id &&
       next.globalProxyPoolEntry.label === incomingEntry.label
-      ? next.globalProxyPoolEntry
-      : { id: incomingEntry.id, label: incomingEntry.label }
-    : null;
+    ) {
+      nextPoolEntry = next.globalProxyPoolEntry;
+    } else {
+      nextPoolEntry = { id: incomingEntry.id, label: incomingEntry.label };
+    }
+  }
   next = setSlice(next, "globalProxyPoolEntry", nextPoolEntry);
   next = setSlice(next, "privateEgressProxy", s.private_egress_proxy ?? "");
   next = setSlice(

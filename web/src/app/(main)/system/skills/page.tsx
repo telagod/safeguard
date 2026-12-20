@@ -40,7 +40,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import type { MissingSkill, SkillItem } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, mapOccurrences } from "@/lib/utils";
 
 import {
   type Creating,
@@ -64,19 +64,21 @@ function buildTree(entries: string[]): TreeNode[] {
   const root: TreeNode[] = [];
   const dirMap = new Map<string, TreeNode>();
 
-  function ensureDir(dirPath: string, parentNodes: TreeNode[]): TreeNode[] {
-    if (dirMap.has(dirPath)) return dirMap.get(dirPath)!.children;
+  function ensureDir(dirPath: string): TreeNode[] {
+    const existing = dirMap.get(dirPath);
+    if (existing) return existing.children;
     const parts = dirPath.split("/");
     let nodes = root;
     let cur = "";
     for (const part of parts) {
       cur = cur ? `${cur}/${part}` : part;
-      if (!dirMap.has(cur)) {
-        const d: TreeNode = { name: part, path: cur, type: "dir", children: [] };
-        nodes.push(d);
-        dirMap.set(cur, d);
+      let directory = dirMap.get(cur);
+      if (!directory) {
+        directory = { name: part, path: cur, type: "dir", children: [] };
+        nodes.push(directory);
+        dirMap.set(cur, directory);
       }
-      nodes = dirMap.get(cur)!.children;
+      nodes = directory.children;
     }
     return nodes;
   }
@@ -84,7 +86,7 @@ function buildTree(entries: string[]): TreeNode[] {
   for (const entry of [...entries].sort()) {
     if (entry.endsWith("/")) {
       // Explicit directory entry — ensure the node exists (may already be created)
-      ensureDir(entry.slice(0, -1), root);
+      ensureDir(entry.slice(0, -1));
     } else {
       // File — ensure parent dirs exist, then push file node
       const parts = entry.split("/");
@@ -92,12 +94,13 @@ function buildTree(entries: string[]): TreeNode[] {
       let cur = "";
       for (let i = 0; i < parts.length - 1; i++) {
         cur = cur ? `${cur}/${parts[i]}` : parts[i];
-        if (!dirMap.has(cur)) {
-          const d: TreeNode = { name: parts[i], path: cur, type: "dir", children: [] };
-          nodes.push(d);
-          dirMap.set(cur, d);
+        let directory = dirMap.get(cur);
+        if (!directory) {
+          directory = { name: parts[i], path: cur, type: "dir", children: [] };
+          nodes.push(directory);
+          dirMap.set(cur, directory);
         }
-        nodes = dirMap.get(cur)!.children;
+        nodes = directory.children;
       }
       const fname = parts[parts.length - 1];
       if (fname) nodes.push({ name: fname, path: entry, type: "file", children: [] });
@@ -138,8 +141,8 @@ function SkillsOverview({
     const ranked = [...used].sort((a, b) => b.calls - a.calls);
     const neverUsed = skills.filter((s) => s.calls === 0);
     const recent = skills
-      .filter((s) => s.last_used)
-      .sort((a, b) => (a.last_used! < b.last_used! ? 1 : -1))
+      .filter((s): s is SkillItem & { last_used: string } => Boolean(s.last_used))
+      .sort((a, b) => (a.last_used < b.last_used ? 1 : -1))
       .slice(0, 6);
     const missingCalls = missing.reduce((n, m) => n + m.calls, 0);
     return {
@@ -290,6 +293,11 @@ function SkillsOverview({
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
+function usageCallLabel(taskId: number, sessionId?: string) {
+  if (taskId > 0) return t("Task #{id}", { id: taskId });
+  return sessionId ? t("Chat session") : "—";
+}
+
 export default function SkillsPage() {
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { library, expanded, selected, editor, inlineCreate, newSkill, detailMcps, usage, pendingDelete, requests } =
@@ -761,6 +769,50 @@ export default function SkillsPage() {
 
   const selectedSkill = selected ? (skills.find((s) => s.name === selected.skill) ?? null) : null;
 
+  function deleteDescription() {
+    if (pendingDelete?.kind === "skill") {
+      return t("This deletes all of the skill's files, MCP links and visibility config. This action cannot be undone.");
+    }
+    if (pendingDelete?.kind === "dir")
+      return t("This also deletes all files under the folder. This action cannot be undone.");
+    return t("This action cannot be undone.");
+  }
+
+  function renderUsageCalls() {
+    if (usageLoading) {
+      return <p className="text-xs text-muted-foreground">{t("Loading call details…")}</p>;
+    }
+    if (usageCalls.length > 0) {
+      return (
+        <div className="rounded-md border">
+          <div className="border-b px-2 py-1 text-xs text-muted-foreground">
+            {t("Last {count} calls", { count: usageCalls.length })}
+          </div>
+          <div className="max-h-56 overflow-y-auto">
+            {mapOccurrences(
+              usageCalls,
+              (call) => JSON.stringify([call.ts, call.agent_key, call.task_id, call.session_id]),
+              (c, key) => {
+                return (
+                  <div key={key} className="flex items-center gap-2 border-b px-2 py-1 text-xs last:border-b-0">
+                    <span className="tabular-nums text-muted-foreground">
+                      {formatShortDateTime(c.ts, { seconds: false, empty: t("Never called") })}
+                    </span>
+                    <Badge variant="outline" className="font-normal">
+                      {c.agent_key || "—"}
+                    </Badge>
+                    <span className="ml-auto text-muted-foreground">{usageCallLabel(c.task_id, c.session_id)}</span>
+                  </div>
+                );
+              },
+            )}
+          </div>
+        </div>
+      );
+    }
+    return <p className="text-xs text-muted-foreground">{t("No call records yet.")}</p>;
+  }
+
   return (
     <div data-content-padding="false" className="flex flex-1 flex-col overflow-hidden">
       <div className="flex items-center gap-3 border-b px-4 py-2.5 lg:px-6">
@@ -1023,39 +1075,7 @@ export default function SkillsPage() {
                       ))}
                     </div>
                   )}
-                  {usageLoading ? (
-                    <p className="text-xs text-muted-foreground">{t("Loading call details…")}</p>
-                  ) : usageCalls.length > 0 ? (
-                    <div className="rounded-md border">
-                      <div className="border-b px-2 py-1 text-xs text-muted-foreground">
-                        {t("Last {count} calls", { count: usageCalls.length })}
-                      </div>
-                      <div className="max-h-56 overflow-y-auto">
-                        {usageCalls.map((c, i) => (
-                          <div
-                            key={`${c.ts}-${i}`}
-                            className="flex items-center gap-2 border-b px-2 py-1 text-xs last:border-b-0"
-                          >
-                            <span className="tabular-nums text-muted-foreground">
-                              {formatShortDateTime(c.ts, { seconds: false, empty: t("Never called") })}
-                            </span>
-                            <Badge variant="outline" className="font-normal">
-                              {c.agent_key || "—"}
-                            </Badge>
-                            <span className="ml-auto text-muted-foreground">
-                              {c.task_id > 0
-                                ? t("Task #{id}", { id: c.task_id })
-                                : c.session_id
-                                  ? t("Chat session")
-                                  : "—"}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">{t("No call records yet.")}</p>
-                  )}
+                  {renderUsageCalls()}
                 </div>
 
                 {/* ── left: linked MCP + visibility ── */}
@@ -1147,15 +1167,7 @@ export default function SkillsPage() {
               {pendingDelete?.kind === "dir" && t('Delete folder "{path}"?', { path: pendingDelete.path })}
               {pendingDelete?.kind === "file" && t('Delete file "{path}"?', { path: pendingDelete.path })}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingDelete?.kind === "skill"
-                ? t(
-                    "This deletes all of the skill's files, MCP links and visibility config. This action cannot be undone.",
-                  )
-                : pendingDelete?.kind === "dir"
-                  ? t("This also deletes all files under the folder. This action cannot be undone.")
-                  : t("This action cannot be undone.")}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{deleteDescription()}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>

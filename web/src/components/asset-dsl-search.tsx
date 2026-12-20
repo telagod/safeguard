@@ -340,6 +340,11 @@ export function AssetDslSearch({
   };
 
   const cursorPos = () => inputRef.current?.selectionStart ?? query.length;
+  function searchStatus() {
+    if (loading) return t("Searching…");
+    if (error) return <span className="text-destructive">{error}</span>;
+    return t("Found {count}", { count: count ?? 0 });
+  }
 
   return (
     <div className="flex flex-col gap-1">
@@ -361,7 +366,7 @@ export function AssetDslSearch({
             {suggestions.map((s, i) => (
               <button
                 type="button"
-                key={i}
+                key={JSON.stringify([s.kind, s.label])}
                 className={cn(
                   "flex w-full cursor-pointer items-center gap-3 px-3 py-1.5 text-left",
                   i === selIdx ? "bg-accent" : "hover:bg-accent/50",
@@ -381,13 +386,7 @@ export function AssetDslSearch({
       </div>
       {query.trim() && !open && (
         <p role="status" className="pl-1 text-xs text-muted-foreground">
-          {loading ? (
-            t("Searching…")
-          ) : error ? (
-            <span className="text-destructive">{error}</span>
-          ) : (
-            t("Found {count}", { count: count ?? 0 })
-          )}
+          {searchStatus()}
         </p>
       )}
     </div>

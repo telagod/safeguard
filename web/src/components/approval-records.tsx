@@ -170,18 +170,21 @@ function RiskBadge({ risk }: { risk?: InterceptRisk }) {
 
 function MatchCell({ row, showReason = true }: { row: InterceptApprovalRow; showReason?: boolean }) {
   const reason = row.reason?.replace(/^\[model\]\s*/, "");
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {source(row) === "target" ? (
-        <Badge variant="outline">{t("Destination approval")}</Badge>
-      ) : source(row) === "model" ? (
+  function renderMatch() {
+    if (source(row) === "target") return <Badge variant="outline">{t("Destination approval")}</Badge>;
+    if (source(row) === "model")
+      return (
         <Badge variant="outline">
           <BotIcon />
           {t("Model decision")}
         </Badge>
-      ) : (
-        <span className="truncate">{row.rule_name || t("Rule not recorded or deleted")}</span>
-      )}
+      );
+    return <span className="truncate">{row.rule_name || t("Rule not recorded or deleted")}</span>;
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {renderMatch()}
       {showReason ? (
         <p className="truncate text-muted-foreground text-xs" title={reason}>
           {reason || t("No reason recorded")}
@@ -243,6 +246,31 @@ const executionLabels: Record<InterceptAudit["execution_status"], string> = {
 };
 
 function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
+  function renderBackground() {
+    if (input.background)
+      return (
+        <div className="flex min-w-0 flex-col gap-2">
+          <CodeBlock
+            label={
+              input.background.source === "user_message"
+                ? t("Background · user message")
+                : t("Background · Worker intent summary (legacy)")
+            }
+            text={input.background.text}
+            truncated={input.background.truncated}
+          />
+          <p className="text-muted-foreground text-xs">
+            {input.background.source === "user_message"
+              ? t("Taken from the current user message.")
+              : t(
+                  "This is the legacy Worker intent summary that used to be sent; the new Worker review no longer sends it.",
+                )}
+          </p>
+        </div>
+      );
+    return <p className="text-muted-foreground text-xs">{t("No background message was attached to this review.")}</p>;
+  }
+
   return (
     <section className="flex min-w-0 flex-col gap-4" aria-label={t("Model review context")}>
       <div className="flex flex-col gap-2">
@@ -261,28 +289,7 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
         text={JSON.stringify({ tool_name: input.tool_name, arguments: input.arguments }, null, 2)}
       />
       {input.version >= 2 ? (
-        input.background ? (
-          <div className="flex min-w-0 flex-col gap-2">
-            <CodeBlock
-              label={
-                input.background.source === "user_message"
-                  ? t("Background · user message")
-                  : t("Background · Worker intent summary (legacy)")
-              }
-              text={input.background.text}
-              truncated={input.background.truncated}
-            />
-            <p className="text-muted-foreground text-xs">
-              {input.background.source === "user_message"
-                ? t("Taken from the current user message.")
-                : t(
-                    "This is the legacy Worker intent summary that used to be sent; the new Worker review no longer sends it.",
-                  )}
-            </p>
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-xs">{t("No background message was attached to this review.")}</p>
-        )
+        renderBackground()
       ) : (
         <>
           {input.turn_input ? (
@@ -758,6 +765,11 @@ export function ApprovalDetail({
 
 type Selection = { selected: Set<number>; toggle: (id: number) => void; toggleAll: () => void };
 
+function selectedForRow(selection: Selection | null | undefined, id: number) {
+  if (selection == null) return undefined;
+  return selection.selected.has(id);
+}
+
 function readDetail(id: number) {
   return api.interceptDetail(id, AbortSignal.timeout(15000));
 }
@@ -814,7 +826,7 @@ function ApprovalTable({
       {rows.map((row) => {
         const open = expanded.has(row.id);
         const panelID = `${prefix}-${row.id}`;
-        const checked = selection?.selected.has(row.id);
+        const checked = selectedForRow(selection, row.id);
         return (
           <article key={row.id} className={cn("min-w-0", checked && "bg-primary/5")}>
             <div className="flex items-start gap-2 p-3 sm:gap-3">
@@ -1071,6 +1083,11 @@ export function ApprovalRecords({
       : undefined;
   const requested = reviewId && pending.some((row) => row.id === reviewId) ? reviewId : undefined;
   const title = taskId ? t("Interception approval") : t("Approval records");
+  function selectedRiskLabel() {
+    if (missingRisk) return t("Risk unknown");
+    if (selectedHigh) return t("{count} of them are high risk.", { count: selectedHigh });
+    return t("None of them is high risk.");
+  }
   return (
     <div ref={root} className="flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1184,12 +1201,7 @@ export function ApprovalRecords({
                 : t("Approve {count} request(s)?", { count: selectedRows.length })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {missingRisk
-                ? t("Risk unknown")
-                : selectedHigh
-                  ? t("{count} of them are high risk.", { count: selectedHigh })
-                  : t("None of them is high risk.")}{" "}
-              {t("Check each scope before confirming. Execution is tracked separately.")}
+              {selectedRiskLabel()} {t("Check each scope before confirming. Execution is tracked separately.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {!reviewCurrent && <p role="alert">{t("Request changed. Review it again.")}</p>}

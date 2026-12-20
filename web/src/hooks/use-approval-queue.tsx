@@ -16,11 +16,17 @@ type Queue = Snapshot<QueueData> & {
 };
 const QueueContext = createContext<Queue | null>(null);
 
+function queueMode(path: string) {
+  if (path === "/system/intercept/approvals") return "review";
+  if (path === "/dashboard") return "preview";
+  return "count";
+}
+
 // A single owner for the badge and the visible page. Switching views disposes
 // the previous reader, so a preview can never be used as the full review queue.
 export function ApprovalQueueProvider({ children }: { children: ReactNode }) {
   const path = usePathname().replace(/\/+$/, "");
-  const mode = path === "/system/intercept/approvals" ? "review" : path === "/dashboard" ? "preview" : "count";
+  const mode = queueMode(path);
   const snapshot = useSnapshot<QueueData>(mode, async (signal) => {
     if (mode !== "review") {
       const { total, pending: preview } = await api.pendingOverview(mode === "preview", signal);

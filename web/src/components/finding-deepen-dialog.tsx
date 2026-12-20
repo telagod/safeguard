@@ -67,6 +67,10 @@ function playbookIcon(key: DeepenPlaybook) {
   }
 }
 
+function findingIdOf(finding: { finding_id?: string | null } | null) {
+  return finding?.finding_id ?? "";
+}
+
 export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: FindingDeepenDialogProps) {
   const router = useRouter();
   const [playbook, setPlaybook] = useState<DeepenPlaybook>("escalate");
@@ -75,7 +79,7 @@ export function FindingDeepenDialog({ open, finding, onOpenChange, onSuccess }: 
   const [submitting, setSubmitting] = useState(false);
 
   const initializedForIdRef = useRef<string | null>(null);
-  const findingId = finding?.finding_id ?? "";
+  const findingId = findingIdOf(finding);
   const findingCategory = finding?.finding_category ?? "";
   const findingTaskId = finding?.task_id ?? "";
   const hasOriginTask = Boolean(findingTaskId);

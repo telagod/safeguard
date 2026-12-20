@@ -79,7 +79,7 @@ import type {
   TaskNode,
   TokenTotal,
 } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, mapOccurrences } from "@/lib/utils";
 
 import {
   emptyState,
@@ -124,9 +124,11 @@ function newWorkerMessageRequestID(): string {
 // boldMarkup renders a translated sentence whose **marked** spans are bold, so the
 // emphasis can move with Turkish word order instead of splitting the sentence.
 function boldMarkup(text: string): React.ReactNode {
-  return text.split(/\*\*(.+?)\*\*/g).map((part, index) =>
-    // biome-ignore lint/suspicious/noArrayIndexKey: static split of a fixed string
-    index % 2 === 1 ? <strong key={index}>{part}</strong> : <React.Fragment key={index}>{part}</React.Fragment>,
+  return mapOccurrences(
+    text.split(/\*\*(.+?)\*\*/g),
+    (part) => part,
+    (part, key, index) =>
+      index % 2 === 1 ? <strong key={key}>{part}</strong> : <React.Fragment key={key}>{part}</React.Fragment>,
   );
 }
 
@@ -325,13 +327,19 @@ function SessionItem({
   /** Workspace link to the worker's folder, set once the folder exists. */
   filesHref?: string;
 }) {
-  const icon = deleted ? (
-    <Trash2Icon className="size-3.5 text-destructive" />
-  ) : s.role === "worker" ? (
-    statusIcon(s.status)
-  ) : s.live ? (
-    <Loader2Icon className="size-3.5 animate-spin text-blue-500" />
-  ) : null;
+  function sessionIcon() {
+    if (deleted) {
+      return <Trash2Icon className="size-3.5 text-destructive" />;
+    }
+    if (s.role === "worker") {
+      return statusIcon(s.status);
+    }
+    if (s.live) {
+      return <Loader2Icon className="size-3.5 animate-spin text-blue-500" />;
+    }
+    return null;
+  }
+  const icon = sessionIcon();
 
   const cancellable =
     s.role === "worker" &&
@@ -1167,13 +1175,14 @@ export function SessionsTab({
   };
 
   const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
-  const side = useSideQuestions(
-    active.role === "mainagent"
-      ? `/api/tasks/${taskId}/chat`
-      : active.role === "worker" && !active.inherited && active.intent_id
-        ? `/api/tasks/${taskId}/intents/${active.intent_id}`
-        : null,
-  );
+  function sideQuestionPath() {
+    if (active.role === "mainagent") return `/api/tasks/${taskId}/chat`;
+    if (active.role === "worker" && !active.inherited && active.intent_id) {
+      return `/api/tasks/${taskId}/intents/${active.intent_id}`;
+    }
+    return null;
+  }
+  const side = useSideQuestions(sideQuestionPath());
   const isMain = active.role === "mainagent";
   const isPlanner = active.role === "planner";
   const isSystem = active.role === "system";
@@ -1571,11 +1580,16 @@ export function SessionsTab({
       </div>
     </ScrollArea>
   );
-  const compactMetricLabel = tokenTotal.any
-    ? formatTokens(tokenTotal.i + tokenTotal.o + tokenTotal.cr)
-    : runDuration != null
-      ? formatDurationMs(runDuration)
-      : null;
+  function sessionMetricLabel() {
+    if (tokenTotal.any) {
+      return formatTokens(tokenTotal.i + tokenTotal.o + tokenTotal.cr);
+    }
+    if (runDuration != null) {
+      return formatDurationMs(runDuration);
+    }
+    return null;
+  }
+  const compactMetricLabel = sessionMetricLabel();
   const hasSessionDetails =
     tokenTotal.any ||
     runDuration !== null ||
@@ -1589,6 +1603,242 @@ export function SessionsTab({
   // header shows a stable generic label (intent JSON stays on hover).
   const activeHeaderTitle = isWorkerSession ? t("Worker execution session") : active.title;
   const activeHeaderTitleEl = <span className="min-w-0 flex-1 truncate text-sm font-medium">{activeHeaderTitle}</span>;
+
+  function renderActivity() {
+    if (showLoader) {
+      return (
+        <div className="flex items-center gap-2 px-2 text-xs text-muted-foreground sm:pl-6">
+          <Loader2Icon className="size-3.5 animate-spin" />
+          {t("Loading activity stream…")}
+        </div>
+      );
+    }
+    if (activeState?.error) {
+      return (
+        <div className="flex items-center gap-2 px-2 text-xs text-red-500 sm:pl-6">
+          <CircleXIcon className="size-3.5" />
+          {t("Failed to load: {error}", { error: activeState.error })}
+          <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => loadSession(activeKey)}>
+            {t("Retry")}
+          </Button>
+        </div>
+      );
+    }
+    if (activity.length) {
+      return (
+        <Transcript
+          activity={activity}
+          live={active.live}
+          taskId={taskId}
+          chat={isMain}
+          focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+        />
+      );
+    }
+    return (
+      <div className="px-2 text-xs text-muted-foreground sm:pl-6">
+        {isMain
+          ? t("No conversation yet. Message the main agent below to steer exploration or step into the flow.")
+          : t("No activity records.")}
+      </div>
+    );
+  }
+
+  function renderSessionInput() {
+    if (isMain) {
+      return (
+        <div className="border-t p-2.5 sm:p-3">
+          {attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {attachments.map((a) => (
+                <div
+                  key={a.path}
+                  className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
+                  title={a.path}
+                >
+                  <PaperclipIcon className="size-3 shrink-0 text-primary" />
+                  <span className="max-w-[min(12rem,55vw)] truncate">{a.name}</span>
+                  <span className="text-muted-foreground">{formatBytes(a.size)}</span>
+                  <button
+                    type="button"
+                    className="ml-0.5 text-muted-foreground hover:text-foreground"
+                    onClick={() => dispatch({ type: "attachmentRemoved", path: a.path })}
+                    title={t("Remove")}
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => void pickFiles(e.target.files)}
+          />
+          <InputGroup className="min-h-9 has-disabled:opacity-100">
+            <MentionTextarea
+              inputGroup
+              rows={1}
+              aria-label={t("Message the main agent")}
+              placeholder={
+                mainBusy
+                  ? t("The main agent is running; type /btw to ask a side question…")
+                  : t("Message the main agent; @ to reference findings, assets, and more…")
+              }
+              value={input}
+              disabled={sending}
+              onValueChange={(value) => dispatch({ type: "inputChanged", input: value })}
+              onKeyDown={(e) => {
+                if (!shouldSubmitOnKey(e, sendMode)) return;
+                e.preventDefault();
+                send();
+              }}
+              className="max-h-36 min-h-9 overflow-y-auto"
+            />
+            <InputGroupAddon align="block-end">
+              <InputGroupButton
+                size="icon-xs"
+                variant="ghost"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={mainBusy || uploading}
+                title={t("Upload file")}
+                aria-label={t("Upload file")}
+              >
+                {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+              </InputGroupButton>
+              {mainBusy && isBtwCommand(input) && (
+                <InputGroupButton size="icon-xs" onClick={send} aria-label={t("Send side question")}>
+                  <ArrowUpIcon />
+                </InputGroupButton>
+              )}
+              {mainBusy ? (
+                <InputGroupButton
+                  className="ml-auto"
+                  size="icon-xs"
+                  variant="destructive"
+                  onClick={stop}
+                  disabled={stopping}
+                  title={t("Stop current execution")}
+                  aria-label={t("Stop current execution")}
+                >
+                  {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
+                </InputGroupButton>
+              ) : (
+                <InputGroupButton
+                  className="ml-auto"
+                  size="icon-xs"
+                  variant="default"
+                  onClick={send}
+                  disabled={(!input.trim() && attachments.length === 0) || sending}
+                  title={t("Send message")}
+                  aria-label={t("Send message")}
+                >
+                  {sending ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
+                </InputGroupButton>
+              )}
+            </InputGroupAddon>
+          </InputGroup>
+        </div>
+      );
+    }
+    if (active.role === "worker" && !active.inherited && (active.status === "running" || active.status === "paused")) {
+      return (
+        <div className="border-t p-2.5 sm:p-3">
+          <InputGroup className="min-h-9 has-disabled:opacity-100">
+            <MentionTextarea
+              inputGroup
+              rows={1}
+              aria-label={t("Message Worker #{id}", { id: active.intent_id ?? "" })}
+              placeholder={t("Message Worker #{id}; @ to reference records and adjust execution direction…", {
+                id: active.intent_id ?? "",
+              })}
+              value={workerMessage}
+              onValueChange={(value) => dispatch({ type: "workerMessageChanged", message: value })}
+              onKeyDown={(event) => {
+                if (!shouldSubmitOnKey(event, sendMode)) return;
+                event.preventDefault();
+                sendWorkerChat();
+              }}
+              disabled={workerMessageSending}
+              aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
+              className="max-h-36 min-h-9 overflow-y-auto"
+            />
+            <InputGroupAddon align="block-end">
+              <span
+                className={cn(
+                  "px-1 text-[10px] tabular-nums text-muted-foreground",
+                  workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
+                )}
+              >
+                {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
+              </span>
+              {active.status === "running" && isBtwCommand(workerMessage) && (
+                <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("Send side question")}>
+                  <ArrowUpIcon />
+                </InputGroupButton>
+              )}
+              {active.status === "running" ? (
+                <InputGroupButton
+                  className="ml-auto"
+                  size="icon-xs"
+                  variant="destructive"
+                  onClick={() => void controlWorker(active, "pause")}
+                  disabled={controllingIntent === active.intent_id}
+                  title={t("Pause current worker")}
+                  aria-label={t("Pause current worker")}
+                >
+                  {controllingIntent === active.intent_id ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
+                </InputGroupButton>
+              ) : (
+                <>
+                  <InputGroupButton
+                    className="ml-auto"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void controlWorker(active, "resume")}
+                    disabled={controllingIntent === active.intent_id || workerMessageSending}
+                    title={t("Continue execution directly without sending a message")}
+                    aria-label={t("Continue execution directly")}
+                  >
+                    {controllingIntent === active.intent_id ? (
+                      <Loader2Icon className="animate-spin" />
+                    ) : (
+                      t("Continue directly")
+                    )}
+                  </InputGroupButton>
+                  <InputGroupButton
+                    size="icon-xs"
+                    variant="default"
+                    onClick={sendWorkerChat}
+                    disabled={
+                      workerMessageSending ||
+                      !workerMessage.trim() ||
+                      workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
+                    }
+                    title={t("Send message")}
+                    aria-label={t("Send message")}
+                  >
+                    {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
+                  </InputGroupButton>
+                </>
+              )}
+            </InputGroupAddon>
+          </InputGroup>
+        </div>
+      );
+    }
+    return (
+      <div className="flex items-center border-t px-4 py-2">
+        <TodoPopover
+          seq={latestTodoSeq}
+          fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
+        />
+      </div>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -1884,238 +2134,12 @@ export function SessionsTab({
                       {t("Loading earlier history…")}
                     </div>
                   )}
-                  {showLoader ? (
-                    <div className="flex items-center gap-2 px-2 text-xs text-muted-foreground sm:pl-6">
-                      <Loader2Icon className="size-3.5 animate-spin" />
-                      {t("Loading activity stream…")}
-                    </div>
-                  ) : activeState?.error ? (
-                    <div className="flex items-center gap-2 px-2 text-xs text-red-500 sm:pl-6">
-                      <CircleXIcon className="size-3.5" />
-                      {t("Failed to load: {error}", { error: activeState.error })}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-6 px-2 text-xs"
-                        onClick={() => loadSession(activeKey)}
-                      >
-                        {t("Retry")}
-                      </Button>
-                    </div>
-                  ) : activity.length ? (
-                    <Transcript
-                      activity={activity}
-                      live={active.live}
-                      taskId={taskId}
-                      chat={isMain}
-                      focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
-                    />
-                  ) : (
-                    <div className="px-2 text-xs text-muted-foreground sm:pl-6">
-                      {isMain
-                        ? t(
-                            "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
-                          )
-                        : t("No activity records.")}
-                    </div>
-                  )}
+                  {renderActivity()}
                 </div>
               </ScrollArea>
               <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
             </div>
-            {isMain ? (
-              <div className="border-t p-2.5 sm:p-3">
-                {attachments.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {attachments.map((a) => (
-                      <div
-                        key={a.path}
-                        className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
-                        title={a.path}
-                      >
-                        <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                        <span className="max-w-[min(12rem,55vw)] truncate">{a.name}</span>
-                        <span className="text-muted-foreground">{formatBytes(a.size)}</span>
-                        <button
-                          type="button"
-                          className="ml-0.5 text-muted-foreground hover:text-foreground"
-                          onClick={() => dispatch({ type: "attachmentRemoved", path: a.path })}
-                          title={t("Remove")}
-                        >
-                          <XIcon className="size-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => void pickFiles(e.target.files)}
-                />
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
-                  <MentionTextarea
-                    inputGroup
-                    rows={1}
-                    aria-label={t("Message the main agent")}
-                    placeholder={
-                      mainBusy
-                        ? t("The main agent is running; type /btw to ask a side question…")
-                        : t("Message the main agent; @ to reference findings, assets, and more…")
-                    }
-                    value={input}
-                    disabled={sending}
-                    onValueChange={(value) => dispatch({ type: "inputChanged", input: value })}
-                    onKeyDown={(e) => {
-                      if (!shouldSubmitOnKey(e, sendMode)) return;
-                      e.preventDefault();
-                      send();
-                    }}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
-                  <InputGroupAddon align="block-end">
-                    <InputGroupButton
-                      size="icon-xs"
-                      variant="ghost"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={mainBusy || uploading}
-                      title={t("Upload file")}
-                      aria-label={t("Upload file")}
-                    >
-                      {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
-                    </InputGroupButton>
-                    {mainBusy && isBtwCommand(input) && (
-                      <InputGroupButton size="icon-xs" onClick={send} aria-label={t("Send side question")}>
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {mainBusy ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={stop}
-                        disabled={stopping}
-                        title={t("Stop current execution")}
-                        aria-label={t("Stop current execution")}
-                      >
-                        {stopping ? <Loader2Icon className="animate-spin" /> : <SquareIcon />}
-                      </InputGroupButton>
-                    ) : (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="default"
-                        onClick={send}
-                        disabled={(!input.trim() && attachments.length === 0) || sending}
-                        title={t("Send message")}
-                        aria-label={t("Send message")}
-                      >
-                        {sending ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
-                      </InputGroupButton>
-                    )}
-                  </InputGroupAddon>
-                </InputGroup>
-              </div>
-            ) : active.role === "worker" &&
-              !active.inherited &&
-              (active.status === "running" || active.status === "paused") ? (
-              <div className="border-t p-2.5 sm:p-3">
-                <InputGroup className="min-h-9 has-disabled:opacity-100">
-                  <MentionTextarea
-                    inputGroup
-                    rows={1}
-                    aria-label={t("Message Worker #{id}", { id: active.intent_id ?? "" })}
-                    placeholder={t("Message Worker #{id}; @ to reference records and adjust execution direction…", {
-                      id: active.intent_id ?? "",
-                    })}
-                    value={workerMessage}
-                    onValueChange={(value) => dispatch({ type: "workerMessageChanged", message: value })}
-                    onKeyDown={(event) => {
-                      if (!shouldSubmitOnKey(event, sendMode)) return;
-                      event.preventDefault();
-                      sendWorkerChat();
-                    }}
-                    disabled={workerMessageSending}
-                    aria-invalid={workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS}
-                    className="max-h-36 min-h-9 overflow-y-auto"
-                  />
-                  <InputGroupAddon align="block-end">
-                    <span
-                      className={cn(
-                        "px-1 text-[10px] tabular-nums text-muted-foreground",
-                        workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS && "text-destructive",
-                      )}
-                    >
-                      {workerMessageCharCount(workerMessage)}/{MAX_WORKER_MESSAGE_CHARS}
-                    </span>
-                    {active.status === "running" && isBtwCommand(workerMessage) && (
-                      <InputGroupButton size="icon-xs" onClick={sendWorkerChat} aria-label={t("Send side question")}>
-                        <ArrowUpIcon />
-                      </InputGroupButton>
-                    )}
-                    {active.status === "running" ? (
-                      <InputGroupButton
-                        className="ml-auto"
-                        size="icon-xs"
-                        variant="destructive"
-                        onClick={() => void controlWorker(active, "pause")}
-                        disabled={controllingIntent === active.intent_id}
-                        title={t("Pause current worker")}
-                        aria-label={t("Pause current worker")}
-                      >
-                        {controllingIntent === active.intent_id ? (
-                          <Loader2Icon className="animate-spin" />
-                        ) : (
-                          <SquareIcon />
-                        )}
-                      </InputGroupButton>
-                    ) : (
-                      <>
-                        <InputGroupButton
-                          className="ml-auto"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => void controlWorker(active, "resume")}
-                          disabled={controllingIntent === active.intent_id || workerMessageSending}
-                          title={t("Continue execution directly without sending a message")}
-                          aria-label={t("Continue execution directly")}
-                        >
-                          {controllingIntent === active.intent_id ? (
-                            <Loader2Icon className="animate-spin" />
-                          ) : (
-                            t("Continue directly")
-                          )}
-                        </InputGroupButton>
-                        <InputGroupButton
-                          size="icon-xs"
-                          variant="default"
-                          onClick={sendWorkerChat}
-                          disabled={
-                            workerMessageSending ||
-                            !workerMessage.trim() ||
-                            workerMessageCharCount(workerMessage) > MAX_WORKER_MESSAGE_CHARS
-                          }
-                          title={t("Send message")}
-                          aria-label={t("Send message")}
-                        >
-                          {workerMessageSending ? <Spinner /> : <ArrowUpIcon />}
-                        </InputGroupButton>
-                      </>
-                    )}
-                  </InputGroupAddon>
-                </InputGroup>
-              </div>
-            ) : (
-              <div className="flex items-center border-t px-4 py-2">
-                <TodoPopover
-                  seq={latestTodoSeq}
-                  fetchDetail={(seq) => api.activityDetail(seq, taskId).then((r) => r.detail ?? "")}
-                />
-              </div>
-            )}
+            {renderSessionInput()}
           </div>
         </SideQuestionWorkspace>
         <AlertDialog

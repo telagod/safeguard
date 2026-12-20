@@ -579,7 +579,7 @@ const PROVIDER_DEFS = new Map<string, Omit<LootProviderDef, "key">>([
   ],
 ]);
 
-export function lootProviderMeta(provider: string, category?: string): LootProviderDef {
+export function lootProviderMeta(provider: string | null | undefined, category?: string): LootProviderDef {
   const norm = (provider ?? "").trim().toLowerCase();
   const hit = PROVIDER_DEFS.get(norm);
   if (hit) {

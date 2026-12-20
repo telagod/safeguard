@@ -40,10 +40,12 @@ function approvalTiming(row: Metadata) {
     expiry && Number.isFinite(Date.parse(expiry))
       ? t("Due {time}", { time: formatShortDateTime(expiry) })
       : t("Deadline unknown");
-  return {
-    deadline,
-    policy: policy === "allow" ? t("Auto-allow") : policy === "deny" ? t("Auto-deny") : t("Timeout policy unknown"),
-  };
+  function policyLabel() {
+    if (policy === "allow") return t("Auto-allow");
+    if (policy === "deny") return t("Auto-deny");
+    return t("Timeout policy unknown");
+  }
+  return { deadline, policy: policyLabel() };
 }
 
 export function approvalDeadline(row: Metadata) {
@@ -67,6 +69,13 @@ export function ApprovalPreview({ row }: { row: InterceptPreview }) {
 export function ApprovalSummary({ row, compact = false }: { row: Request; compact?: boolean }) {
   const targets = targetsOf(row);
   const { deadline, policy } = approvalTiming(row);
+  function resolvedAddresses(target: (typeof targets)[number]) {
+    if (target.resolved_ips?.length) return t("Resolved addresses") + " · " + target.resolved_ips.join(", ");
+    if (row.status === "pending" && target.kind === "domain") {
+      return t("The address will be resolved and bound after approval.");
+    }
+    return t("Addresses unavailable");
+  }
   return (
     <span className="flex min-w-0 flex-col gap-1 whitespace-normal text-xs leading-5 [overflow-wrap:anywhere]">
       <strong className="font-medium">
@@ -95,13 +104,7 @@ export function ApprovalSummary({ row, compact = false }: { row: Request; compac
                     {t("Previous addresses")} · {target.pinned_ips.join(", ")}
                   </span>
                 ) : null}
-                <span>
-                  {target.resolved_ips?.length
-                    ? t("Resolved addresses") + " · " + target.resolved_ips.join(", ")
-                    : row.status === "pending" && target.kind === "domain"
-                      ? t("The address will be resolved and bound after approval.")
-                      : t("Addresses unavailable")}
-                </span>
+                <span>{resolvedAddresses(target)}</span>
                 {target.name_only_effective && (
                   <span>{t("The proxy chooses the address. Only the name is bound.")}</span>
                 )}
@@ -140,16 +143,12 @@ export function receiptLabel(receipt: Receipt) {
     unsent: t("Not sent"),
   };
   const status = receipt.status;
-  return [
-    labels[receipt.outcome],
-    status === "timeout" ? t("Timed out") : null,
-    receipt.action === "allow" || status === "allowed"
-      ? t("Allowed")
-      : receipt.action === "deny" || status === "denied"
-        ? t("Denied")
-        : null,
-    receipt.error,
-  ]
+  function actionLabel() {
+    if (receipt.action === "allow" || status === "allowed") return t("Allowed");
+    if (receipt.action === "deny" || status === "denied") return t("Denied");
+    return null;
+  }
+  return [labels[receipt.outcome], status === "timeout" ? t("Timed out") : null, actionLabel(), receipt.error]
     .filter(Boolean)
     .join(" · ");
 }

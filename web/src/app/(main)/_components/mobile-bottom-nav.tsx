@@ -59,7 +59,9 @@ export function MobileBottomNav() {
         {PRIMARY_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = isItemActive(path, item.url);
-          const label = item.id === "dashboard" ? t("Home") : item.id === "approvals" ? t("Reviews") : item.title;
+          let label = item.title;
+          if (item.id === "dashboard") label = t("Home");
+          else if (item.id === "approvals") label = t("Reviews");
           return (
             <Link
               key={item.id}

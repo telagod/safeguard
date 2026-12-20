@@ -46,19 +46,13 @@ const KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntries(
 const KIND_GROUPS = ["Exact match", "Fuzzy match", "CIDR"];
 
 function KindBadge({ kind }: { kind: AssetInterceptKind }) {
-  const fuzzy = kind.startsWith("fuzzy_");
-  const cidr = kind === "cidr";
+  function badgeClassName() {
+    if (kind === "cidr") return "border-sky-400 text-sky-600";
+    if (kind.startsWith("fuzzy_")) return "border-amber-400 text-amber-600";
+    return "border-emerald-400 text-emerald-600";
+  }
   return (
-    <Badge
-      variant="outline"
-      className={
-        cidr
-          ? "border-sky-400 text-sky-600"
-          : fuzzy
-            ? "border-amber-400 text-amber-600"
-            : "border-emerald-400 text-emerald-600"
-      }
-    >
+    <Badge variant="outline" className={badgeClassName()}>
       {KIND_LABEL[kind]}
     </Badge>
   );
@@ -82,6 +76,12 @@ function frontValidate(form: RuleForm): string | null {
     return t("Invalid CIDR format, e.g. 192.168.0.0/16");
   }
   return null;
+}
+
+function matchContentHint(kind: AssetInterceptKind) {
+  if (kind === "cidr") return t("CIDR network, e.g. 192.168.0.0/16");
+  if (kind.startsWith("fuzzy_")) return t("Fuzzy match: hits when the destination contains this content");
+  return t("Exact match: the destination must equal this content exactly");
 }
 
 // ---- page ----
@@ -173,6 +173,82 @@ export default function AssetInterceptPage() {
     }
   }
 
+  function renderRules() {
+    if (loading) {
+      return <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>;
+    }
+    if (rules.length === 0) {
+      return (
+        <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+          <BanIcon className="h-8 w-8 text-muted-foreground/40" />
+          <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
+          <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+            <PlusIcon className="h-4 w-4" />
+            {t("Create the first rule")}
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-[130px]">{t("Type")}</TableHead>
+            <TableHead>{t("Match content")}</TableHead>
+            <TableHead>{t("Note")}</TableHead>
+            <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
+            <TableHead className="w-[80px]" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rules.map((rule) => (
+            <TableRow key={rule.id} className={!rule.enabled ? "opacity-40" : ""}>
+              <TableCell>
+                <KindBadge kind={rule.kind} />
+              </TableCell>
+              <TableCell className="max-w-[280px]">
+                <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">{rule.pattern}</code>
+              </TableCell>
+              <TableCell className="text-sm text-muted-foreground">
+                <div className="flex items-center gap-1.5">
+                  {rule.builtin && (
+                    <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
+                      {t("Built-in")}
+                    </Badge>
+                  )}
+                  <span className="truncate">{rule.note}</span>
+                </div>
+              </TableCell>
+              <TableCell className="text-center">
+                <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+              </TableCell>
+              <TableCell>
+                <div className="flex items-center justify-end gap-0.5">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7"
+                    onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                  >
+                    <PencilIcon className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7 text-destructive hover:text-destructive"
+                    onClick={() => handleDelete(rule)}
+                  >
+                    <Trash2Icon className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    );
+  }
+
   const placeholder = KIND_OPTIONS.find((o) => o.value === form.kind)?.placeholder ?? "";
 
   return (
@@ -203,79 +279,7 @@ export default function AssetInterceptPage() {
       </div>
 
       <Card>
-        <CardContent className="p-0">
-          {loading ? (
-            <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
-          ) : rules.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-              <BanIcon className="h-8 w-8 text-muted-foreground/40" />
-              <p className="text-sm text-muted-foreground">{t("No asset interception rules yet")}</p>
-              <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
-                <PlusIcon className="h-4 w-4" />
-                {t("Create the first rule")}
-              </Button>
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-[130px]">{t("Type")}</TableHead>
-                  <TableHead>{t("Match content")}</TableHead>
-                  <TableHead>{t("Note")}</TableHead>
-                  <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
-                  <TableHead className="w-[80px]" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rules.map((rule) => (
-                  <TableRow key={rule.id} className={!rule.enabled ? "opacity-40" : ""}>
-                    <TableCell>
-                      <KindBadge kind={rule.kind} />
-                    </TableCell>
-                    <TableCell className="max-w-[280px]">
-                      <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
-                        {rule.pattern}
-                      </code>
-                    </TableCell>
-                    <TableCell className="text-sm text-muted-foreground">
-                      <div className="flex items-center gap-1.5">
-                        {rule.builtin && (
-                          <Badge variant="secondary" className="shrink-0 px-1 py-0 text-[10px]">
-                            {t("Built-in")}
-                          </Badge>
-                        )}
-                        <span className="truncate">{rule.note}</span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-end gap-0.5">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          onClick={() => dispatch({ type: "editRuleOpened", rule })}
-                        >
-                          <PencilIcon className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-destructive hover:text-destructive"
-                          onClick={() => handleDelete(rule)}
-                        >
-                          <Trash2Icon className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
+        <CardContent className="p-0">{renderRules()}</CardContent>
       </Card>
 
       {/* editor sheet */}
@@ -314,16 +318,7 @@ export default function AssetInterceptPage() {
               </Select>
             </Field>
 
-            <Field
-              label={t("Match content")}
-              hint={
-                form.kind === "cidr"
-                  ? t("CIDR network, e.g. 192.168.0.0/16")
-                  : form.kind.startsWith("fuzzy_")
-                    ? t("Fuzzy match: hits when the destination contains this content")
-                    : t("Exact match: the destination must equal this content exactly")
-              }
-            >
+            <Field label={t("Match content")} hint={matchContentHint(form.kind)}>
               <Input
                 placeholder={placeholder}
                 value={form.pattern}

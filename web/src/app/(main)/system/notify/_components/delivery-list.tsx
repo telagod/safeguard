@@ -76,6 +76,11 @@ export function DeliveryList({
     }
   }
 
+  function emptyLabel() {
+    if (loading) return t("Loading…");
+    return history.error ? t("Unavailable") : t("No delivery records");
+  }
+
   const maxPage = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -167,7 +172,7 @@ export function DeliveryList({
                   colSpan={5}
                   className="block py-8 text-center text-muted-foreground @5xl/deliveries:table-cell"
                 >
-                  {loading ? t("Loading…") : history.error ? t("Unavailable") : t("No delivery records")}
+                  {emptyLabel()}
                 </TableCell>
               </TableRow>
             ) : (
@@ -237,7 +242,18 @@ function DeliveryRow({
   const status = statusMeta("delivery", d.state);
   const review = !!(d.held && d.review_revision && !d.reviewed_at);
   const retry = !d.held && (d.state === "failed" || d.state === "skipped");
-  const tone = d.held ? (d.review_decision ? toneClasses.blue : toneClasses.amber) : toneClasses[status.tone];
+  function rowTone() {
+    if (d.held) return d.review_decision ? toneClasses.blue : toneClasses.amber;
+    return toneClasses[status.tone];
+  }
+  const tone = rowTone();
+  function deliveryLabel() {
+    if (d.review_decision === "received") return t("Receipt confirmed manually");
+    if (d.review_decision === "closed") return t("Closed");
+    if (d.unconfirmed) return t("Unconfirmed");
+    if (d.held) return t("Held");
+    return status.label;
+  }
   return (
     <TableRow className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 p-3 @5xl/deliveries:table-row">
       <TableCell className={`${cellClass} ${review || retry ? "" : "col-span-full"}`}>
@@ -265,15 +281,7 @@ function DeliveryRow({
       <TableCell className={`${cellClass} col-span-full`}>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 @5xl/deliveries:flex-col @5xl/deliveries:items-start">
           <Badge variant="outline" className={`${badgeClass} ${tone}`}>
-            {d.review_decision === "received"
-              ? t("Receipt confirmed manually")
-              : d.review_decision === "closed"
-                ? t("Closed")
-                : d.unconfirmed
-                  ? t("Unconfirmed")
-                  : d.held
-                    ? t("Held")
-                    : status.label}
+            {deliveryLabel()}
           </Badge>
           <span className="text-xs text-muted-foreground">
             {t("Attempts")} · {d.attempts}

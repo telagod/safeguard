@@ -133,13 +133,10 @@ export async function submitApprovals(
     for (const id of chunk) {
       const response = byId.get(id);
       const detail = actual.get(id);
-      const outcome = response?.ok
-        ? "saved"
-        : !detail
-          ? "unknown"
-          : detail.status === "pending"
-            ? "pending"
-            : "settled";
+      let outcome: Receipt["outcome"];
+      if (response?.ok) outcome = "saved";
+      else if (!detail) outcome = "unknown";
+      else outcome = detail.status === "pending" ? "pending" : "settled";
       receipts.push({
         id,
         outcome,

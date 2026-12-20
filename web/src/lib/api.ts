@@ -1391,12 +1391,12 @@ export const api = {
   },
   notifyReviewDelivery: (id: number, revision: string, decision: "closed" | "received", reason: string) => {
     if (!validDeliveryRevision(revision)) throw new Error(t("Refresh and try again"));
-    const review = reviewReason(reason);
-    if (!review.valid) throw new Error(t("Review reason"));
+    const { text, valid } = reviewReason(reason);
+    if (!valid) throw new Error(t("Review reason"));
     return http<{ ok: boolean }>(`/notify/deliveries/${id}/review`, {
       method: "POST",
       headers: { "If-Match": JSON.stringify(revision) },
-      body: JSON.stringify({ decision, reason: review.text }),
+      body: JSON.stringify({ decision, reason: text }),
     });
   },
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),

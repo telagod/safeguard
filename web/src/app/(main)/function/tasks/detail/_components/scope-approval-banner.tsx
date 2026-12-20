@@ -52,7 +52,7 @@ export function ScopeApprovalBanner({ state }: { state: TaskScopeState }) {
           break;
         }
       }
-      if (saved) receipts.push(t("Saved scope · active version unconfirmed"));
+      if (saved > 0) receipts.push(t("Saved scope · active version unconfirmed"));
       setResults(receipts);
     } catch {
       setResults([t("Unavailable") + " · " + t("Not sent")]);

@@ -143,11 +143,16 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   if (exhausted) activeID = "";
   if (task.active_llm_profile_id) activeID = String(task.active_llm_profile_id);
   const activeProfile = profiles.find((profile) => profile.id === activeID);
-  const currentLabel = exhausted
-    ? t("Configuration chain exhausted")
-    : task.llm_rotate
-      ? t("Worker rotation ({count})", { count: chain.length })
-      : (activeProfile?.name ?? (activeID ? t("Config #{id}", { id: activeID }) : t("Follow default config")));
+  function configurationLabel() {
+    if (exhausted) {
+      return t("Configuration chain exhausted");
+    }
+    if (task.llm_rotate) {
+      return t("Worker rotation ({count})", { count: chain.length });
+    }
+    return activeProfile?.name ?? (activeID ? t("Config #{id}", { id: activeID }) : t("Follow default config"));
+  }
+  const currentLabel = configurationLabel();
   const activeIndex = chain.indexOf(activeID);
   const backupCount = activeIndex >= 0 ? Math.max(0, chain.length - activeIndex - 1) : 0;
   const currentTitle = [

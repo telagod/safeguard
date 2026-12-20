@@ -17,6 +17,7 @@ const output = transpile("src/lib/api.ts");
 const helpers = {
   "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
   "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/cookie.client": transpile("src/lib/cookie.client.ts"),
   "@/lib/delivery-review": transpile("src/lib/delivery-review.ts"),
   "@/lib/schedule-review": transpile("src/lib/schedule-review.ts"),
   "@/lib/dispatch-settings": transpile("src/lib/dispatch-settings.ts"),

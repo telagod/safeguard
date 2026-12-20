@@ -99,3 +99,34 @@ test("opening suggests the active company and closing clears both draft credenti
   assert.deepEqual(reduce([{ type: "openChanged", open: true, companyId: 12 }]).form.companyIDs, [12]);
   assert.deepEqual(reduce([{ type: "openChanged", open: true, companyId: null }]).form.companyIDs, []);
 });
+
+test("identical draft rows retain independent UI keys through editing, removal and reset", () => {
+  let state = createTaskSheetReducer(initialCreateTaskSheetState, { type: "openChanged", open: true });
+  const apply = (action) => {
+    state = createTaskSheetReducer(state, action);
+    assert.equal(state.credentialKeys.length, state.form.credentials.length);
+    assert.equal(new Set(state.credentialKeys).size, state.credentialKeys.length);
+  };
+  apply({ type: "credentialAdded" });
+  apply({ type: "credentialAdded" });
+  const [first, second] = state.credentialKeys;
+  apply({ type: "credentialChanged", index: 1, patch: { note: "fixture" } });
+  assert.deepEqual(state.credentialKeys, [first, second]);
+  apply({ type: "credentialRemoved", index: 0 });
+  assert.deepEqual(state.credentialKeys, [second]);
+  assert.equal(state.form.credentials[0].note, "fixture");
+  apply({ type: "credentialAdded" });
+  assert.ok(!state.credentialKeys.includes(first));
+  assert.equal(state.credentialKeys[0], second);
+  const old = state.credentialKeys;
+  apply({ type: "formFieldChanged", patch: { credentials: [{}, {}] } });
+  assert.ok(state.credentialKeys.every((key) => !old.includes(key)));
+  assert.equal(Object.hasOwn(state.form, "credentialKeys"), false);
+  assert.deepEqual(state.form.credentials, [{}, {}]);
+  apply({ type: "openChanged", open: false });
+  assert.deepEqual(state.credentialKeys, []);
+  apply({ type: "openChanged", open: true });
+  apply({ type: "credentialAdded" });
+  apply({ type: "taskCreated" });
+  assert.deepEqual(state.credentialKeys, []);
+});

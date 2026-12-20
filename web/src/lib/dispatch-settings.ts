@@ -95,6 +95,16 @@ export function isDispatchRepair(raw: unknown): raw is DispatchRepair {
   );
 }
 
+function parseRepairValue(key: DispatchKey, text: string) {
+  if (key === "task_concurrency_enabled") {
+    if (text === "true") return true;
+    if (text === "false") return false;
+    return undefined;
+  }
+  if (key === "worker_scale_mode") return text;
+  return /^\d+$/.test(text) ? Number(text) : undefined;
+}
+
 export function dispatchRepairCandidate(review: DispatchRepair, draft: RepairDraft) {
   const values: Record<string, unknown> = {};
   const invalid = new Set<DispatchKey>();
@@ -104,19 +114,7 @@ export function dispatchRepairCandidate(review: DispatchRepair, draft: RepairDra
       values[key] = original;
       continue;
     }
-    const text = draft[key] ?? "";
-    const value =
-      key === "task_concurrency_enabled"
-        ? text === "true"
-          ? true
-          : text === "false"
-            ? false
-            : undefined
-        : key === "worker_scale_mode"
-          ? text
-          : /^\d+$/.test(text)
-            ? Number(text)
-            : undefined;
+    const value = parseRepairValue(key, draft[key] ?? "");
     if (!validField(key, value)) invalid.add(key);
     else values[key] = value;
   }

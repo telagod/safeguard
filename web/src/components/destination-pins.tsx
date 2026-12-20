@@ -35,6 +35,13 @@ function Bindings({ scope }: { scope: PinScope }) {
   const [requested, setRequested] = React.useState<DestinationPin>();
   const receipt = pins.value?.find((pin) => pin.id === requested?.id);
   const active = pins.value?.filter((pin) => pin.status === "active");
+  function receiptLabel() {
+    if (busy) return t("Pending");
+    if (pins.error || !receipt) return t("Receipt unknown");
+    if (receipt.status === "revoked") return t("Revoked");
+    if (receipt.status === "active") return t("Active");
+    return t("Superseded");
+  }
 
   async function revoke(pin: DestinationPin) {
     if (busy || pins.error || pin.status !== "active") return;
@@ -67,16 +74,7 @@ function Bindings({ scope }: { scope: PinScope }) {
       <p>{t("Other bindings may still apply. Running calls are not stopped.")}</p>
       {requested && (
         <p role="status" className="font-medium">
-          {pinLabel(requested)} ·{" "}
-          {busy
-            ? t("Pending")
-            : pins.error || !receipt
-              ? t("Receipt unknown")
-              : receipt.status === "revoked"
-                ? t("Revoked")
-                : receipt.status === "active"
-                  ? t("Active")
-                  : t("Superseded")}
+          {pinLabel(requested)} · {receiptLabel()}
         </p>
       )}
       {active?.length === 0 && !pins.error && <p>{t("No active bindings")}</p>}

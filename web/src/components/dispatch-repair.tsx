@@ -69,16 +69,17 @@ function Field({
   const id = "dispatch-repair-" + name;
   const choice = name === "worker_scale_mode" || name === "task_concurrency_enabled";
   const opts = name === "worker_scale_mode" ? ["auto", "fixed"] : ["true", "false"];
-  const hint = choice
-    ? t("Choose a value")
-    : name === "worker_auto_max" && value && invalid
-      ? t("Max workers must be an integer between min workers and 128")
-      : name === "task_concurrency_limit" && (!value || !invalid)
-        ? t("Positive whole number")
-        : t("Whole number from {min} to {max}", {
-            min: dispatchRanges[name][0],
-            max: name === "worker_auto_min" && savedMax ? savedMax : dispatchRanges[name][1],
-          });
+  function fieldHint() {
+    if (choice) return t("Choose a value");
+    if (name === "worker_auto_max" && value && invalid)
+      return t("Max workers must be an integer between min workers and 128");
+    if (name === "task_concurrency_limit" && (!value || !invalid)) return t("Positive whole number");
+    return t("Whole number from {min} to {max}", {
+      min: dispatchRanges[name][0],
+      max: name === "worker_auto_min" && savedMax ? savedMax : dispatchRanges[name][1],
+    });
+  }
+  const hint = fieldHint();
   return (
     <div className="grid min-w-0 gap-1.5">
       <Label className="text-xs" htmlFor={id}>

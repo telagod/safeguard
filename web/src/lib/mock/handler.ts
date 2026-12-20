@@ -11,6 +11,7 @@ import {
   normalizeCompanyScopeValue,
 } from "../company-scope";
 import { dispatchKeys, isDispatchSnapshot } from "../dispatch-settings";
+import { isJsonObject } from "../json-object";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -1061,7 +1062,8 @@ function normalizedTemplateName(value: unknown): string {
 function parseBody(body?: BodyInit | null): Record<string, unknown> {
   if (typeof body !== "string") return {};
   try {
-    return JSON.parse(body) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(body);
+    return isJsonObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -2479,7 +2481,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (!description) throw new Error("description or playbook is required");
     if ([...description].length > 4000) throw new Error("description must be at most 4000 characters");
     if (!finding) throw new Error("finding not found");
-    const hasOrigin = !!finding.task_id && mockTasks.some((candidate) => candidate.id === finding.task_id);
+    const originID = finding.task_id;
+    const hasOrigin = !!originID && mockTasks.some((candidate) => candidate.id === originID);
     if (launchMode === "intent" && !hasOrigin) {
       throw new Error("finding origin task or node is no longer available");
     }
@@ -2521,8 +2524,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         playbook: playbook || "escalate",
       };
     }
+    if (!originID) throw new Error("finding origin task or node is no longer available");
     return {
-      task_id: finding.task_id!,
+      task_id: originID,
       intent_id: `mock-deepen-${Date.now()}`,
       state: "open",
       queued: false,
@@ -2780,10 +2784,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/settings/dnslog" && m === "GET") return { enabled: false, server: "", domain: "", token_set: false };
   if (path === "/settings/dnslog" && m === "PUT")
     return {
-      enabled: b?.enabled ?? false,
-      server: b?.server ?? "",
-      domain: b?.domain ?? "",
-      token_set: Boolean(b?.token),
+      enabled: b.enabled ?? false,
+      server: b.server ?? "",
+      domain: b.domain ?? "",
+      token_set: Boolean(b.token),
     };
   if (path === "/settings/dnslog/test" && m === "POST") return { ok: true };
   // The mock store only accepts valid settings, so it never needs repair.
@@ -2812,15 +2816,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     )
       mockNotifyRevision++;
     Object.assign(mockSettings, values);
-    if (b?.shodan_api_key !== undefined && b.shodan_api_key !== "__masked__") {
+    if (b.shodan_api_key !== undefined && b.shodan_api_key !== "__masked__") {
       mockSettings.shodan_key_set = Boolean(String(b.shodan_api_key).trim());
       delete mockSettings.shodan_api_key;
     }
-    if (b?.shodan_proxy !== undefined && b.shodan_proxy !== "__masked__") {
+    if (b.shodan_proxy !== undefined && b.shodan_proxy !== "__masked__") {
       mockSettings.shodan_proxy_set = Boolean(String(b.shodan_proxy).trim());
       mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
     }
-    if (b?.global_proxy !== undefined && b.global_proxy !== "__masked__") {
+    if (b.global_proxy !== undefined && b.global_proxy !== "__masked__") {
       mockSettings.global_proxy_set = Boolean(String(b.global_proxy).trim());
       mockSettings.global_proxy = mockSettings.global_proxy_set ? "__masked__" : "";
       mockSettings.global_proxy_pool_entry = null;
@@ -2829,7 +2833,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         mockSettings.proxy_pool_rotate_mode = "off";
       }
     }
-    if (b?.proxy_pool_rotate_mode && b.proxy_pool_rotate_mode !== "off" && !mockSettings.global_proxy_pool_entry) {
+    if (b.proxy_pool_rotate_mode && b.proxy_pool_rotate_mode !== "off" && !mockSettings.global_proxy_pool_entry) {
       const first = mockProxyPool.find((e) => e.enabled) ?? null;
       if (first) {
         for (const entry of mockProxyPool) entry.active = entry.id === first.id;
@@ -2849,10 +2853,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const id = mockProxyPool.reduce((mx, e) => Math.max(mx, e.id), 0) + 1;
     const entry = {
       id,
-      label: String(b?.label || `Proxy #${id}`),
+      label: String(b.label || `Proxy #${id}`),
       address: "__masked__",
       address_set: true,
-      enabled: b?.enabled !== false,
+      enabled: b.enabled !== false,
       active: false,
       egress_ip: null,
       last_check_at: null,
@@ -2922,9 +2926,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (ppEntry && m === "PATCH") {
     const entry = mockProxyPool.find((e) => e.id === Number(ppEntry[1]));
     if (entry) {
-      if (b?.label !== undefined) entry.label = String(b.label);
-      if (b?.enabled !== undefined) entry.enabled = Boolean(b.enabled);
-      if (b?.address !== undefined && b.address !== "__masked__") {
+      if (b.label !== undefined) entry.label = String(b.label);
+      if (b.enabled !== undefined) entry.enabled = Boolean(b.enabled);
+      if (b.address !== undefined && b.address !== "__masked__") {
         entry.last_check_at = null;
         entry.last_check_ok = null;
         entry.egress_ip = null;
@@ -3243,12 +3247,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (path === "/sync/shodan/config") {
-    if (typeof b?.enabled === "boolean") mockSettings.shodan_enabled = b.enabled;
-    if (typeof b?.api_key === "string" && b.api_key !== "__masked__") {
+    if (typeof b.enabled === "boolean") mockSettings.shodan_enabled = b.enabled;
+    if (typeof b.api_key === "string" && b.api_key !== "__masked__") {
       mockSettings.shodan_key_set = Boolean(b.api_key.trim());
-      if (mockSettings.shodan_key_set && b?.enabled === undefined) mockSettings.shodan_enabled = true;
+      if (mockSettings.shodan_key_set && b.enabled === undefined) mockSettings.shodan_enabled = true;
     }
-    if (typeof b?.proxy === "string" && b.proxy !== "__masked__") {
+    if (typeof b.proxy === "string" && b.proxy !== "__masked__") {
       mockSettings.shodan_proxy_set = Boolean(b.proxy.trim());
       mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
     }
@@ -3264,7 +3268,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       monitored_ips: mockSettings.shodan_key_set ? 16 : undefined,
     };
   }
-  if (path === "/sync/shodan/search") return { total: 0, page: Number(b?.page || 1), matches: [] };
+  if (path === "/sync/shodan/search") return { total: 0, page: Number(b.page || 1), matches: [] };
   if (path === "/sync/shodan/sync") {
     return {
       synced: { ip: 0, domain: 0, subdomain: 0, service: 0 },
@@ -3366,8 +3370,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system"].includes(decidedBy)) throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {
-      const source =
-        row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");
+      let source = row.decision_source;
+      if (!source && row.rule_id) source = "rule";
+      if (!source) source = row.reason?.startsWith("[model]") ? "model" : "unknown";
       return (
         (seg[1] !== "task" || row.task_id === decodeURIComponent(seg[2])) &&
         (!status || row.status === status) &&

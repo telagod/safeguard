@@ -6,7 +6,7 @@ import { ListTodo } from "lucide-react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
+import { cn, mapOccurrences } from "@/lib/utils";
 
 // TodoPopover shows the latest TodoWrite state of a session (chat conversation or
 // task worker/planner replay). The full todo list isn't in the activity list
@@ -72,18 +72,22 @@ export function TodoPopover({
           <p className="text-muted-foreground px-1 text-xs">{t("(empty)")}</p>
         )}
         <ul className="space-y-0.5">
-          {(todos ?? []).map((todo, i) => (
-            <li
-              key={`${i}:${todo.content}`}
-              className={cn(
-                "flex gap-1.5 px-1 text-xs",
-                todo.status === "completed" && "text-muted-foreground line-through",
-              )}
-            >
-              <span className="shrink-0">{MARK[todo.status] ?? "☐"}</span>
-              <span className="break-words">{todo.content}</span>
-            </li>
-          ))}
+          {mapOccurrences(
+            todos ?? [],
+            (todo) => todo.content,
+            (todo, key) => (
+              <li
+                key={key}
+                className={cn(
+                  "flex gap-1.5 px-1 text-xs",
+                  todo.status === "completed" && "text-muted-foreground line-through",
+                )}
+              >
+                <span className="shrink-0">{MARK[todo.status] ?? "☐"}</span>
+                <span className="break-words">{todo.content}</span>
+              </li>
+            ),
+          )}
         </ul>
       </PopoverContent>
     </Popover>

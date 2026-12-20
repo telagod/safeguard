@@ -516,7 +516,7 @@ export function ServerPerfPanel() {
 
                 <TabsContent value="containers" className="mt-0">
                   {(() => {
-                    if (!runner || runner.sandbox_mode !== "required") {
+                    if (runner?.sandbox_mode !== "required") {
                       return (
                         <div className="flex h-36 items-center justify-center rounded-md border border-dashed px-3 text-center text-xs text-muted-foreground">
                           {t("Sandbox mode is off (commands run locally on panel)")}

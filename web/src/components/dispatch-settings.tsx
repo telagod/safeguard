@@ -227,6 +227,11 @@ function LimitField({
   const d = m.form;
   if (!d) return null;
   const valid = dispatchFieldValidity(d)[field];
+  function fieldHint() {
+    if (field === "max" && !valid) return t("Max workers must be an integer between min workers and 128");
+    if (field === "limit" && valid) return t("Positive whole number");
+    return t("Whole number from {min} to {max}", { min, max });
+  }
   return (
     <div className="grid min-w-0 content-start gap-1.5">
       <Label className="text-xs" htmlFor={id}>
@@ -249,11 +254,7 @@ function LimitField({
         className={valid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}
         role={valid ? undefined : "alert"}
       >
-        {field === "max" && !valid
-          ? t("Max workers must be an integer between min workers and 128")
-          : field === "limit" && valid
-            ? t("Positive whole number")
-            : t("Whole number from {min} to {max}", { min, max })}
+        {fieldHint()}
       </span>
     </div>
   );

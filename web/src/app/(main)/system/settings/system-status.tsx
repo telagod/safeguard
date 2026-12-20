@@ -68,6 +68,25 @@ export function SystemStatus() {
   const latest = !health.error && health.value?.latest_version;
   const isolation = !health.error ? health.value?.isolation : undefined;
   const posture = useDestinationPosture();
+  function isolationLabel() {
+    if (isolation?.mode === "isolated") return t("Isolated");
+    if (isolation?.mode === "degraded") return t("Degraded");
+    return health.refreshing ? t("Loading…") : t("Unknown");
+  }
+
+  function postureLabel() {
+    if (posture.kind === "loading") return t("Loading…");
+    if (posture.kind === "unavailable")
+      return t("Destination-gate status is unavailable. Check task settings before proceeding.");
+    return t(
+      "Destination approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
+      {
+        count: posture.ungated,
+        optOut: posture.optedOut,
+      },
+    );
+  }
+
   return (
     <section className="min-w-0 divide-y rounded-lg border bg-card text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
@@ -119,15 +138,7 @@ export function SystemStatus() {
       <div className="space-y-1.5 px-4 py-3">
         <div className="flex flex-wrap justify-between gap-2">
           <span>{t("Agent isolation")}</span>
-          <span>
-            {isolation?.mode === "isolated"
-              ? t("Isolated")
-              : isolation?.mode === "degraded"
-                ? t("Degraded")
-                : health.refreshing
-                  ? t("Loading…")
-                  : t("Unknown")}
-          </span>
+          <span>{isolationLabel()}</span>
         </div>
         {isolation?.mode === "degraded" && (
           <p className="text-xs leading-relaxed text-destructive" title={isolation.reason}>
@@ -147,16 +158,7 @@ export function SystemStatus() {
             <ArrowUpRight className="size-3.5" />
           </Link>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {posture.kind === "loading"
-            ? t("Loading…")
-            : posture.kind === "unavailable"
-              ? t("Destination-gate status is unavailable. Check task settings before proceeding.")
-              : t(
-                  "Destination approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
-                  { count: posture.ungated, optOut: posture.optedOut },
-                )}
-        </p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{postureLabel()}</p>
       </div>
     </section>
   );

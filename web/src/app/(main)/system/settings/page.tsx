@@ -35,7 +35,7 @@ import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import { OUTPUT_LANGUAGE_OPTIONS, type OutputLanguageCode, type ReportLanguageSetting } from "@/lib/output-languages";
 import type { Settings } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, mapOccurrences } from "@/lib/utils";
 
 import {
   initialSystemSettingsPageState,
@@ -50,13 +50,17 @@ type SettingsCategoryKey = NetworkCategory | "overview";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
-  return s.split(/(<b>.*?<\/b>|<code>.*?<\/code>)/).map((part, i) => {
-    const b = /^<b>(.*)<\/b>$/.exec(part);
-    if (b) return <b key={i}>{b[1]}</b>;
-    const c = /^<code>(.*)<\/code>$/.exec(part);
-    if (c) return <code key={i}>{c[1]}</code>;
-    return part;
-  });
+  return mapOccurrences(
+    s.split(/(<b>.*?<\/b>|<code>.*?<\/code>)/),
+    (part) => part,
+    (part, key) => {
+      const b = /^<b>(.*)<\/b>$/.exec(part);
+      if (b) return <b key={key}>{b[1]}</b>;
+      const c = /^<code>(.*)<\/code>$/.exec(part);
+      if (c) return <code key={key}>{c[1]}</code>;
+      return part;
+    },
+  );
 }
 
 function parseCategoryHash(hash: string): SettingsCategoryKey | null {
@@ -475,8 +479,20 @@ export default function SystemSettingsPage() {
   };
 
   const braveNeedsKey = webSearch && backend === "brave-free" && !braveKeySet;
-  const proxyBadgeLabel =
-    globalProxyPoolEntry || proxyRotation.mode !== "off" ? t("Pool") : globalProxySet ? t("Single") : t("Direct");
+  function proxyBadgeLabel() {
+    if (globalProxyPoolEntry || proxyRotation.mode !== "off") return t("Pool");
+    return globalProxySet ? t("Single") : t("Direct");
+  }
+
+  function runtimeBadgeLabel() {
+    if (workersEditor.failed || !runtime.dispatchAvailable) return "—";
+    return runtime.workerScaleMode === "auto" ? t("Auto") : t("Fixed");
+  }
+
+  function trafficCaptureLabel() {
+    if (!loaded) return "—";
+    return trafficCapture ? t("On") : t("Off");
+  }
 
   const categories: {
     key: SettingsCategoryKey;
@@ -497,7 +513,7 @@ export default function SystemSettingsPage() {
       label: t("Proxy & Network"),
       description: t("Egress routing, multi-IP pool & health"),
       icon: GlobeIcon,
-      badge: proxyBadgeLabel,
+      badge: proxyBadgeLabel(),
     },
     {
       key: "traffic",
@@ -511,12 +527,7 @@ export default function SystemSettingsPage() {
       label: t("Runtime & Scaling"),
       description: t("Worker concurrency & Python path"),
       icon: CpuIcon,
-      badge:
-        workersEditor.failed || !runtime.dispatchAvailable
-          ? "—"
-          : runtime.workerScaleMode === "auto"
-            ? t("Auto")
-            : t("Fixed"),
+      badge: runtimeBadgeLabel(),
     },
     {
       key: "search",
@@ -634,9 +645,7 @@ export default function SystemSettingsPage() {
                   onClick={() => selectCategory("traffic")}
                 >
                   {t("Traffic capture")}
-                  <span className="ml-auto text-xs text-muted-foreground">
-                    {loaded ? (trafficCapture ? t("On") : t("Off")) : "—"}
-                  </span>
+                  <span className="ml-auto text-xs text-muted-foreground">{trafficCaptureLabel()}</span>
                   <ArrowUpRightIcon className="size-4 text-muted-foreground" />
                 </button>
                 <Link

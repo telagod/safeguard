@@ -73,7 +73,7 @@ import { httpHref } from "@/lib/http-href";
 import { updateQuery } from "@/lib/navigation";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, mapOccurrences } from "@/lib/utils";
 import { isAssetID, isAssetTab } from "@/navigation/sidebar/links";
 import { useActiveCompanyID, useCompanyStore } from "@/stores/company/company-store";
 
@@ -148,7 +148,16 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
   React.useEffect(() => {
     dispatch({ type: "tabChanged", tab: listKey });
   }, [listKey]);
-  const query = linked ? `asset_id=${assetID}` : state.filters.tab === listKey ? state.filters.query : "";
+  function assetQuery() {
+    if (linked) {
+      return `asset_id=${assetID}`;
+    }
+    if (state.filters.tab === listKey) {
+      return state.filters.query;
+    }
+    return "";
+  }
+  const query = assetQuery();
   const page = state.filters.tab === listKey ? state.pagination.page : 0;
   const { size } = state.pagination;
   const { items: rows, loading } = state.list;
@@ -346,6 +355,18 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
     </div>
   );
 
+  function companyEmptyLabel() {
+    if (!companyRead.value) {
+      return t("Loading…");
+    }
+    if (companyRef) {
+      return t("No company found");
+    }
+    return t(
+      'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
+    );
+  }
+
   return (
     <div className="flex h-[calc(100dvh-8.5rem)] min-h-[26rem] flex-col gap-4 md:h-[calc(100vh-6rem)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -434,11 +455,15 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                       <TableCell>
                         {c.scope?.length ? (
                           <div className="flex flex-wrap gap-1">
-                            {c.scope.map((s, i) => (
-                              <Badge key={i} variant="secondary" className="font-mono text-[11px]">
-                                {s.raw}
-                              </Badge>
-                            ))}
+                            {mapOccurrences(
+                              c.scope,
+                              (scope) => scope.raw,
+                              (s, key) => (
+                                <Badge key={key} variant="secondary" className="font-mono text-[11px]">
+                                  {s.raw}
+                                </Badge>
+                              ),
+                            )}
                           </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">{t("No scope set")}</span>
@@ -466,13 +491,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                   {!companyRead.error && visibleCompanies.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
-                        {!companyRead.value
-                          ? t("Loading…")
-                          : companyRef
-                            ? t("No company found")
-                            : t(
-                                'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
-                              )}
+                        {companyEmptyLabel()}
                       </TableCell>
                     </TableRow>
                   )}
@@ -740,16 +759,21 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
                     {(a.auth ?? []).length === 0 ? (
                       <span className="text-xs text-muted-foreground">—</span>
                     ) : (
-                      (a.auth ?? []).map((authItem, i) => {
-                        const item = authItem as Record<string, string>;
-                        const label = item.type || item.username || t("Auth");
-                        return (
-                          <span key={i} className="inline-flex items-center gap-1 text-[11px]">
-                            <KeyRoundIcon className="size-3 text-muted-foreground" />
-                            <span className="font-mono">{label}</span>
-                          </span>
-                        );
-                      })
+                      mapOccurrences(
+                        a.auth ?? [],
+                        (item) => JSON.stringify([item.type, item.username]),
+                        (item, key) => {
+                          const type = typeof item.type === "string" ? item.type : "";
+                          const username = typeof item.username === "string" ? item.username : "";
+                          const label = type || username || t("Auth");
+                          return (
+                            <span key={key} className="inline-flex items-center gap-1 text-[11px]">
+                              <KeyRoundIcon className="size-3 text-muted-foreground" />
+                              <span className="font-mono">{label}</span>
+                            </span>
+                          );
+                        },
+                      )
                     )}
                   </TableCell>
                   <TableCell className="w-8 pl-0">
@@ -947,9 +971,13 @@ function AssetCard({
   const start = total === 0 ? 0 : page * size + 1;
   const end = page * size + childRows.length;
 
-  const pageIds = dataRows?.map((r) => r.id) ?? [];
+  const pageIds = dataRows == null ? [] : dataRows.map((r) => r.id);
   const allSelected = pageIds.length > 0 && selected != null && pageIds.every((id) => selected.has(id));
   const someSelected = selected != null && pageIds.some((id) => selected.has(id));
+  function selectionState() {
+    if (allSelected) return true;
+    return someSelected ? "indeterminate" : false;
+  }
 
   return (
     <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
@@ -957,17 +985,17 @@ function AssetCard({
         <Table>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow>
-              {cols.map((c, i) =>
-                c === "" && i === 0 && onToggleAll ? (
-                  <TableHead key={i} className="w-8 pr-0">
-                    <Checkbox
-                      checked={allSelected ? true : someSelected ? "indeterminate" : false}
-                      onCheckedChange={() => onToggleAll(pageIds)}
-                    />
-                  </TableHead>
-                ) : (
-                  <TableHead key={c + i}>{c && t(c)}</TableHead>
-                ),
+              {mapOccurrences(
+                cols,
+                (column) => column,
+                (c, key, i) =>
+                  c === "" && i === 0 && onToggleAll ? (
+                    <TableHead key={key} className="w-8 pr-0">
+                      <Checkbox checked={selectionState()} onCheckedChange={() => onToggleAll(pageIds)} />
+                    </TableHead>
+                  ) : (
+                    <TableHead key={key}>{c && t(c)}</TableHead>
+                  ),
               )}
             </TableRow>
           </TableHeader>
@@ -1039,11 +1067,15 @@ function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
   if (clean.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
   return (
     <div className="flex flex-wrap gap-1">
-      {clean.map((s, i) => (
-        <Badge key={i} variant="outline" className={cn("text-[10px]", mono && "font-mono")}>
-          {s}
-        </Badge>
-      ))}
+      {mapOccurrences(
+        clean,
+        (item) => item,
+        (s, key) => (
+          <Badge key={key} variant="outline" className={cn("text-[10px]", mono && "font-mono")}>
+            {s}
+          </Badge>
+        ),
+      )}
     </div>
   );
 }

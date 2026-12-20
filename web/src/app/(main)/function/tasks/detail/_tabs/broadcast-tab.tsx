@@ -582,6 +582,43 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     else groups.push({ day, rows: [node] });
   }
 
+  function renderBroadcasts() {
+    if (!loaded) {
+      return (
+        <div className="flex flex-col gap-3 py-4">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-12 w-full" />
+          ))}
+        </div>
+      );
+    }
+    if (items.length === 0) {
+      return (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          {query || kinds.length > 0
+            ? t("No broadcasts match the filters.")
+            : t("This task has not produced any exploration nodes yet.")}
+        </p>
+      );
+    }
+    return groups.map((group) => (
+      <div key={group.day}>
+        <div className="py-2 pl-8 text-xs font-medium text-muted-foreground sm:pl-[6.25rem]">{group.day}</div>
+        {group.rows.map((node) => (
+          <BroadcastRow
+            key={node.id}
+            node={node}
+            edges={edges}
+            refs={nodeIndex}
+            assets={assets}
+            now={now}
+            fresh={freshIDs.has(node.id)}
+          />
+        ))}
+      </div>
+    ));
+  }
+
   return (
     <Card className="overflow-hidden py-0">
       {/* Toolbar */}
@@ -670,38 +707,7 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
         </button>
       )}
 
-      <CardContent className="px-3 py-0 sm:px-4">
-        {!loaded ? (
-          <div className="flex flex-col gap-3 py-4">
-            {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} className="h-12 w-full" />
-            ))}
-          </div>
-        ) : items.length === 0 ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">
-            {query || kinds.length > 0
-              ? t("No broadcasts match the filters.")
-              : t("This task has not produced any exploration nodes yet.")}
-          </p>
-        ) : (
-          groups.map((group) => (
-            <div key={group.day}>
-              <div className="py-2 pl-8 text-xs font-medium text-muted-foreground sm:pl-[6.25rem]">{group.day}</div>
-              {group.rows.map((node) => (
-                <BroadcastRow
-                  key={node.id}
-                  node={node}
-                  edges={edges}
-                  refs={nodeIndex}
-                  assets={assets}
-                  now={now}
-                  fresh={freshIDs.has(node.id)}
-                />
-              ))}
-            </div>
-          ))
-        )}
-      </CardContent>
+      <CardContent className="px-3 py-0 sm:px-4">{renderBroadcasts()}</CardContent>
 
       <CardFooter className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5 text-xs text-muted-foreground">
         <Select

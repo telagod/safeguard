@@ -45,6 +45,15 @@ export function TablePagination({
   const to = Math.min(safePage * pageSize, total);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  // Ellipses represent the gaps before and after the current page window.
+  let previousPage = 0;
+  function gapKey(p: number | "...") {
+    if (typeof p === "number") {
+      previousPage = p;
+      return p;
+    }
+    return previousPage === 1 ? "gap-before" : "gap-after";
+  }
 
   useEffect(() => {
     if (page !== safePage) onPageChangeRef.current(safePage);
@@ -87,13 +96,14 @@ export function TablePagination({
                 <ChevronLeftIcon className="size-4" />
               </Button>
             </PaginationItem>
-            {pageWindows(safePage, totalPages).map((p, i) =>
-              p === "..." ? (
-                <PaginationItem key={`el-${i}`}>
+            {pageWindows(safePage, totalPages).map((p) => {
+              const key = gapKey(p);
+              return p === "..." ? (
+                <PaginationItem key={key}>
                   <PaginationEllipsis />
                 </PaginationItem>
               ) : (
-                <PaginationItem key={p}>
+                <PaginationItem key={key}>
                   <Button
                     variant={p === safePage ? "outline" : "ghost"}
                     size="icon-sm"
@@ -103,8 +113,8 @@ export function TablePagination({
                     {p}
                   </Button>
                 </PaginationItem>
-              ),
-            )}
+              );
+            })}
             <PaginationItem>
               <Button
                 variant="ghost"

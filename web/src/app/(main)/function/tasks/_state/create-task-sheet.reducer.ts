@@ -87,6 +87,9 @@ export type CreateTaskRequest = "upload" | "create";
 export type CreateTaskSheetState = {
   open: boolean;
   form: CreateTaskForm;
+  // Local row IDs stay separate from the form and never contain input values.
+  credentialKeys: number[];
+  nextCredentialKey: number;
   options: CreateTaskOptions;
   upload: CreateTaskUpload;
   requests: Requests<CreateTaskRequest>;
@@ -135,6 +138,8 @@ export const initialCreateTaskForm: CreateTaskForm = {
 export const initialCreateTaskSheetState: CreateTaskSheetState = {
   open: false,
   form: initialCreateTaskForm,
+  credentialKeys: [],
+  nextCredentialKey: 0,
   options: { profiles: [], companies: [], collections: [] },
   upload: { count: 0 },
   requests: createRequests(["upload", "create"]),
@@ -155,7 +160,7 @@ export function createTaskSheetReducer(
       if (action.open === state.open) return state;
       if (!action.open) {
         // Only the current draft holds credentials. Keep the non-secret form fields.
-        return { ...withForm(state, { rawCredentials: "", credentials: [] }), open: false };
+        return { ...withForm(state, { rawCredentials: "", credentials: [] }), credentialKeys: [], open: false };
       }
       return {
         ...state,
@@ -172,15 +177,22 @@ export function createTaskSheetReducer(
       } else if (action.patch.coverageEnabled === false) {
         next.taskMode = "goal";
       }
-      return { ...state, form: next };
+      if (next.credentials === state.form.credentials) return { ...state, form: next };
+      let nextCredentialKey = state.nextCredentialKey;
+      const credentialKeys = next.credentials.map(() => nextCredentialKey++);
+      return { ...state, form: next, credentialKeys, nextCredentialKey };
     }
     case "templateApplied":
       // A template replaces the description, so the uploaded-files note no longer applies.
       return { ...withForm(state, action.template), upload: { ...state.upload, count: 0 } };
     case "credentialAdded":
-      return withForm(state, {
-        credentials: [...state.form.credentials, { domain: "", username: "", password: "", note: "" }],
-      });
+      return {
+        ...withForm(state, {
+          credentials: [...state.form.credentials, { domain: "", username: "", password: "", note: "" }],
+        }),
+        credentialKeys: [...state.credentialKeys, state.nextCredentialKey],
+        nextCredentialKey: state.nextCredentialKey + 1,
+      };
     case "credentialChanged":
       return withForm(state, {
         credentials: state.form.credentials.map((credential, i) =>
@@ -188,7 +200,10 @@ export function createTaskSheetReducer(
         ),
       });
     case "credentialRemoved":
-      return withForm(state, { credentials: state.form.credentials.filter((_, i) => i !== action.index) });
+      return {
+        ...withForm(state, { credentials: state.form.credentials.filter((_, i) => i !== action.index) }),
+        credentialKeys: state.credentialKeys.filter((_, i) => i !== action.index),
+      };
     case "profilesLoaded":
       return { ...state, options: { ...state.options, profiles: action.profiles } };
     case "companiesLoaded":
@@ -201,7 +216,13 @@ export function createTaskSheetReducer(
         upload: { ...state.upload, count: state.upload.count + action.manifestLines.length },
       };
     case "taskCreated":
-      return { ...state, open: false, form: initialCreateTaskForm, upload: { ...state.upload, count: 0 } };
+      return {
+        ...state,
+        open: false,
+        form: initialCreateTaskForm,
+        credentialKeys: [],
+        upload: { ...state.upload, count: 0 },
+      };
   }
 }
 

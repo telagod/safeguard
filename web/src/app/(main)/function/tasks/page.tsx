@@ -186,15 +186,23 @@ function fmtDuration(sec: number): string {
 // taskDuration is the task's run duration in seconds: created → now while running,
 // created → completion for a finished task, else created → last activity. 0 when it
 // never ran (no activity yet).
+function trimmedDescription(description?: string | null) {
+  return description?.trim();
+}
+
 function taskDuration(task: Task, nowSec: number): number {
   const start = task.created_unix ?? 0;
   if (!start) return 0;
-  const end =
-    task.status === "running"
-      ? nowSec
-      : task.completed_unix && task.completed_unix > 0
-        ? task.completed_unix
-        : (task.last_activity_unix ?? 0);
+  function taskEndTime() {
+    if (task.status === "running") {
+      return nowSec;
+    }
+    if (task.completed_unix && task.completed_unix > 0) {
+      return task.completed_unix;
+    }
+    return task.last_activity_unix ?? 0;
+  }
+  const end = taskEndTime();
   return end > start ? end - start : 0;
 }
 
@@ -795,6 +803,161 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
     />
   ));
 
+  function renderTaskList() {
+    if (!tasksReady) {
+      return (
+        <p role="status" className="mx-4 text-sm">
+          {taskList.value ? t("Loading…") : snapshotLabel(taskList)}
+        </p>
+      );
+    }
+    if (taskList.error) {
+      return (
+        <ul className="mx-4 space-y-1 text-sm">
+          {paginated.map((task) => (
+            <li key={task.id}>
+              <Link
+                prefetch={false}
+                className="underline [overflow-wrap:anywhere]"
+                href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+              >
+                #{task.id} · {task.name || task.description}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    if (tasks.length === 0) {
+      return (
+        <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+          {t('No tasks yet. Click "New task" at the top right to start.')}
+        </div>
+      );
+    }
+    if (filtered.length === 0) {
+      return (
+        <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+          {t("No matching tasks.")}
+          <Button
+            size="sm"
+            variant="link"
+            onClick={() => dispatch({ type: "filtersChanged", patch: { query: "", status: "all", category: "all" } })}
+          >
+            {t("Clear filters")}
+          </Button>
+        </div>
+      );
+    }
+    if (layout === "list") {
+      return (
+        <div className="border-y">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-1.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
+                checked={headerChecked}
+                onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
+                aria-label={t("Select all tasks on this page")}
+              />
+              {t("Tasks")}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Select
+                value={sortField}
+                onValueChange={(v) => {
+                  const field = TASK_SORT_FIELDS.find((item) => item === v);
+                  if (field && field !== sortField) sortTasksBy(field);
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="h-7 border-0 bg-transparent text-xs shadow-none"
+                  aria-label={t("Sort by")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="id">ID</SelectItem>
+                  <SelectItem value="status">{t("Status")}</SelectItem>
+                  <SelectItem value="created">{t("Created at")}</SelectItem>
+                  <SelectItem value="duration">{t("Duration")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={sortDirection === "asc" ? t("Sort descending") : t("Sort ascending")}
+                onClick={() => sortTasksBy(sortField)}
+              >
+                {taskSortIcon(true, sortDirection)}
+              </Button>
+            </div>
+          </div>
+          <ul className="divide-y">{renderedRows}</ul>
+        </div>
+      );
+    }
+    return (
+      <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+        <TableHeader className="[&_tr]:border-t">
+          <TableRow>
+            <TableHead className="w-10">
+              <Checkbox
+                checked={headerChecked}
+                onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
+                aria-label={t("Select all tasks on this page")}
+              />
+            </TableHead>
+            <SortableTaskHead
+              field="id"
+              label="ID"
+              activeField={sortField}
+              direction={sortDirection}
+              className="font-mono"
+              onSort={sortTasksBy}
+            />
+            <TableHead>{t("Name")}</TableHead>
+            <TableHead>{t("Description")}</TableHead>
+            <TableHead>{t("Goal")}</TableHead>
+            <SortableTaskHead
+              field="status"
+              label={t("Status")}
+              activeField={sortField}
+              direction={sortDirection}
+              onSort={sortTasksBy}
+            />
+            <TableHead className="text-center">{t("Goal progress")}</TableHead>
+            <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
+              {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
+            </TableHead>
+            <TableHead className="text-center">{t("Running workers")}</TableHead>
+            <SortableTaskHead
+              field="created"
+              label={t("Created at")}
+              activeField={sortField}
+              direction={sortDirection}
+              align="right"
+              onSort={sortTasksBy}
+            />
+            <SortableTaskHead
+              field="duration"
+              label={t("Duration")}
+              activeField={sortField}
+              direction={sortDirection}
+              align="right"
+              onSort={sortTasksBy}
+            />
+            <TableHead className="text-right">{t("Token")}</TableHead>
+            <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
+              {t("Actions")}
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>{renderedRows}</TableBody>
+      </Table>
+    );
+  }
+
   return (
     <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1047,145 +1210,7 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
               />
             </div>
 
-            {!tasksReady ? (
-              <p role="status" className="mx-4 text-sm">
-                {taskList.value ? t("Loading…") : snapshotLabel(taskList)}
-              </p>
-            ) : taskList.error ? (
-              <ul className="mx-4 space-y-1 text-sm">
-                {paginated.map((task) => (
-                  <li key={task.id}>
-                    <Link
-                      prefetch={false}
-                      className="underline [overflow-wrap:anywhere]"
-                      href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
-                    >
-                      #{task.id} · {task.name || task.description}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : tasks.length === 0 ? (
-              <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t('No tasks yet. Click "New task" at the top right to start.')}
-              </div>
-            ) : filtered.length === 0 ? (
-              <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
-                {t("No matching tasks.")}
-                <Button
-                  size="sm"
-                  variant="link"
-                  onClick={() =>
-                    dispatch({ type: "filtersChanged", patch: { query: "", status: "all", category: "all" } })
-                  }
-                >
-                  {t("Clear filters")}
-                </Button>
-              </div>
-            ) : layout === "list" ? (
-              <div className="border-y">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-1.5">
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Checkbox
-                      checked={headerChecked}
-                      onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                      aria-label={t("Select all tasks on this page")}
-                    />
-                    {t("Tasks")}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Select
-                      value={sortField}
-                      onValueChange={(v) => {
-                        const field = TASK_SORT_FIELDS.find((item) => item === v);
-                        if (field && field !== sortField) sortTasksBy(field);
-                      }}
-                    >
-                      <SelectTrigger
-                        size="sm"
-                        className="h-7 border-0 bg-transparent text-xs shadow-none"
-                        aria-label={t("Sort by")}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="id">ID</SelectItem>
-                        <SelectItem value="status">{t("Status")}</SelectItem>
-                        <SelectItem value="created">{t("Created at")}</SelectItem>
-                        <SelectItem value="duration">{t("Duration")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={sortDirection === "asc" ? t("Sort descending") : t("Sort ascending")}
-                      onClick={() => sortTasksBy(sortField)}
-                    >
-                      {taskSortIcon(true, sortDirection)}
-                    </Button>
-                  </div>
-                </div>
-                <ul className="divide-y">{renderedRows}</ul>
-              </div>
-            ) : (
-              <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
-                <TableHeader className="[&_tr]:border-t">
-                  <TableRow>
-                    <TableHead className="w-10">
-                      <Checkbox
-                        checked={headerChecked}
-                        onCheckedChange={(checked) => toggleSelectedPage(checked === true)}
-                        aria-label={t("Select all tasks on this page")}
-                      />
-                    </TableHead>
-                    <SortableTaskHead
-                      field="id"
-                      label="ID"
-                      activeField={sortField}
-                      direction={sortDirection}
-                      className="font-mono"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead>{t("Name")}</TableHead>
-                    <TableHead>{t("Description")}</TableHead>
-                    <TableHead>{t("Goal")}</TableHead>
-                    <SortableTaskHead
-                      field="status"
-                      label={t("Status")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-center">{t("Goal progress")}</TableHead>
-                    <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
-                      {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
-                    </TableHead>
-                    <TableHead className="text-center">{t("Running workers")}</TableHead>
-                    <SortableTaskHead
-                      field="created"
-                      label={t("Created at")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <SortableTaskHead
-                      field="duration"
-                      label={t("Duration")}
-                      activeField={sortField}
-                      direction={sortDirection}
-                      align="right"
-                      onSort={sortTasksBy}
-                    />
-                    <TableHead className="text-right">{t("Token")}</TableHead>
-                    <TableHead className="sticky right-0 z-10 bg-card text-right shadow-[-1px_0_0_0_hsl(var(--border))]">
-                      {t("Actions")}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>{renderedRows}</TableBody>
-              </Table>
-            )}
+            {renderTaskList()}
             {tasksReady && (
               <TablePagination
                 page={page}
@@ -1366,16 +1391,18 @@ const TaskRow = React.memo(function TaskRow({
             <div className="min-w-0 max-w-full font-medium">{identity}</div>
             {status}
           </div>
-          {task.name?.trim() && task.description?.trim() && task.name.trim() !== task.description.trim() && (
-            <Link
-              prefetch={false}
-              href={href}
-              className="mt-0.5 block truncate text-xs text-muted-foreground hover:underline"
-              title={task.description}
-            >
-              {task.description}
-            </Link>
-          )}
+          {task.name?.trim() &&
+            trimmedDescription(task.description) &&
+            task.name.trim() !== task.description.trim() && (
+              <Link
+                prefetch={false}
+                href={href}
+                className="mt-0.5 block truncate text-xs text-muted-foreground hover:underline"
+                title={task.description}
+              >
+                {task.description}
+              </Link>
+            )}
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
             <span title={task.id} className="max-w-32 truncate font-mono">
               #{task.id}
@@ -1665,12 +1692,16 @@ function TaskControlButton({
 }) {
   const [pending, setPending] = React.useState(false);
   const action = taskControlAction(task);
-  const label =
-    task.status === "stop_unconfirmed"
-      ? t("Retry pause")
-      : task.status === "paused"
-        ? t("Resume task")
-        : t("Pause task");
+  function taskControlLabel() {
+    if (task.status === "stop_unconfirmed") {
+      return t("Retry pause");
+    }
+    if (task.status === "paused") {
+      return t("Resume task");
+    }
+    return t("Pause task");
+  }
+  const label = taskControlLabel();
   return (
     <Button
       size="icon"
@@ -2058,6 +2089,188 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     }
   }
 
+  function renderArchives() {
+    if (archiveList.error) {
+      return (
+        <div role="alert" className="flex flex-wrap items-center gap-2 px-4 text-sm text-destructive lg:px-6">
+          {t("Failed to load the archive list: {error}", { error: archiveList.error.message })}
+          <Button size="xs" variant="outline" disabled={archiveList.refreshing} onClick={() => void refreshArchives()}>
+            {t("Retry")}
+          </Button>
+        </div>
+      );
+    }
+    if (!archiveList.value) {
+      return (
+        <div className="flex justify-center py-20">
+          <Spinner />
+        </div>
+      );
+    }
+    if (archives.length === 0) {
+      return (
+        <Empty className="mx-4 border border-dashed lg:mx-6">
+          <EmptyHeader>
+            <EmptyTitle>{t("No task archives")}</EmptyTitle>
+            <EmptyDescription>
+              {t("Paused or terminal tasks can be archived from the current task list.")}
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      );
+    }
+    return (
+      <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
+        <TableHeader className="[&_tr]:border-t">
+          <TableRow>
+            <TableHead className="w-10">
+              <Checkbox
+                checked={selectedAll || (selectedSome ? "indeterminate" : false)}
+                onCheckedChange={(checked) =>
+                  dispatch(
+                    checked === true
+                      ? { type: "selection/set", ids: selectable.map((archive) => archive.id) }
+                      : { type: "selection/cleared" },
+                  )
+                }
+                aria-label={t("Select the archives on this page")}
+              />
+            </TableHead>
+            <TableHead>{t("Task")}</TableHead>
+            <TableHead>{t("Original status")}</TableHead>
+            <TableHead>{t("Category")}</TableHead>
+            <TableHead>{t("Archived at")}</TableHead>
+            <TableHead>{t("Compressed size")}</TableHead>
+            <TableHead>{t("Data records")}</TableHead>
+            <TableHead className="min-w-44">{t("State")}</TableHead>
+            <TableHead className="text-right">{t("Actions")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {archives.map((archive) => {
+            const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
+            const canRestore = archive.state === "ready" || archive.state === "restore_failed";
+            const canDelete = archive.state === "ready" || archive.state === "delete_failed";
+            return (
+              <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
+                <TableCell>
+                  <Checkbox
+                    checked={selected.has(archive.id)}
+                    disabled={processing}
+                    onCheckedChange={(checked) =>
+                      dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
+                    }
+                    aria-label={t("Select task archive #{id}", { id: archive.task_id })}
+                  />
+                </TableCell>
+                <TableCell className="max-w-sm">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate font-medium">
+                      {archive.task_name || archive.task_description || t("Task #{id}", { id: archive.task_id })}
+                    </span>
+                    <span className="truncate text-muted-foreground text-xs">
+                      #{archive.task_id} · {archive.task_description}
+                    </span>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <StatusBadge domain="task" value={archive.original_status} dot />
+                </TableCell>
+                <TableCell className="text-muted-foreground">{archive.category_name || t("Uncategorized")}</TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground text-xs">
+                  {archiveDate(archive.archived_at || archive.requested_at)}
+                </TableCell>
+                <TableCell
+                  className="whitespace-nowrap text-xs"
+                  title={t("Before compression: {size}", {
+                    size: formatBytes(archive.original_size, { empty: "—" }),
+                  })}
+                >
+                  {archiveCompressionLabel(archive)}
+                  {(archive.storage === "s3" || archive.storage === "local") && (
+                    <div className="text-muted-foreground">
+                      {archive.storage === "s3" ? t("Object storage") : t("Local storage")}
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="text-xs tabular-nums">
+                  {archiveDataTotal(archive).toLocaleString(intlLocale)}
+                </TableCell>
+                <TableCell>
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <ArchiveStateBadge state={archive.state} />
+                    {processing && <Progress value={archive.progress} />}
+                    {archive.error && (
+                      <p className="text-destructive text-xs [overflow-wrap:anywhere]">{archive.error}</p>
+                    )}
+                    {[...new Set(archive.warnings ?? [])].map((warning) => (
+                      <p key={warning} className="text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400">
+                        {warning}
+                      </p>
+                    ))}
+                    <span className="text-muted-foreground text-xs">
+                      {(function archivePhaseLabel() {
+                        if (archive.phase === "upload_and_verify") {
+                          return t("Uploading and verifying");
+                        }
+                        if (archive.phase === "download_and_verify") {
+                          return t("Downloading and verifying");
+                        }
+                        return t(archive.phase);
+                      })()} · {archive.progress}%
+                    </span>
+                  </div>
+                </TableCell>
+                <TableCell className="text-right">
+                  <div className="flex justify-end gap-0.5">
+                    {ARCHIVE_FAILED_STATES.has(archive.state) && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => void retry(archive)}
+                        aria-label={t("Retry archive operation")}
+                        title={t("Retry")}
+                      >
+                        <Undo2Icon />
+                      </Button>
+                    )}
+                    {canRestore && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => void restoreMany([archive])}
+                        aria-label={t("Restore task")}
+                        title={t("Restore task")}
+                      >
+                        <Undo2Icon />
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <ArchiveDeleteDialog
+                        archives={[archive]}
+                        onConfirm={() => deleteMany([archive])}
+                        trigger={
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("Permanently delete archive")}
+                            title={t("Permanently delete")}
+                          >
+                            <Trash2Icon />
+                          </Button>
+                        }
+                      />
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    );
+  }
+
   return (
     <Card>
       <CardContent className="flex flex-col gap-4 px-0">
@@ -2119,183 +2332,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </>
           )}
         </div>
-        {archiveList.error ? (
-          <div role="alert" className="flex flex-wrap items-center gap-2 px-4 text-sm text-destructive lg:px-6">
-            {t("Failed to load the archive list: {error}", { error: archiveList.error.message })}
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={archiveList.refreshing}
-              onClick={() => void refreshArchives()}
-            >
-              {t("Retry")}
-            </Button>
-          </div>
-        ) : !archiveList.value ? (
-          <div className="flex justify-center py-20">
-            <Spinner />
-          </div>
-        ) : archives.length === 0 ? (
-          <Empty className="mx-4 border border-dashed lg:mx-6">
-            <EmptyHeader>
-              <EmptyTitle>{t("No task archives")}</EmptyTitle>
-              <EmptyDescription>
-                {t("Paused or terminal tasks can be archived from the current task list.")}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <Table className="**:data-[slot='table-cell']:px-4 **:data-[slot='table-head']:px-4">
-            <TableHeader className="[&_tr]:border-t">
-              <TableRow>
-                <TableHead className="w-10">
-                  <Checkbox
-                    checked={selectedAll || (selectedSome ? "indeterminate" : false)}
-                    onCheckedChange={(checked) =>
-                      dispatch(
-                        checked === true
-                          ? { type: "selection/set", ids: selectable.map((archive) => archive.id) }
-                          : { type: "selection/cleared" },
-                      )
-                    }
-                    aria-label={t("Select the archives on this page")}
-                  />
-                </TableHead>
-                <TableHead>{t("Task")}</TableHead>
-                <TableHead>{t("Original status")}</TableHead>
-                <TableHead>{t("Category")}</TableHead>
-                <TableHead>{t("Archived at")}</TableHead>
-                <TableHead>{t("Compressed size")}</TableHead>
-                <TableHead>{t("Data records")}</TableHead>
-                <TableHead className="min-w-44">{t("State")}</TableHead>
-                <TableHead className="text-right">{t("Actions")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {archives.map((archive) => {
-                const processing = ARCHIVE_PROCESSING_STATES.has(archive.state);
-                const canRestore = archive.state === "ready" || archive.state === "restore_failed";
-                const canDelete = archive.state === "ready" || archive.state === "delete_failed";
-                return (
-                  <TableRow key={archive.id} data-state={selected.has(archive.id) ? "selected" : undefined}>
-                    <TableCell>
-                      <Checkbox
-                        checked={selected.has(archive.id)}
-                        disabled={processing}
-                        onCheckedChange={(checked) =>
-                          dispatch({ type: "archiveSelectionToggled", id: archive.id, checked: checked === true })
-                        }
-                        aria-label={t("Select task archive #{id}", { id: archive.task_id })}
-                      />
-                    </TableCell>
-                    <TableCell className="max-w-sm">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <span className="truncate font-medium">
-                          {archive.task_name || archive.task_description || t("Task #{id}", { id: archive.task_id })}
-                        </span>
-                        <span className="truncate text-muted-foreground text-xs">
-                          #{archive.task_id} · {archive.task_description}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge domain="task" value={archive.original_status} dot />
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {archive.category_name || t("Uncategorized")}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap text-muted-foreground text-xs">
-                      {archiveDate(archive.archived_at || archive.requested_at)}
-                    </TableCell>
-                    <TableCell
-                      className="whitespace-nowrap text-xs"
-                      title={t("Before compression: {size}", {
-                        size: formatBytes(archive.original_size, { empty: "—" }),
-                      })}
-                    >
-                      {archiveCompressionLabel(archive)}
-                      {(archive.storage === "s3" || archive.storage === "local") && (
-                        <div className="text-muted-foreground">
-                          {archive.storage === "s3" ? t("Object storage") : t("Local storage")}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs tabular-nums">
-                      {archiveDataTotal(archive).toLocaleString(intlLocale)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <ArchiveStateBadge state={archive.state} />
-                        {processing && <Progress value={archive.progress} />}
-                        {archive.error && (
-                          <p className="text-destructive text-xs [overflow-wrap:anywhere]">{archive.error}</p>
-                        )}
-                        {[...new Set(archive.warnings ?? [])].map((warning) => (
-                          <p
-                            key={warning}
-                            className="text-amber-700 text-xs [overflow-wrap:anywhere] dark:text-amber-400"
-                          >
-                            {warning}
-                          </p>
-                        ))}
-                        <span className="text-muted-foreground text-xs">
-                          {archive.phase === "upload_and_verify"
-                            ? t("Uploading and verifying")
-                            : archive.phase === "download_and_verify"
-                              ? t("Downloading and verifying")
-                              : t(archive.phase)}{" "}
-                          · {archive.progress}%
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-0.5">
-                        {ARCHIVE_FAILED_STATES.has(archive.state) && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void retry(archive)}
-                            aria-label={t("Retry archive operation")}
-                            title={t("Retry")}
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canRestore && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => void restoreMany([archive])}
-                            aria-label={t("Restore task")}
-                            title={t("Restore task")}
-                          >
-                            <Undo2Icon />
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <ArchiveDeleteDialog
-                            archives={[archive]}
-                            onConfirm={() => deleteMany([archive])}
-                            trigger={
-                              <Button
-                                size="icon"
-                                variant="ghost"
-                                aria-label={t("Permanently delete archive")}
-                                title={t("Permanently delete")}
-                              >
-                                <Trash2Icon />
-                              </Button>
-                            }
-                          />
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
-        )}
+        {renderArchives()}
         {archiveList.value && (
           <TablePagination
             page={page}
@@ -3303,7 +3340,16 @@ function CategoryManagementSheet({
     void moveTask(task, target.slice("category:".length));
   }
 
-  const saveLabel = saving ? t("Saving") : selectedView === "new" ? t("Create category") : t("Save changes");
+  function categorySaveLabel() {
+    if (saving) {
+      return t("Saving");
+    }
+    if (selectedView === "new") {
+      return t("Create category");
+    }
+    return t("Save changes");
+  }
+  const saveLabel = categorySaveLabel();
 
   return (
     <>
@@ -3518,7 +3564,7 @@ function CreateTaskSheet({
   onCategoriesChanged: () => void;
 }) {
   const [state, dispatch] = React.useReducer(createTaskSheetReducer, initialCreateTaskSheetState);
-  const { open, form } = state;
+  const { open, form, credentialKeys } = state;
   const {
     name,
     categoryID,
@@ -3892,7 +3938,7 @@ function CreateTaskSheet({
               <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
               <div className="grid gap-2">
                 {credentials.map((c, i) => (
-                  <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                  <div key={credentialKeys[i]} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
                     <Input
                       placeholder={t("domain (e.g. target.example.com)")}
                       value={c.domain}

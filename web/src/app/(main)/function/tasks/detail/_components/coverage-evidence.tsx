@@ -100,6 +100,11 @@ function EvidenceRows({ coverage }: { coverage: TaskCoverage }) {
 }
 
 export const CoverageEvidence = memo(function CoverageEvidence({ coverage }: { coverage: TaskCoverage }) {
+  const observations: {
+    tested?: number | null;
+    denominator?: number | null;
+    by_type?: TaskCoverage["by_type"] | null;
+  } = coverage;
   const assets = assetBasis(coverage);
   const ledger = coverage.assessment?.ledger;
   const cells = coverage.assessment?.cells;
@@ -151,7 +156,7 @@ export const CoverageEvidence = memo(function CoverageEvidence({ coverage }: { c
         )}
         <details className="space-y-2">
           <summary className="cursor-pointer py-1">
-            {t("Assets linked to observations")} · {coverage.tested ?? "—"} / {coverage.denominator ?? "—"}
+            {t("Assets linked to observations")} · {observations.tested ?? "—"} / {observations.denominator ?? "—"}
           </summary>
           <p>
             {t("Local {local} · inherited {inherited}", {
@@ -160,7 +165,7 @@ export const CoverageEvidence = memo(function CoverageEvidence({ coverage }: { c
             })}
           </p>
           <div className="flex flex-wrap gap-2">
-            {coverage.by_type?.map((b) => (
+            {observations.by_type?.map((b) => (
               <span key={b.type} className="rounded-md bg-muted px-2 py-1">
                 {taskAssetTypeLabel(b.type as NewAssetType) || b.type} · {b.tested}/{b.total}
               </span>

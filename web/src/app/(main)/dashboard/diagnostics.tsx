@@ -136,7 +136,32 @@ export function Diagnostics({ company }: { company?: string }) {
   const trafficMax = Math.max(...trafficByCodes.map((x) => x.n), 1);
   const recentTraffic = [...traffic].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 5);
 
-  // system
+  let captureNotice: React.ReactNode;
+  let captureLabel: string;
+  if (!settings || settingsRead.error) {
+    captureNotice = snapshotLabel(settingsRead);
+    captureLabel = t("Unknown");
+  } else if (settings.traffic_capture) {
+    captureNotice = (
+      <>
+        <LiveDot />
+        <span>{t("Recording")}</span>
+      </>
+    );
+    captureLabel = t("On");
+  } else {
+    captureNotice = (
+      <Link href="/system/settings#traffic" className="text-amber-800 dark:text-amber-300 hover:underline">
+        {t("Capture is off · required for provable findings")}
+      </Link>
+    );
+    captureLabel = t("Off");
+  }
+
+  let modelLabel: string;
+  if (statsRead.error || !stats) modelLabel = t("Unknown");
+  else modelLabel = stats.llm_configured ? t("Configured") : t("Not configured");
+
   const activeProfile = llmProfiles.find((p) => p.is_default);
   // activity kind label
   function kindLabel(a: Activity): string {
@@ -164,18 +189,7 @@ export function Diagnostics({ company }: { company?: string }) {
           </CardHeader>
           <CardContent className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>{snapshotLabel(trafficRead)}</span>
-            {!settings || settingsRead.error ? (
-              snapshotLabel(settingsRead)
-            ) : settings.traffic_capture ? (
-              <>
-                <LiveDot />
-                <span>{t("Recording")}</span>
-              </>
-            ) : (
-              <Link href="/system/settings#traffic" className="text-amber-800 dark:text-amber-300 hover:underline">
-                {t("Capture is off · required for provable findings")}
-              </Link>
-            )}
+            {captureNotice}
           </CardContent>
         </Card>
 
@@ -385,11 +399,7 @@ export function Diagnostics({ company }: { company?: string }) {
                     : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300",
                 )}
               >
-                {statsRead.error || !stats
-                  ? t("Unknown")
-                  : stats.llm_configured
-                    ? t("Configured")
-                    : t("Not configured")}
+                {modelLabel}
               </Badge>
             </div>
 
@@ -407,7 +417,7 @@ export function Diagnostics({ company }: { company?: string }) {
                       : "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
                   )}
                 >
-                  {settingsRead.error || !settings ? t("Unknown") : settings.traffic_capture ? t("On") : t("Off")}
+                  {captureLabel}
                 </Badge>
               </div>
               {settings && !settingsRead.error && !settings.traffic_capture && (

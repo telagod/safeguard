@@ -141,7 +141,11 @@ function groupSteps(steps: Activity[], chat: boolean): Group[] {
   return out;
 }
 
-const kindLabel = (k: string) => (k === "thinking" ? t("Thinking") : k === "result" ? t("Summary") : t("Note"));
+function kindLabel(k: string) {
+  if (k === "thinking") return t("Thinking");
+  if (k === "result") return t("Summary");
+  return t("Note");
+}
 
 function ActivityTime({ ts }: { ts: string }) {
   const date = new Date(ts);
@@ -185,7 +189,12 @@ function toolInputText(tool: string, raw: string): string {
       return JSON.parse('"' + m[1] + '"');
     } catch {
       // truncated mid-escape — unescape the common sequences best-effort.
-      return m[1].replace(/\\(["\\/nrt])/g, (_s, c) => (c === "n" ? "\n" : c === "r" ? "\r" : c === "t" ? "\t" : c));
+      return m[1].replace(/\\(["\\/nrt])/g, (_s, c) => {
+        if (c === "n") return "\n";
+        if (c === "r") return "\r";
+        if (c === "t") return "\t";
+        return c;
+      });
     }
   }
   return raw;
@@ -294,6 +303,55 @@ const InterceptCard = React.memo(function InterceptCard({
       ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" }
       : null;
 
+  function decisionClass() {
+    if (decided === "allowed") return "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400";
+    if (decided === "timeout") return "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400";
+    return "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400";
+  }
+  function decisionLabel() {
+    if (decided === "allowed") return t("Allowed");
+    if (decided === "timeout") return t("Timed out");
+    return t("Denied");
+  }
+
+  function renderDecision() {
+    if (step.inherited) return <Badge variant="outline">{t("History · Read-only")}</Badge>;
+    if (decided)
+      return (
+        <span className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-medium ${decisionClass()}`}>
+          {decisionLabel()}
+        </span>
+      );
+    return (
+      <span role="status">{statusError || (!pending ? t("Loading approval details…") : t("Pending approval"))}</span>
+    );
+  }
+
+  function renderDetails() {
+    if (expanded && row && !statusError)
+      return (
+        <ApprovalDetail
+          row={row}
+          busy={deciding}
+          decide={decide}
+          revision={retry}
+          readOnly={Boolean(step.inherited)}
+          defaultExpanded
+          onResolved={onResolved}
+        />
+      );
+    if (statusError)
+      return (
+        <div className="flex flex-wrap items-center gap-2 p-3" role="alert">
+          <span>{statusError}</span>
+          <Button variant="outline" size="sm" onClick={() => dispatch({ type: "retryRequested" })}>
+            {t("Retry details")}
+          </Button>
+        </div>
+      );
+    return <p className="p-3 text-muted-foreground">{t("Loading approval details…")}</p>;
+  }
+
   return (
     <div className="my-2 min-w-0 rounded-lg border border-amber-400/50 bg-amber-50/40 p-3 text-xs dark:bg-amber-950/15">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -311,26 +369,7 @@ const InterceptCard = React.memo(function InterceptCard({
           </div>
         </div>
 
-        {step.inherited ? (
-          <Badge variant="outline">{t("History · Read-only")}</Badge>
-        ) : decided ? (
-          <span
-            className={
-              "shrink-0 rounded px-2 py-0.5 text-[11px] font-medium " +
-              (decided === "allowed"
-                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400"
-                : decided === "timeout"
-                  ? "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
-                  : "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400")
-            }
-          >
-            {decided === "allowed" ? t("Allowed") : decided === "timeout" ? t("Timed out") : t("Denied")}
-          </span>
-        ) : (
-          <span role="status">
-            {statusError || (!pending ? t("Loading approval details…") : t("Pending approval"))}
-          </span>
-        )}
+        {renderDecision()}
       </div>
       {row && !decided && <ApprovalSummary row={row} compact />}
       {row && decided && <p>{t("Final action: {action}", { action: approvedAction(row) })}</p>}
@@ -350,28 +389,7 @@ const InterceptCard = React.memo(function InterceptCard({
               {expanded ? t("Collapse approval details") : t("Expand approval details")}
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent>
-            {expanded && row && !statusError ? (
-              <ApprovalDetail
-                row={row}
-                busy={deciding}
-                decide={decide}
-                revision={retry}
-                readOnly={Boolean(step.inherited)}
-                defaultExpanded
-                onResolved={onResolved}
-              />
-            ) : statusError ? (
-              <div className="flex flex-wrap items-center gap-2 p-3" role="alert">
-                <span>{statusError}</span>
-                <Button variant="outline" size="sm" onClick={() => dispatch({ type: "retryRequested" })}>
-                  {t("Retry details")}
-                </Button>
-              </div>
-            ) : (
-              <p className="p-3 text-muted-foreground">{t("Loading approval details…")}</p>
-            )}
-          </CollapsibleContent>
+          <CollapsibleContent>{renderDetails()}</CollapsibleContent>
         </Collapsible>
       ) : null}
     </div>
@@ -405,16 +423,21 @@ const ToolBlock = React.memo(function ToolBlock({
   const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
-  const statusTone = running
-    ? "text-muted-foreground"
-    : ok
-      ? "text-emerald-600 dark:text-emerald-400"
-      : "text-red-600 dark:text-red-400";
-  const rawCmd =
-    use && use.summary.startsWith(toolName) ? use.summary.slice(toolName.length).trimStart() : (use?.summary ?? "");
+  function toolStatusTone() {
+    if (running) return "text-muted-foreground";
+    return ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400";
+  }
+  const statusTone = toolStatusTone();
+  const rawCmd = use?.summary.startsWith(toolName)
+    ? use.summary.slice(toolName.length).trimStart()
+    : (use?.summary ?? "");
   const cmd = toolInputText(toolName, rawCmd);
   // status only — the full result lives behind the expand ([Output]), not previewed inline
-  const statusText = running ? t("Running…") : ok ? "✓" : t("✕ Failed");
+  function toolStatusText() {
+    if (running) return t("Running…");
+    return ok ? "✓" : t("✕ Failed");
+  }
+  const statusText = toolStatusText();
 
   // key over the seqs we'd load; changes when the result (or command) arrives.
   const detailKey = `${use?.seq ?? ""}:${result?.seq ?? ""}`;
@@ -821,35 +844,36 @@ function ExecView({
     (seq: number) => (fetchDetail ? fetchDetail(seq) : api.activityDetail(seq, taskId).then((r) => r.detail ?? "")),
     [fetchDetail, taskId],
   );
-  return (
-    <div className="flex flex-col">
-      {grouped.map((g) =>
-        g.type === "round" ? (
-          <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            {g.label}
-            <span className="h-px flex-1 bg-border" />
-          </div>
-        ) : g.type === "user" ? (
-          <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
-        ) : g.type === "answer" ? (
-          <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />
-        ) : g.type === "tool" ? (
-          <ToolBlock
-            key={"t" + g.key}
-            group={g}
-            getDetail={getDetail}
-            showWorker={showWorker}
-            focused={focusedSeq != null && g.use?.seq === focusedSeq}
-          />
-        ) : g.type === "intercept" ? (
-          <InterceptCard key={`ic${g.key}:${g.step.summary}`} step={g.step} getDetail={getDetail} />
-        ) : (
-          <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />
-        ),
-      )}
-    </div>
-  );
+  function renderGroup(g: Group) {
+    if (g.type === "round")
+      return (
+        <div key={"r" + g.key} className="my-2 flex items-center gap-2 text-[10px] font-medium text-muted-foreground">
+          <span className="h-px flex-1 bg-border" />
+          {g.label}
+          <span className="h-px flex-1 bg-border" />
+        </div>
+      );
+    if (g.type === "user")
+      return (
+        <UserRow key={"u" + g.key} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
+      );
+    if (g.type === "answer") return <AnswerBlock key={"a" + g.key} step={g.step} getDetail={getDetail} />;
+    if (g.type === "tool")
+      return (
+        <ToolBlock
+          key={"t" + g.key}
+          group={g}
+          getDetail={getDetail}
+          showWorker={showWorker}
+          focused={focusedSeq != null && g.use?.seq === focusedSeq}
+        />
+      );
+    if (g.type === "intercept")
+      return <InterceptCard key={`ic${g.key}:${g.step.summary}`} step={g.step} getDetail={getDetail} />;
+    return <MessageBlock key={"m" + g.key} group={g} getDetail={getDetail} showWorker={showWorker} />;
+  }
+
+  return <div className="flex flex-col">{grouped.map(renderGroup)}</div>;
 }
 
 // Transcript renders a session's activity as a compact grouped execution replay:

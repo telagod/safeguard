@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { renderBold } from "@/components/inline-markup";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -49,11 +50,6 @@ import {
   profileAffinityModes,
   profileSheetReducer,
 } from "./_state/profile-sheet.reducer";
-
-// Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
-function rich(s: string): React.ReactNode[] {
-  return s.split(/<b>(.*?)<\/b>/).map((part, i) => (i % 2 === 1 ? <b key={i}>{part}</b> : part));
-}
 
 // The thinking switch (thinking.type) and the thinking effort (reasoning_effort) are two [independent] fields,
 // each set on its own — some APIs have no thinking field and activate thinking via the effort parameter alone, hence the decoupling.
@@ -195,7 +191,7 @@ function PoolSheet({
             <ZapIcon className="size-4" /> {t("LLM Pool · Failover")}
           </SheetTitle>
           <SheetDescription>
-            {rich(
+            {renderBold(
               t(
                 "When enabled, an Agent <b>without a pinned model</b> automatically fails over to the next config when the current one is unusable (insufficient balance / dead Key / rate limiting / service error).",
               ),
@@ -873,7 +869,7 @@ function ProfileSheet({
               onChange={(e) => setField({ userAgent: e.target.value })}
             />
             <p className="text-muted-foreground text-xs">
-              {rich(
+              {renderBold(
                 t(
                   "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
                 ),
@@ -1233,7 +1229,6 @@ export default function LLMPage() {
             {profiles.map((p) => {
               const h = healthOf(p, health.get(p.id));
               return (
-                // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
                 <Card
                   key={p.id}
                   role="button"

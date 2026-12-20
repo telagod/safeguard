@@ -23,19 +23,25 @@ import { intlLocale, t } from "@/i18n";
 import { api, PendingRevocationError } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
+import { mapOccurrences } from "@/lib/utils";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
 import { initialJudgeCardState, judgeCardReducer } from "./_state/judge-card.reducer";
 
 // tRich translates a sentence whose {placeholders} are rendered as React nodes (e.g. emphasised spans or code).
 function tRich(key: string, nodes: Record<string, React.ReactNode>): React.ReactNode[] {
-  return t(key)
-    .split(/(\{\w+\})/)
-    .map((part, i) => {
+  return mapOccurrences(
+    t(key).split(/(\{\w+\})/),
+    (part) => part,
+    (part, fragmentKey) => {
       const name = /^\{(\w+)\}$/.exec(part)?.[1];
-      // biome-ignore lint/suspicious/noArrayIndexKey: static sentence fragments
-      return name && name in nodes ? <React.Fragment key={i}>{nodes[name]}</React.Fragment> : part;
-    });
+      return name && Object.hasOwn(nodes, name) ? (
+        <React.Fragment key={fragmentKey}>{nodes[name]}</React.Fragment>
+      ) : (
+        part
+      );
+    },
+  );
 }
 
 // JudgeStat is one stat tile (label + value).
@@ -503,6 +509,18 @@ function JudgeCard() {
 
 // ---- page ----
 
+function matchTypeLabel(matchType: RuleForm["match_type"]) {
+  if (matchType === "regex") return t("Regex");
+  if (matchType === "argv") return t("Argv prefix");
+  return t("String");
+}
+
+function matchPatternPlaceholder(matchType: RuleForm["match_type"]) {
+  if (matchType === "regex") return "^Bash$";
+  if (matchType === "argv") return '["git","push"]';
+  return "rm -rf";
+}
+
 export default function InterceptPage() {
   const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
   const [state, dispatch] = React.useReducer(interceptPageReducer, initialInterceptPageState);
@@ -643,6 +661,89 @@ export default function InterceptPage() {
 
   // ---- render ----
 
+  function renderRules() {
+    if (loading) {
+      return <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>;
+    }
+    if (rules.length === 0) {
+      return (
+        <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+          <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
+          <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
+          <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
+            <PlusIcon className="h-4 w-4" />
+            {t("Create the first rule")}
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="w-[72px]">{t("Priority")}</TableHead>
+            <TableHead>{t("Name")}</TableHead>
+            <TableHead className="w-[90px]">{t("Destination")}</TableHead>
+            <TableHead className="w-[80px]">{t("Type")}</TableHead>
+            <TableHead>{t("Pattern")}</TableHead>
+            <TableHead className="w-[72px]">{t("Policy")}</TableHead>
+            <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
+            <TableHead className="w-[80px]" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rules.map((rule) => (
+            <TableRow key={rule.id} className={!rule.enabled ? "opacity-40" : ""}>
+              <TableCell>
+                <span className="font-mono text-xs tabular-nums">{rule.priority}</span>
+              </TableCell>
+              <TableCell className="font-medium text-sm">{rule.name}</TableCell>
+              <TableCell>
+                <span className="text-xs text-muted-foreground">
+                  {rule.match_target === "tool_name" ? t("Tool name") : t("Input content")}
+                </span>
+              </TableCell>
+              <TableCell>
+                <span className="text-xs text-muted-foreground">{matchTypeLabel(rule.match_type)}</span>
+              </TableCell>
+              <TableCell className="max-w-[220px]">
+                <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
+                  {rule.match_type === "argv" ? argvLabel(rule.pattern) : rule.pattern}
+                </code>
+              </TableCell>
+              <TableCell>
+                <ActionBadge action={rule.action} />
+              </TableCell>
+              <TableCell className="text-center">
+                <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
+              </TableCell>
+              <TableCell>
+                <div className="flex items-center justify-end gap-0.5">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7"
+                    onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                  >
+                    <PencilIcon className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-7 w-7 text-destructive hover:text-destructive"
+                    onClick={() => handleDelete(rule.id)}
+                  >
+                    <Trash2Icon className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    );
+  }
+
   return (
     <div className="flex flex-1 flex-col gap-5 p-6">
       {/* ---- header ---- */}
@@ -712,90 +813,7 @@ export default function InterceptPage() {
           </div>
 
           <Card>
-            <CardContent className="p-0">
-              {loading ? (
-                <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
-              ) : rules.length === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-                  <ShieldAlertIcon className="h-8 w-8 text-muted-foreground/40" />
-                  <p className="text-sm text-muted-foreground">{t("No rules yet")}</p>
-                  <Button size="sm" variant="outline" onClick={() => dispatch({ type: "newRuleOpened" })}>
-                    <PlusIcon className="h-4 w-4" />
-                    {t("Create the first rule")}
-                  </Button>
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead className="w-[72px]">{t("Priority")}</TableHead>
-                      <TableHead>{t("Name")}</TableHead>
-                      <TableHead className="w-[90px]">{t("Destination")}</TableHead>
-                      <TableHead className="w-[80px]">{t("Type")}</TableHead>
-                      <TableHead>{t("Pattern")}</TableHead>
-                      <TableHead className="w-[72px]">{t("Policy")}</TableHead>
-                      <TableHead className="w-[64px] text-center">{t("Enabled")}</TableHead>
-                      <TableHead className="w-[80px]" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rules.map((rule) => (
-                      <TableRow key={rule.id} className={!rule.enabled ? "opacity-40" : ""}>
-                        <TableCell>
-                          <span className="font-mono text-xs tabular-nums">{rule.priority}</span>
-                        </TableCell>
-                        <TableCell className="font-medium text-sm">{rule.name}</TableCell>
-                        <TableCell>
-                          <span className="text-xs text-muted-foreground">
-                            {rule.match_target === "tool_name" ? t("Tool name") : t("Input content")}
-                          </span>
-                        </TableCell>
-                        <TableCell>
-                          <span className="text-xs text-muted-foreground">
-                            {rule.match_type === "regex"
-                              ? t("Regex")
-                              : rule.match_type === "argv"
-                                ? t("Argv prefix")
-                                : t("String")}
-                          </span>
-                        </TableCell>
-                        <TableCell className="max-w-[220px]">
-                          <code className="block truncate rounded bg-muted px-1.5 py-0.5 text-xs font-mono">
-                            {rule.match_type === "argv" ? argvLabel(rule.pattern) : rule.pattern}
-                          </code>
-                        </TableCell>
-                        <TableCell>
-                          <ActionBadge action={rule.action} />
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <Switch checked={rule.enabled} onCheckedChange={() => handleToggle(rule)} />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center justify-end gap-0.5">
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7"
-                              onClick={() => dispatch({ type: "editRuleOpened", rule })}
-                            >
-                              <PencilIcon className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-destructive hover:text-destructive"
-                              onClick={() => handleDelete(rule.id)}
-                            >
-                              <Trash2Icon className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
+            <CardContent className="p-0">{renderRules()}</CardContent>
           </Card>
         </TabsContent>
 
@@ -871,9 +889,7 @@ export default function InterceptPage() {
 
             <Field label={t("Pattern")}>
               <Input
-                placeholder={
-                  form.match_type === "regex" ? "^Bash$" : form.match_type === "argv" ? '["git","push"]' : "rm -rf"
-                }
+                placeholder={matchPatternPlaceholder(form.match_type)}
                 value={form.pattern}
                 onChange={(e) => set({ pattern: e.target.value })}
               />

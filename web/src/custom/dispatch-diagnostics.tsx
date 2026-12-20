@@ -66,6 +66,27 @@ export function DispatchStatus({ auto, stale = false }: { auto?: AutoscalerStatu
   const limitDisplay = count(limit);
   const known = heldDisplay !== "—" && limitDisplay !== "—";
   const blocked = !!reason || limit === 0;
+
+  let status = null;
+  if (stale) {
+    status = <strong>{t("Current dispatch status unknown")}</strong>;
+  } else if (blocked) {
+    status = (
+      <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-start justify-between gap-x-3">
+        <div role="status" className="min-w-0 flex-1 basis-56">
+          <p className="font-medium">
+            {t("New dispatch blocked")} · {dispatchReason(reason ?? "")}
+          </p>
+          <p className="text-muted-foreground">{t("Previously admitted work can still finish.")}</p>
+        </div>
+        {reason && <ReasonDetails reason={reason} />}
+      </div>
+    );
+  } else if (!known) {
+    status = <span>{t("Current dispatch status unknown")}</span>;
+  } else if ((held ?? 0) >= (limit ?? 0)) {
+    status = <span>{t("All dispatch slots occupied")}</span>;
+  }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border p-3 text-xs leading-relaxed [overflow-wrap:anywhere]">
       <dl className="grid w-full min-w-0 max-w-80 grid-cols-2 items-end gap-3">
@@ -78,23 +99,7 @@ export function DispatchStatus({ auto, stale = false }: { auto?: AutoscalerStatu
           <dd className="text-base font-semibold tabular-nums">{limitDisplay}</dd>
         </div>
       </dl>
-      {stale ? (
-        <strong>{t("Current dispatch status unknown")}</strong>
-      ) : blocked ? (
-        <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-start justify-between gap-x-3">
-          <div role="status" className="min-w-0 flex-1 basis-56">
-            <p className="font-medium">
-              {t("New dispatch blocked")} · {dispatchReason(reason ?? "")}
-            </p>
-            <p className="text-muted-foreground">{t("Previously admitted work can still finish.")}</p>
-          </div>
-          {reason && <ReasonDetails reason={reason} />}
-        </div>
-      ) : !known ? (
-        <span>{t("Current dispatch status unknown")}</span>
-      ) : (held ?? 0) >= (limit ?? 0) ? (
-        <span>{t("All dispatch slots occupied")}</span>
-      ) : null}
+      {status}
     </div>
   );
 }

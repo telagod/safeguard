@@ -120,14 +120,19 @@ export function ScopeReviewDialog({ state }: { state: TaskScopeState }) {
 
 export function HistoricalScopeSummary({ row, detail }: { row: TaskScopeRow; detail: HistoricalScopeReview }) {
   const original = detail.original;
-  const source =
-    original.source === "manual"
-      ? t("Manual")
-      : original.source === "auto"
-        ? t("Auto")
-        : original.source === "agent"
-          ? t("Agent")
-          : t("Unknown");
+  function sourceLabel() {
+    if (original.source === "manual") {
+      return t("Manual");
+    }
+    if (original.source === "auto") {
+      return t("Auto");
+    }
+    if (original.source === "agent") {
+      return t("Agent");
+    }
+    return t("Unknown");
+  }
+  const source = sourceLabel();
   return (
     <div className="min-w-0 space-y-2 text-sm">
       <p className="text-xs text-muted-foreground">
@@ -242,6 +247,86 @@ function ScopeDecision({ row, state }: { row: TaskScopeRow; state: TaskScopeStat
     }
   }
 
+  function renderReview() {
+    if (outcome) {
+      return <p role="status">{outcome}</p>;
+    }
+    if (!current || invalid) {
+      return <p role="alert">{t("Request changed. Review it again.")}</p>;
+    }
+    if (!fresh && !detail.value) {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role={detail.error ? "alert" : "status"}>{detail.error?.message || snapshotLabel(detail)}</p>
+          {detail.error && (
+            <Button size="xs" variant="outline" disabled={detail.refreshing} onClick={() => void detail.refresh()}>
+              {t("Retry")}
+            </Button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <>
+        {detail.value && <HistoricalScopeSummary row={row} detail={detail.value} />}
+        {noMembers && (
+          <p role="alert" className="text-destructive">
+            {t("No unchanged frozen members remain. Only rejection is available.")}
+          </p>
+        )}
+        {fresh && (
+          <>
+            <p className="rounded-md border border-amber-500/40 p-2 text-xs">
+              {groupScope(row)
+                ? t(
+                    "This new grant takes a snapshot of current members. It can include addresses outside the rejected grant.",
+                  )
+                : t("This creates a new grant for the previously rejected target.")}
+            </p>
+            <label htmlFor={confirmId} className="block space-y-1 text-xs">
+              <span>{t("Type {target} to confirm", { target })}</span>
+              <Input
+                id={confirmId}
+                value={confirmation}
+                disabled={busy}
+                onChange={(e) => setConfirmation(e.target.value)}
+              />
+            </label>
+          </>
+        )}
+        <label htmlFor={reasonId} className="block space-y-1 text-xs">
+          <span>
+            {t("Enter a reason of 1–2,000 bytes.")} ·{" "}
+            <span className={bytes > 2000 ? "text-destructive" : ""}>{bytes} / 2,000</span>
+          </span>
+          <Textarea
+            id={reasonId}
+            disabled={busy}
+            required
+            aria-invalid={bytes > 2000}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          {!fresh && (
+            <Button size="sm" variant="outline" disabled={disabled} onClick={() => void decide("reject")}>
+              {t("Reject")}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            className="h-auto whitespace-normal py-2"
+            disabled={disabled || noMembers}
+            onClick={() => void decide("approve")}
+          >
+            {fresh ? t("Confirm new grant") : t("Approve reviewed access")}
+          </Button>
+        </div>
+      </>
+    );
+  }
+
   return (
     <div className="min-w-0 space-y-3 text-sm">
       <div className="min-w-0 space-y-1 rounded-md border p-3">
@@ -255,78 +340,7 @@ function ScopeDecision({ row, state }: { row: TaskScopeRow; state: TaskScopeStat
           <p className="text-xs">{t("Includes this domain and its subdomains.")}</p>
         ) : null}
       </div>
-      {outcome ? (
-        <p role="status">{outcome}</p>
-      ) : !current || invalid ? (
-        <p role="alert">{t("Request changed. Review it again.")}</p>
-      ) : !fresh && !detail.value ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p role={detail.error ? "alert" : "status"}>{detail.error?.message || snapshotLabel(detail)}</p>
-          {detail.error && (
-            <Button size="xs" variant="outline" disabled={detail.refreshing} onClick={() => void detail.refresh()}>
-              {t("Retry")}
-            </Button>
-          )}
-        </div>
-      ) : (
-        <>
-          {detail.value && <HistoricalScopeSummary row={row} detail={detail.value} />}
-          {noMembers && (
-            <p role="alert" className="text-destructive">
-              {t("No unchanged frozen members remain. Only rejection is available.")}
-            </p>
-          )}
-          {fresh && (
-            <>
-              <p className="rounded-md border border-amber-500/40 p-2 text-xs">
-                {groupScope(row)
-                  ? t(
-                      "This new grant takes a snapshot of current members. It can include addresses outside the rejected grant.",
-                    )
-                  : t("This creates a new grant for the previously rejected target.")}
-              </p>
-              <label htmlFor={confirmId} className="block space-y-1 text-xs">
-                <span>{t("Type {target} to confirm", { target })}</span>
-                <Input
-                  id={confirmId}
-                  value={confirmation}
-                  disabled={busy}
-                  onChange={(e) => setConfirmation(e.target.value)}
-                />
-              </label>
-            </>
-          )}
-          <label htmlFor={reasonId} className="block space-y-1 text-xs">
-            <span>
-              {t("Enter a reason of 1–2,000 bytes.")} ·{" "}
-              <span className={bytes > 2000 ? "text-destructive" : ""}>{bytes} / 2,000</span>
-            </span>
-            <Textarea
-              id={reasonId}
-              disabled={busy}
-              required
-              aria-invalid={bytes > 2000}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {!fresh && (
-              <Button size="sm" variant="outline" disabled={disabled} onClick={() => void decide("reject")}>
-                {t("Reject")}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              className="h-auto whitespace-normal py-2"
-              disabled={disabled || noMembers}
-              onClick={() => void decide("approve")}
-            >
-              {fresh ? t("Confirm new grant") : t("Approve reviewed access")}
-            </Button>
-          </div>
-        </>
-      )}
+      {renderReview()}
     </div>
   );
 }

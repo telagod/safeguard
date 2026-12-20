@@ -90,11 +90,11 @@ export function BriefingsWorkbench() {
   const rawQueryParam = searchParams.get("q") ?? "";
   const initFindingId = /^\d+$/.test(rawFindingParam) && Number(rawFindingParam) > 0 ? rawFindingParam : "";
   const initTaskId = /^\d+$/.test(rawTaskParam) ? rawTaskParam : "all";
-  const initStage: FunnelStage = VALID_FUNNEL_STAGES.has(rawStageParam as FunnelStage)
-    ? (rawStageParam as FunnelStage)
-    : initFindingId
-      ? "all"
-      : "usable";
+  function initialStage(): FunnelStage {
+    if (VALID_FUNNEL_STAGES.has(rawStageParam as FunnelStage)) return rawStageParam as FunnelStage;
+    return initFindingId ? "all" : "usable";
+  }
+  const initStage = initialStage();
 
   const [data, setData] = React.useState<LootFunnelResponse | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
@@ -465,6 +465,315 @@ export function BriefingsWorkbench() {
     },
   ];
 
+  function renderResults() {
+    if (loading && !data)
+      return (
+        <Card className="p-8 text-center text-muted-foreground text-sm">
+          <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
+          {t("Loading loot funnel...")}
+        </Card>
+      );
+    if (groupedItems.length === 0)
+      return (
+        <Card className="p-8 text-center text-muted-foreground text-sm">
+          {t("No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.")}
+        </Card>
+      );
+    return (
+      <div className="space-y-5">
+        {groupedItems.map((catGroup) => {
+          const cmeta = findingCategoryMeta(catGroup.category);
+          return (
+            <section key={catGroup.category} className="space-y-2.5">
+              <div className="flex items-center gap-2 border-b pb-1.5">
+                <Badge variant="outline" className={cn("font-medium text-xs", cmeta.badgeClass)}>
+                  {cmeta.label}
+                </Badge>
+                <span className="font-mono text-muted-foreground text-xs">{catGroup.total}</span>
+              </div>
+
+              <div className="space-y-3">
+                {catGroup.groups.map((pg) => {
+                  const pmeta = lootProviderMeta(pg.provider, catGroup.category);
+                  const vendorSecrets = pg.items.map((it) => it.secret_plain).filter((s): s is string => Boolean(s));
+                  const liveCnt = pg.items.filter((i) => i.liveness === "live" || i.liveness === "limited").length;
+                  return (
+                    <Card key={`${catGroup.category}:${pg.provider}`} className="overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-3 py-1.5">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline" className={cn("font-semibold text-xs", pmeta.badgeClass)}>
+                            {pmeta.label}
+                          </Badge>
+                          <span className="font-mono text-xs text-muted-foreground">{pg.items.length}</span>
+                          {liveCnt > 0 && (
+                            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
+                              {liveCnt} {t("verified")}
+                            </span>
+                          )}
+                        </div>
+                        {vendorSecrets.length > 1 && (
+                          <CopyButton
+                            text={vendorSecrets.join("\n")}
+                            label={t("Copy {count} Keys", { count: vendorSecrets.length })}
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                          />
+                        )}
+                      </div>
+
+                      <div className="divide-y">
+                        {pg.items.map((it) => {
+                          const lv = lootLivenessBadge(it.liveness);
+                          const isSecret = Boolean(it.secret_plain);
+                          const revealed = revealedKeys.has(it.dedup_key);
+                          function itemDisplayValue() {
+                            if (isSecret) return revealed ? it.secret_plain : it.secret_masked || it.secret_plain;
+                            return it.target || it.finding_name;
+                          }
+                          const displayValue = itemDisplayValue();
+                          const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
+                          const proofExpanded = expandedProofs.has(it.dedup_key);
+                          const billingText = it.billing_tier || it.metric;
+                          const billingLabel = it.billing_tier ? t("Billing Tier") : t("Metric");
+                          function renderVerifier() {
+                            if (it.agent_conv_id && it.agent_conv_id > 0)
+                              return (
+                                <Link
+                                  href={`/chat?c=${it.agent_conv_id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
+                                  title={t("View verification session")}
+                                >
+                                  {isVerifying ? (
+                                    <Loader2Icon className="size-2.5 animate-spin" />
+                                  ) : (
+                                    <BotIcon className="size-2.5" />
+                                  )}
+                                  Agent
+                                </Link>
+                              );
+                            if (it.verified_by === "agent")
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
+                                >
+                                  <BotIcon className="size-2.5" />
+                                  Agent
+                                </Badge>
+                              );
+                            return null;
+                          }
+
+                          return (
+                            <div key={it.dedup_key} className="space-y-1.5 px-3 py-2.5 text-xs">
+                              {/* Line 1: Tier, Liveness, Secret/Target, Actions */}
+                              <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                                  <Badge
+                                    variant="outline"
+                                    className={cn(
+                                      "shrink-0 font-mono text-[10px]",
+                                      priorityTierClass(normalizeLootTier(it.value_tier)),
+                                    )}
+                                  >
+                                    {normalizeLootTier(it.value_tier)}
+                                  </Badge>
+                                  <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
+                                    {lv.label()}
+                                  </Badge>
+                                  {it.origin &&
+                                    (() => {
+                                      const om = lootOriginBadge(it.origin);
+                                      return (
+                                        <Badge
+                                          variant="outline"
+                                          className={cn("shrink-0 text-[10px]", om.badgeClass)}
+                                          title={t("Key origin")}
+                                        >
+                                          {om.label()}
+                                        </Badge>
+                                      );
+                                    })()}
+                                  {renderVerifier()}
+
+                                  <div className="flex min-w-0 max-w-full items-center gap-1">
+                                    <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">
+                                      {displayValue}
+                                    </code>
+                                    {isSecret && (
+                                      <Button
+                                        type="button"
+                                        size="icon-sm"
+                                        variant="ghost"
+                                        className="size-6 shrink-0"
+                                        onClick={() => toggleReveal(it.dedup_key)}
+                                        title={revealed ? t("Mask") : t("Reveal")}
+                                      >
+                                        {revealed ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
+                                      </Button>
+                                    )}
+                                    <CopyButton
+                                      text={it.secret_plain || it.target || it.finding_name}
+                                      label=""
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-6 px-1.5"
+                                    />
+                                  </div>
+
+                                  {isSecret && it.target && (
+                                    <span className="max-w-56 truncate font-mono text-[11px] text-muted-foreground">
+                                      @ {it.target}
+                                    </span>
+                                  )}
+                                  {!isSecret && it.target && it.finding_name && it.target !== it.finding_name && (
+                                    <span className="max-w-60 truncate text-[11px] text-muted-foreground">
+                                      {it.finding_name}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                  {it.verify_cmd && (
+                                    <CopyButton
+                                      text={it.verify_cmd}
+                                      label={t("Verify Cmd")}
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-6 px-2 text-[11px]"
+                                    />
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="h-6 px-2 text-[11px]"
+                                    disabled={isVerifying}
+                                    onClick={() => verifyWithAgent(it)}
+                                  >
+                                    {isVerifying ? (
+                                      <Loader2Icon className="size-3 animate-spin" />
+                                    ) : (
+                                      <BotIcon className="size-3" />
+                                    )}
+                                    {isVerifying ? t("Verifying...") : t("Agent Verify")}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    disabled={chattingKey === it.dedup_key}
+                                    onClick={() => openFindingChat(it)}
+                                  >
+                                    {chattingKey === it.dedup_key ? (
+                                      <Loader2Icon className="size-3 animate-spin" />
+                                    ) : (
+                                      <MessageSquareIcon className="size-3" />
+                                    )}
+                                    {t("Chat")}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() =>
+                                      setDeepenTarget({
+                                        finding_id: String(it.finding_id),
+                                        task_id: it.task_id ? String(it.task_id) : undefined,
+                                        name: it.finding_name,
+                                        vulnclass: it.vulnclass,
+                                        finding_category: it.category,
+                                      })
+                                    }
+                                  >
+                                    <FlaskConicalIcon className="size-3" />
+                                    {t("Deepen")}
+                                  </Button>
+
+                                  <div className="flex items-center gap-0.5 pl-1">
+                                    {it.finding_ids.slice(0, 3).map((fid) => (
+                                      <Link
+                                        key={fid}
+                                        href={`/function/findings/detail?id=${fid}`}
+                                        className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
+                                      >
+                                        #{fid}
+                                        <ArrowUpRightIcon className="size-2.5" />
+                                      </Link>
+                                    ))}
+                                    {it.finding_ids.length > 3 && (
+                                      <span className="px-1 font-mono text-[10px] text-muted-foreground">
+                                        +{it.finding_ids.length - 3}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Line 2: Structured Per-Key Annotations — Billing Tier · Actual Concurrency · Actual Request */}
+                              <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] lg:grid-cols-3">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <WalletIcon className="size-3 shrink-0 text-amber-500" />
+                                  <span className="shrink-0 text-muted-foreground">{billingLabel}:</span>
+                                  <span className="truncate font-medium" title={billingText || undefined}>
+                                    {billingText || "—"}
+                                  </span>
+                                </div>
+
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <GaugeIcon className="size-3 shrink-0 text-sky-500" />
+                                  <span className="shrink-0 text-muted-foreground">{t("Concurrency")}:</span>
+                                  <span className="truncate font-mono" title={it.actual_concurrency || undefined}>
+                                    {it.actual_concurrency || "—"}
+                                  </span>
+                                </div>
+
+                                <div className="flex min-w-0 items-center justify-between gap-1.5">
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <TerminalIcon className="size-3 shrink-0 text-emerald-500" />
+                                    <span className="shrink-0 text-muted-foreground">{t("Actual Request")}:</span>
+                                    <span className="truncate font-mono" title={it.actual_request || undefined}>
+                                      {it.actual_request || "—"}
+                                    </span>
+                                  </div>
+                                  {it.actual_response && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleProof(it.dedup_key)}
+                                      className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-primary hover:underline"
+                                    >
+                                      <ActivityIcon className="size-2.5" />
+                                      {t("Proof")}
+                                      {proofExpanded ? (
+                                        <ChevronUpIcon className="size-2.5" />
+                                      ) : (
+                                        <ChevronDownIcon className="size-2.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {proofExpanded && it.actual_response && (
+                                <pre className="max-h-36 overflow-auto rounded border bg-muted/40 p-2 font-mono text-[10px] whitespace-pre-wrap break-all text-muted-foreground">
+                                  {it.actual_response}
+                                </pre>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4 pb-8">
       {/* Compact Header & Toolbar */}
@@ -621,14 +930,16 @@ export function BriefingsWorkbench() {
         {["all", "official", "gateway", "agent_platform", "cloud_iam"].map((origin) => {
           const active = selectedOrigin === origin;
           const label = origin === "all" ? t("All Origins") : lootOriginBadge(origin).label();
-          const tone =
-            origin === "all"
-              ? active
+          function originTone() {
+            if (origin === "all")
+              return active
                 ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-muted-foreground hover:bg-muted/60"
-              : active
-                ? `${lootOriginBadge(origin).badgeClass} ring-1 ring-current/30`
                 : "border-border bg-card text-muted-foreground hover:bg-muted/60";
+            return active
+              ? `${lootOriginBadge(origin).badgeClass} ring-1 ring-current/30`
+              : "border-border bg-card text-muted-foreground hover:bg-muted/60";
+          }
+          const tone = originTone();
           return (
             <button
               key={origin}
@@ -717,304 +1028,7 @@ export function BriefingsWorkbench() {
       )}
 
       {/* Categorized & Vendor-Grouped Result Tables */}
-      {loading && !data ? (
-        <Card className="p-8 text-center text-muted-foreground text-sm">
-          <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
-          {t("Loading loot funnel...")}
-        </Card>
-      ) : groupedItems.length === 0 ? (
-        <Card className="p-8 text-center text-muted-foreground text-sm">
-          {t("No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.")}
-        </Card>
-      ) : (
-        <div className="space-y-5">
-          {groupedItems.map((catGroup) => {
-            const cmeta = findingCategoryMeta(catGroup.category);
-            return (
-              <section key={catGroup.category} className="space-y-2.5">
-                <div className="flex items-center gap-2 border-b pb-1.5">
-                  <Badge variant="outline" className={cn("font-medium text-xs", cmeta.badgeClass)}>
-                    {cmeta.label}
-                  </Badge>
-                  <span className="font-mono text-muted-foreground text-xs">{catGroup.total}</span>
-                </div>
-
-                <div className="space-y-3">
-                  {catGroup.groups.map((pg) => {
-                    const pmeta = lootProviderMeta(pg.provider, catGroup.category);
-                    const vendorSecrets = pg.items.map((it) => it.secret_plain).filter((s): s is string => Boolean(s));
-                    const liveCnt = pg.items.filter((i) => i.liveness === "live" || i.liveness === "limited").length;
-                    return (
-                      <Card key={`${catGroup.category}:${pg.provider}`} className="overflow-hidden">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-3 py-1.5">
-                          <div className="flex items-center gap-2">
-                            <Badge variant="outline" className={cn("font-semibold text-xs", pmeta.badgeClass)}>
-                              {pmeta.label}
-                            </Badge>
-                            <span className="font-mono text-xs text-muted-foreground">{pg.items.length}</span>
-                            {liveCnt > 0 && (
-                              <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-300">
-                                {liveCnt} {t("verified")}
-                              </span>
-                            )}
-                          </div>
-                          {vendorSecrets.length > 1 && (
-                            <CopyButton
-                              text={vendorSecrets.join("\n")}
-                              label={t("Copy {count} Keys", { count: vendorSecrets.length })}
-                              size="sm"
-                              variant="ghost"
-                              className="h-6 px-2 text-[11px]"
-                            />
-                          )}
-                        </div>
-
-                        <div className="divide-y">
-                          {pg.items.map((it) => {
-                            const lv = lootLivenessBadge(it.liveness);
-                            const isSecret = Boolean(it.secret_plain);
-                            const revealed = revealedKeys.has(it.dedup_key);
-                            const displayValue = isSecret
-                              ? revealed
-                                ? it.secret_plain
-                                : it.secret_masked || it.secret_plain
-                              : it.target || it.finding_name;
-                            const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
-                            const proofExpanded = expandedProofs.has(it.dedup_key);
-                            const billingText = it.billing_tier || it.metric;
-                            const billingLabel = it.billing_tier ? t("Billing Tier") : t("Metric");
-                            return (
-                              <div key={it.dedup_key} className="space-y-1.5 px-3 py-2.5 text-xs">
-                                {/* Line 1: Tier, Liveness, Secret/Target, Actions */}
-                                <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                                    <Badge
-                                      variant="outline"
-                                      className={cn(
-                                        "shrink-0 font-mono text-[10px]",
-                                        priorityTierClass(normalizeLootTier(it.value_tier)),
-                                      )}
-                                    >
-                                      {normalizeLootTier(it.value_tier)}
-                                    </Badge>
-                                    <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
-                                      {lv.label()}
-                                    </Badge>
-                                    {it.origin &&
-                                      (() => {
-                                        const om = lootOriginBadge(it.origin);
-                                        return (
-                                          <Badge
-                                            variant="outline"
-                                            className={cn("shrink-0 text-[10px]", om.badgeClass)}
-                                            title={t("Key origin")}
-                                          >
-                                            {om.label()}
-                                          </Badge>
-                                        );
-                                      })()}
-                                    {it.agent_conv_id && it.agent_conv_id > 0 ? (
-                                      <Link
-                                        href={`/chat?c=${it.agent_conv_id}`}
-                                        className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 hover:underline dark:text-violet-300"
-                                        title={t("View verification session")}
-                                      >
-                                        {isVerifying ? (
-                                          <Loader2Icon className="size-2.5 animate-spin" />
-                                        ) : (
-                                          <BotIcon className="size-2.5" />
-                                        )}
-                                        Agent
-                                      </Link>
-                                    ) : it.verified_by === "agent" ? (
-                                      <Badge
-                                        variant="outline"
-                                        className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
-                                      >
-                                        <BotIcon className="size-2.5" />
-                                        Agent
-                                      </Badge>
-                                    ) : null}
-
-                                    <div className="flex min-w-0 max-w-full items-center gap-1">
-                                      <code className="max-w-md truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] select-all">
-                                        {displayValue}
-                                      </code>
-                                      {isSecret && (
-                                        <Button
-                                          type="button"
-                                          size="icon-sm"
-                                          variant="ghost"
-                                          className="size-6 shrink-0"
-                                          onClick={() => toggleReveal(it.dedup_key)}
-                                          title={revealed ? t("Mask") : t("Reveal")}
-                                        >
-                                          {revealed ? (
-                                            <EyeOffIcon className="size-3" />
-                                          ) : (
-                                            <EyeIcon className="size-3" />
-                                          )}
-                                        </Button>
-                                      )}
-                                      <CopyButton
-                                        text={it.secret_plain || it.target || it.finding_name}
-                                        label=""
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-6 px-1.5"
-                                      />
-                                    </div>
-
-                                    {isSecret && it.target && (
-                                      <span className="max-w-56 truncate font-mono text-[11px] text-muted-foreground">
-                                        @ {it.target}
-                                      </span>
-                                    )}
-                                    {!isSecret && it.target && it.finding_name && it.target !== it.finding_name && (
-                                      <span className="max-w-60 truncate text-[11px] text-muted-foreground">
-                                        {it.finding_name}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <div className="flex shrink-0 flex-wrap items-center gap-1">
-                                    {it.verify_cmd && (
-                                      <CopyButton
-                                        text={it.verify_cmd}
-                                        label={t("Verify Cmd")}
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-6 px-2 text-[11px]"
-                                      />
-                                    )}
-                                    <Button
-                                      size="sm"
-                                      variant="secondary"
-                                      className="h-6 px-2 text-[11px]"
-                                      disabled={isVerifying}
-                                      onClick={() => verifyWithAgent(it)}
-                                    >
-                                      {isVerifying ? (
-                                        <Loader2Icon className="size-3 animate-spin" />
-                                      ) : (
-                                        <BotIcon className="size-3" />
-                                      )}
-                                      {isVerifying ? t("Verifying...") : t("Agent Verify")}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-6 px-2 text-[11px]"
-                                      disabled={chattingKey === it.dedup_key}
-                                      onClick={() => openFindingChat(it)}
-                                    >
-                                      {chattingKey === it.dedup_key ? (
-                                        <Loader2Icon className="size-3 animate-spin" />
-                                      ) : (
-                                        <MessageSquareIcon className="size-3" />
-                                      )}
-                                      {t("Chat")}
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-6 px-2 text-[11px]"
-                                      onClick={() =>
-                                        setDeepenTarget({
-                                          finding_id: String(it.finding_id),
-                                          task_id: it.task_id ? String(it.task_id) : undefined,
-                                          name: it.finding_name,
-                                          vulnclass: it.vulnclass,
-                                          finding_category: it.category,
-                                        })
-                                      }
-                                    >
-                                      <FlaskConicalIcon className="size-3" />
-                                      {t("Deepen")}
-                                    </Button>
-
-                                    <div className="flex items-center gap-0.5 pl-1">
-                                      {it.finding_ids.slice(0, 3).map((fid) => (
-                                        <Link
-                                          key={fid}
-                                          href={`/function/findings/detail?id=${fid}`}
-                                          className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
-                                        >
-                                          #{fid}
-                                          <ArrowUpRightIcon className="size-2.5" />
-                                        </Link>
-                                      ))}
-                                      {it.finding_ids.length > 3 && (
-                                        <span className="px-1 font-mono text-[10px] text-muted-foreground">
-                                          +{it.finding_ids.length - 3}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Line 2: Structured Per-Key Annotations — Billing Tier · Actual Concurrency · Actual Request */}
-                                <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] lg:grid-cols-3">
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <WalletIcon className="size-3 shrink-0 text-amber-500" />
-                                    <span className="shrink-0 text-muted-foreground">{billingLabel}:</span>
-                                    <span className="truncate font-medium" title={billingText || undefined}>
-                                      {billingText || "—"}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <GaugeIcon className="size-3 shrink-0 text-sky-500" />
-                                    <span className="shrink-0 text-muted-foreground">{t("Concurrency")}:</span>
-                                    <span className="truncate font-mono" title={it.actual_concurrency || undefined}>
-                                      {it.actual_concurrency || "—"}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex min-w-0 items-center justify-between gap-1.5">
-                                    <div className="flex min-w-0 items-center gap-1.5">
-                                      <TerminalIcon className="size-3 shrink-0 text-emerald-500" />
-                                      <span className="shrink-0 text-muted-foreground">{t("Actual Request")}:</span>
-                                      <span className="truncate font-mono" title={it.actual_request || undefined}>
-                                        {it.actual_request || "—"}
-                                      </span>
-                                    </div>
-                                    {it.actual_response && (
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleProof(it.dedup_key)}
-                                        className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-primary hover:underline"
-                                      >
-                                        <ActivityIcon className="size-2.5" />
-                                        {t("Proof")}
-                                        {proofExpanded ? (
-                                          <ChevronUpIcon className="size-2.5" />
-                                        ) : (
-                                          <ChevronDownIcon className="size-2.5" />
-                                        )}
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {proofExpanded && it.actual_response && (
-                                  <pre className="max-h-36 overflow-auto rounded border bg-muted/40 p-2 font-mono text-[10px] whitespace-pre-wrap break-all text-muted-foreground">
-                                    {it.actual_response}
-                                  </pre>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </Card>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
-        </div>
-      )}
+      {renderResults()}
 
       <FindingDeepenDialog
         open={deepenTarget !== null}

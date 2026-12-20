@@ -16,6 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { AssetCollection, FofaRow, FofaStatus, FofaSyncResult } from "@/lib/types";
+import { mapOccurrences } from "@/lib/utils";
 
 export function FofaPanel() {
   const [status, setStatus] = React.useState<FofaStatus | null>(null);
@@ -204,16 +205,20 @@ export function FofaPanel() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {previewRows.map((row, idx) => (
-                    <TableRow key={`${row.host}-${idx}`}>
-                      <TableCell className="font-mono text-xs">{row.host}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {row.ip}:{row.port}
-                      </TableCell>
-                      <TableCell className="max-w-48 truncate text-xs">{row.title || "—"}</TableCell>
-                      <TableCell className="text-xs">{row.server || "—"}</TableCell>
-                    </TableRow>
-                  ))}
+                  {mapOccurrences(
+                    previewRows,
+                    (row) => JSON.stringify([row.host, row.ip, row.port, row.protocol, row.domain]),
+                    (row, key) => (
+                      <TableRow key={key}>
+                        <TableCell className="font-mono text-xs">{row.host}</TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {row.ip}:{row.port}
+                        </TableCell>
+                        <TableCell className="max-w-48 truncate text-xs">{row.title || "—"}</TableCell>
+                        <TableCell className="text-xs">{row.server || "—"}</TableCell>
+                      </TableRow>
+                    ),
+                  )}
                 </TableBody>
               </Table>
             </div>

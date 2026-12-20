@@ -44,6 +44,78 @@ export function CachePolicyPreview({ input, enabled }: { input: LLMPolicyInput; 
   const current = result?.key === requestKey ? result : undefined;
   const policy = current?.policy;
   const notSent = t("Not sent (disabled).");
+  function sessionHeaderLabel(resolved: LLMCachePolicy) {
+    if (resolved.session_header) {
+      return t("{header} · stable within each session ({source}).", {
+        header: resolved.session_header,
+        source: resolved.header_source === "custom" ? t("Custom") : t("Automatic"),
+      });
+    }
+    if (resolved.header_source === "off") return notSent;
+    return t("Not sent (no verified automatic support for this endpoint and format).");
+  }
+
+  function cacheKeyLabel(resolved: LLMCachePolicy) {
+    if (resolved.prompt_cache_key) {
+      return t("Sent · stable key per session ({source}).", {
+        source: resolved.cache_key_source === "session" ? t("Use session key") : t("Automatic"),
+      });
+    }
+    if (resolved.cache_key_source === "off") return notSent;
+    return t("Not sent (no verified automatic support for this endpoint and format).");
+  }
+
+  function recoveryLabel(resolved: LLMCachePolicy) {
+    if (resolved.recover_session) {
+      return t("TokenHub HTTP 410 / 410001: rotate the routing ID and retry once; the conversation stays unchanged.");
+    }
+    if (input.session_recovery_mode === "off") return t("Off");
+    if (resolved.platform === "tokenhub") return t("Inactive: requires the TokenHub X-Session-ID header.");
+    return t("No automatic recovery for this endpoint.");
+  }
+
+  function renderPolicy() {
+    if (current?.error) {
+      return (
+        <p className="mt-2 text-destructive">{t("Cannot preview these settings: {error}", { error: current.error })}</p>
+      );
+    }
+    if (!policy) {
+      return <p className="mt-2 text-muted-foreground">{t("Resolving provider policy…")}</p>;
+    }
+    return (
+      <>
+        <dl className="mt-3 grid gap-2">
+          <div>
+            <dt className="text-muted-foreground">{t("Endpoint platform")}</dt>
+            <dd className="font-medium">
+              {policy.platform === "unknown"
+                ? t("Unrecognized endpoint or API format")
+                : (PLATFORMS[policy.platform] ?? policy.platform)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">{t("Session routing header")}</dt>
+            <dd>{sessionHeaderLabel(policy)}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">prompt_cache_key</dt>
+            <dd>{cacheKeyLabel(policy)}</dd>
+          </div>
+          <div>
+            <dt className="text-muted-foreground">{t("Expired session recovery")}</dt>
+            <dd>{recoveryLabel(policy)}</dd>
+          </div>
+        </dl>
+        <p className="mt-3 text-muted-foreground text-xs">
+          {t(
+            "These hints can improve cache reuse. Actual hits depend on the provider and matching prompt prefixes; disabling hints does not disable the provider's cache.",
+          )}
+        </p>
+      </>
+    );
+  }
+
   return (
     <section
       className="rounded-lg border bg-muted/30 p-3 text-sm"
@@ -54,68 +126,7 @@ export function CachePolicyPreview({ input, enabled }: { input: LLMPolicyInput; 
       <p className="mt-1 text-muted-foreground text-xs">
         {t("Preview of these settings; changes take effect after saving.")}
       </p>
-      {current?.error ? (
-        <p className="mt-2 text-destructive">{t("Cannot preview these settings: {error}", { error: current.error })}</p>
-      ) : !policy ? (
-        <p className="mt-2 text-muted-foreground">{t("Resolving provider policy…")}</p>
-      ) : (
-        <>
-          <dl className="mt-3 grid gap-2">
-            <div>
-              <dt className="text-muted-foreground">{t("Endpoint platform")}</dt>
-              <dd className="font-medium">
-                {policy.platform === "unknown"
-                  ? t("Unrecognized endpoint or API format")
-                  : (PLATFORMS[policy.platform] ?? policy.platform)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">{t("Session routing header")}</dt>
-              <dd>
-                {policy.session_header
-                  ? t("{header} · stable within each session ({source}).", {
-                      header: policy.session_header,
-                      source: policy.header_source === "custom" ? t("Custom") : t("Automatic"),
-                    })
-                  : policy.header_source === "off"
-                    ? notSent
-                    : t("Not sent (no verified automatic support for this endpoint and format).")}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">prompt_cache_key</dt>
-              <dd>
-                {policy.prompt_cache_key
-                  ? t("Sent · stable key per session ({source}).", {
-                      source: policy.cache_key_source === "session" ? t("Use session key") : t("Automatic"),
-                    })
-                  : policy.cache_key_source === "off"
-                    ? notSent
-                    : t("Not sent (no verified automatic support for this endpoint and format).")}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-muted-foreground">{t("Expired session recovery")}</dt>
-              <dd>
-                {policy.recover_session
-                  ? t(
-                      "TokenHub HTTP 410 / 410001: rotate the routing ID and retry once; the conversation stays unchanged.",
-                    )
-                  : input.session_recovery_mode === "off"
-                    ? t("Off")
-                    : policy.platform === "tokenhub"
-                      ? t("Inactive: requires the TokenHub X-Session-ID header.")
-                      : t("No automatic recovery for this endpoint.")}
-              </dd>
-            </div>
-          </dl>
-          <p className="mt-3 text-muted-foreground text-xs">
-            {t(
-              "These hints can improve cache reuse. Actual hits depend on the provider and matching prompt prefixes; disabling hints does not disable the provider's cache.",
-            )}
-          </p>
-        </>
-      )}
+      {renderPolicy()}
     </section>
   );
 }

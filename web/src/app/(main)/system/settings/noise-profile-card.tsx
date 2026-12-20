@@ -93,6 +93,47 @@ export function NoiseProfileCard() {
   const { status } = reading;
   const loading = reading.state === "loading";
   const current = profiles.find((p) => p.value === status?.profile);
+  function renderHostCounters() {
+    if (status?.hosts.length) {
+      return (
+        <Table aria-label={t("Noise counters per host")}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("Host")}</TableHead>
+              <TableHead className="text-right">RPM</TableHead>
+              <TableHead className="text-right">{t("Peak RPM")}</TableHead>
+              <TableHead className="text-right">{t("In flight (peak)")}</TableHead>
+              <TableHead className="text-right">{t("Duplicates")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {status.hosts.map((h) => (
+              <TableRow key={h.host}>
+                <TableCell className="max-w-48 truncate font-mono text-xs" title={h.host}>
+                  {h.host}
+                </TableCell>
+                <TableCell className="text-right">{h.rpm}</TableCell>
+                <TableCell className="text-right">{h.peak_rpm}</TableCell>
+                <TableCell className="text-right">
+                  {h.inflight} ({h.peak_inflight})
+                </TableCell>
+                <TableCell className="text-right">{h.duplicates_avoided}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      );
+    }
+    if (reading.state === "ready") {
+      return (
+        <p className="text-muted-foreground text-sm">
+          {reading.status.profile === "off" ? t("Off counts no request.") : t("No paced request yet.")}
+        </p>
+      );
+    }
+    return null;
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -148,38 +189,7 @@ export function NoiseProfileCard() {
             {t("Refresh")}
           </Button>
         </div>
-        {status?.hosts.length ? (
-          <Table aria-label={t("Noise counters per host")}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t("Host")}</TableHead>
-                <TableHead className="text-right">RPM</TableHead>
-                <TableHead className="text-right">{t("Peak RPM")}</TableHead>
-                <TableHead className="text-right">{t("In flight (peak)")}</TableHead>
-                <TableHead className="text-right">{t("Duplicates")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {status.hosts.map((h) => (
-                <TableRow key={h.host}>
-                  <TableCell className="max-w-48 truncate font-mono text-xs" title={h.host}>
-                    {h.host}
-                  </TableCell>
-                  <TableCell className="text-right">{h.rpm}</TableCell>
-                  <TableCell className="text-right">{h.peak_rpm}</TableCell>
-                  <TableCell className="text-right">
-                    {h.inflight} ({h.peak_inflight})
-                  </TableCell>
-                  <TableCell className="text-right">{h.duplicates_avoided}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        ) : reading.state === "ready" ? (
-          <p className="text-muted-foreground text-sm">
-            {reading.status.profile === "off" ? t("Off counts no request.") : t("No paced request yet.")}
-          </p>
-        ) : null}
+        {renderHostCounters()}
       </CardContent>
     </Card>
   );

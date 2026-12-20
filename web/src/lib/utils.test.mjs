@@ -14,7 +14,7 @@ globalThis.document = {
   querySelector: (selector) => elements.find((el) => matchesAny(el, selector)) ?? null,
 };
 
-const { preventDismissUnlessOverlayClick } = await import("@/lib/utils");
+const { mapOccurrences, preventDismissUnlessOverlayClick } = await import("@/lib/utils");
 
 // Supports exactly the selector forms the guard uses: [a], [a='v'] and :not([a='v']), compounded,
 // joined by commas. Anything else throws, so a new selector form fails this test instead of silently not matching.
@@ -85,4 +85,35 @@ test("the trigger of the open sheet/dialog does not block its own overlay close"
 
 test("an expanded Collapsible (sidebar group) does not block the overlay close", () => {
   assert.equal(blocked([{ "aria-expanded": "true", "data-state": "open", "data-slot": "collapsible-trigger" }]), false);
+});
+
+test("repeated read-only rows keep collision-free keys when unrelated rows move", () => {
+  const items = Object.freeze(["", "a:b", "a", "a:b", "", "0:a", "1:a", "a", "🧪", "🧪"]);
+  const keyed = (values) =>
+    mapOccurrences(
+      values,
+      (value) => value,
+      (value, key, index) => ({ value, key, index }),
+    );
+  const first = keyed(items);
+  assert.equal(new Set(first.map(({ key }) => key)).size, items.length);
+  assert.deepEqual(
+    first.map(({ value }) => value),
+    items,
+  );
+  assert.deepEqual(
+    first.map(({ index }) => index),
+    [...items.keys()],
+  );
+  const shifted = keyed(["new", ...items]).slice(1);
+  assert.deepEqual(
+    shifted.map(({ key }) => key),
+    first.map(({ key }) => key),
+  );
+  const reordered = keyed([...items].reverse());
+  for (const value of new Set(items)) {
+    const keys = (rows) => rows.filter((row) => row.value === value).map((row) => row.key);
+    assert.deepEqual(keys(reordered), keys(first));
+  }
+  assert.deepEqual(keyed([]), []);
 });

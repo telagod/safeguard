@@ -27,6 +27,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { ShodanSearchResult, ShodanStatus, ShodanSyncResult, SSProject, SSTask } from "@/lib/types";
+import { mapOccurrences } from "@/lib/utils";
 
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
 
@@ -869,34 +870,38 @@ function ShodanWorkbench() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    matches.map((m, idx) => (
-                      <TableRow key={`${m.ip}:${m.port}:${idx}`}>
-                        <TableCell className="whitespace-nowrap font-mono text-xs">
-                          {m.ip}:{m.port}
-                        </TableCell>
-                        <TableCell className="max-w-52 truncate text-xs" title={m.hostnames.join(", ")}>
-                          {m.hostnames.length > 0 ? m.hostnames.join(", ") : m.domains.join(", ") || "—"}
-                        </TableCell>
-                        <TableCell className="max-w-40 truncate text-xs">
-                          {[m.product, m.version].filter(Boolean).join(" ") || m.module || "—"}
-                        </TableCell>
-                        <TableCell className="max-w-48 truncate text-xs" title={m.title}>
-                          {m.title || "—"}
-                        </TableCell>
-                        <TableCell className="max-w-40 truncate text-xs" title={m.org}>
-                          {m.org || m.asn || "—"}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          {m.vulns.length > 0 ? (
-                            <Badge variant="destructive" className="text-[10px]">
-                              {m.vulns.length} CVE
-                            </Badge>
-                          ) : (
-                            "—"
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))
+                    mapOccurrences(
+                      matches,
+                      (match) => JSON.stringify([match.ip, match.port]),
+                      (m, key) => (
+                        <TableRow key={key}>
+                          <TableCell className="whitespace-nowrap font-mono text-xs">
+                            {m.ip}:{m.port}
+                          </TableCell>
+                          <TableCell className="max-w-52 truncate text-xs" title={m.hostnames.join(", ")}>
+                            {m.hostnames.length > 0 ? m.hostnames.join(", ") : m.domains.join(", ") || "—"}
+                          </TableCell>
+                          <TableCell className="max-w-40 truncate text-xs">
+                            {[m.product, m.version].filter(Boolean).join(" ") || m.module || "—"}
+                          </TableCell>
+                          <TableCell className="max-w-48 truncate text-xs" title={m.title}>
+                            {m.title || "—"}
+                          </TableCell>
+                          <TableCell className="max-w-40 truncate text-xs" title={m.org}>
+                            {m.org || m.asn || "—"}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {m.vulns.length > 0 ? (
+                              <Badge variant="destructive" className="text-[10px]">
+                                {m.vulns.length} CVE
+                              </Badge>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ),
+                    )
                   )}
                 </TableBody>
               </Table>

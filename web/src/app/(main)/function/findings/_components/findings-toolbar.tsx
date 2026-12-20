@@ -41,7 +41,10 @@ export function FindingsToolbar({
   onClear,
 }: {
   filters: FindingsFilters;
-  stats: FindingStats;
+  stats: Omit<FindingStats, "tasks" | "vulnclasses"> & {
+    tasks?: FindingStats["tasks"] | null;
+    vulnclasses?: FindingStats["vulnclasses"] | null;
+  };
   loaded: boolean;
   hasFilters: boolean;
   onChange: (patch: Partial<FindingsFilters>) => void;

@@ -64,6 +64,7 @@ import {
   parseHeaderLines,
 } from "@/lib/tamper-hooks";
 import type { TamperDryRunRequest, TamperHook, TamperHookPhase, TrafficExchange } from "@/lib/types";
+import { mapOccurrences } from "@/lib/utils";
 
 import {
   type EditorState,
@@ -91,7 +92,12 @@ function emptyEditor(phase: TamperHookPhase = "request"): EditorState {
   };
 }
 
-function editorFromHook(h: TamperHook): EditorState {
+function editorFromHook(
+  h: Omit<TamperHook, "note" | "matchers"> & {
+    note?: string | null;
+    matchers?: TamperHook["matchers"] | null;
+  },
+): EditorState {
   return {
     mode: "edit",
     id: h.id,
@@ -319,6 +325,205 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
     }
   };
 
+  function renderHookRows() {
+    if (loading && hooks.length === 0) {
+      return (
+        <TableRow>
+          <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
+            <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
+            {t("Loading hooks…")}
+          </TableCell>
+        </TableRow>
+      );
+    }
+    if (hooks.length === 0) {
+      return (
+        <TableRow>
+          <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
+            {t("No tampering hooks configured yet.")}
+          </TableCell>
+        </TableRow>
+      );
+    }
+    return hooks.map((hook) => (
+      <TableRow key={hook.id}>
+        <TableCell>
+          <div className="font-medium">{hook.name}</div>
+          {hook.note && <div className="line-clamp-1 text-xs text-muted-foreground">{hook.note}</div>}
+        </TableCell>
+        <TableCell>
+          <Badge variant="outline" className="font-mono text-xs">
+            {hook.phase}
+          </Badge>
+        </TableCell>
+        <TableCell className="font-mono text-xs tabular-nums">{hook.priority}</TableCell>
+        <TableCell className="font-mono text-xs tabular-nums">v{hook.version}</TableCell>
+        <TableCell>
+          <Switch
+            checked={hook.enabled}
+            disabled={list.togglingId === hook.id}
+            aria-label={t("Toggle hook {name}", { name: hook.name })}
+            onCheckedChange={(checked) => void handleToggle(hook, checked)}
+          />
+        </TableCell>
+        <TableCell>
+          {(function renderHookError() {
+            if (hook.load_error) {
+              return (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge variant="destructive" className="gap-1 font-mono text-xs">
+                      <ShieldAlertIcon className="size-3" />
+                      {t("load_error")}
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs font-mono text-xs">{hook.load_error}</TooltipContent>
+                </Tooltip>
+              );
+            }
+            if (hook.last_error) {
+              return (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge variant="destructive" className="gap-1 font-mono text-xs">
+                      <AlertTriangleIcon className="size-3" />
+                      {hook.last_error.class} ({hook.last_error.count})
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent className="text-xs">
+                    {t("Last seen at {time}", { time: formatShortDateTime(hook.last_error.at) })}
+                  </TooltipContent>
+                </Tooltip>
+              );
+            }
+            return (
+              <Badge variant="secondary" className="gap-1 text-xs text-muted-foreground">
+                <ShieldCheckIcon className="size-3" />
+                {t("None")}
+              </Badge>
+            );
+          })()}
+        </TableCell>
+        <TableCell className="text-right">
+          <div className="flex items-center justify-end gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={t("Dry-run")}
+              aria-label={t("Dry-run")}
+              onClick={() =>
+                dispatch({
+                  type: "dryRunOpened",
+                  target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
+                })
+              }
+            >
+              <PlayIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={t("Versions")}
+              aria-label={t("Versions")}
+              onClick={() => void openVersions(hook)}
+            >
+              <HistoryIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={t("Edit")}
+              aria-label={t("Edit")}
+              onClick={() => dispatch({ type: "editorOpened", form: editorFromHook(hook) })}
+            >
+              <PencilIcon className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              title={t("Delete")}
+              aria-label={t("Delete")}
+              className="text-destructive hover:text-destructive"
+              onClick={() => dispatch({ type: "deleteRequested", hook })}
+            >
+              <Trash2Icon className="size-3.5" />
+            </Button>
+          </div>
+        </TableCell>
+      </TableRow>
+    ));
+  }
+
+  function renderVersions() {
+    if (versionHistory.loading) {
+      return (
+        <div className="py-10 text-center text-sm text-muted-foreground">
+          <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
+          {t("Loading versions…")}
+        </div>
+      );
+    }
+    if (versions.length === 0) {
+      return <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>;
+    }
+    return versions.map((v) => {
+      const isCurrent = versionsHook?.version === v.version;
+      const isExpanded = versionHistory.expanded === v.version;
+      return (
+        <Card key={v.id} className="space-y-2 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Badge variant={isCurrent ? "default" : "outline"} className="font-mono text-xs">
+                v{v.version}
+              </Badge>
+              {isCurrent && <Badge variant="secondary">{t("Current")}</Badge>}
+              <Badge variant="outline" className="font-mono text-xs">
+                {v.phase}
+              </Badge>
+              <span className="font-mono text-xs text-muted-foreground">
+                {t("prio {n}", { n: v.priority })} · {v.source_sha256.slice(0, 12)}
+              </span>
+            </div>
+            <span className="text-xs text-muted-foreground">{formatShortDateTime(v.created_at)}</span>
+          </div>
+          {v.note && <p className="text-xs text-muted-foreground">{v.note}</p>}
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() =>
+                dispatch({
+                  type: "versionHistoryChanged",
+                  patch: { expanded: isExpanded ? null : v.version },
+                })
+              }
+            >
+              <Code2Icon className="size-3.5" />
+              {isExpanded ? t("Hide source") : t("View source")}
+            </Button>
+            {!isCurrent && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => dispatch({ type: "versionHistoryChanged", patch: { rollbackTarget: v } })}
+              >
+                <RotateCcwIcon className="size-3.5" />
+                {t("Rollback to v{version}", { version: v.version })}
+              </Button>
+            )}
+          </div>
+          {isExpanded && (
+            <pre className="max-h-72 overflow-auto rounded-md border bg-muted/40 p-2.5 font-mono text-xs">
+              {v.source}
+            </pre>
+          )}
+        </Card>
+      );
+    });
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       {!enabledByEnv && (
@@ -373,122 +578,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
               <TableHead className="w-48 text-right">{t("Actions")}</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {loading && hooks.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
-                  {t("Loading hooks…")}
-                </TableCell>
-              </TableRow>
-            ) : hooks.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  {t("No tampering hooks configured yet.")}
-                </TableCell>
-              </TableRow>
-            ) : (
-              hooks.map((hook) => (
-                <TableRow key={hook.id}>
-                  <TableCell>
-                    <div className="font-medium">{hook.name}</div>
-                    {hook.note && <div className="line-clamp-1 text-xs text-muted-foreground">{hook.note}</div>}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      {hook.phase}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="font-mono text-xs tabular-nums">{hook.priority}</TableCell>
-                  <TableCell className="font-mono text-xs tabular-nums">v{hook.version}</TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={hook.enabled}
-                      disabled={list.togglingId === hook.id}
-                      aria-label={t("Toggle hook {name}", { name: hook.name })}
-                      onCheckedChange={(checked) => void handleToggle(hook, checked)}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {hook.load_error ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Badge variant="destructive" className="gap-1 font-mono text-xs">
-                            <ShieldAlertIcon className="size-3" />
-                            {t("load_error")}
-                          </Badge>
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-xs font-mono text-xs">{hook.load_error}</TooltipContent>
-                      </Tooltip>
-                    ) : hook.last_error ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Badge variant="destructive" className="gap-1 font-mono text-xs">
-                            <AlertTriangleIcon className="size-3" />
-                            {hook.last_error.class} ({hook.last_error.count})
-                          </Badge>
-                        </TooltipTrigger>
-                        <TooltipContent className="text-xs">
-                          {t("Last seen at {time}", { time: formatShortDateTime(hook.last_error.at) })}
-                        </TooltipContent>
-                      </Tooltip>
-                    ) : (
-                      <Badge variant="secondary" className="gap-1 text-xs text-muted-foreground">
-                        <ShieldCheckIcon className="size-3" />
-                        {t("None")}
-                      </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="flex items-center justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Dry-run")}
-                        aria-label={t("Dry-run")}
-                        onClick={() =>
-                          dispatch({
-                            type: "dryRunOpened",
-                            target: { label: `${hook.name} (v${hook.version}, ${hook.phase})`, hookId: hook.id },
-                          })
-                        }
-                      >
-                        <PlayIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Versions")}
-                        aria-label={t("Versions")}
-                        onClick={() => void openVersions(hook)}
-                      >
-                        <HistoryIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Edit")}
-                        aria-label={t("Edit")}
-                        onClick={() => dispatch({ type: "editorOpened", form: editorFromHook(hook) })}
-                      >
-                        <PencilIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        title={t("Delete")}
-                        aria-label={t("Delete")}
-                        className="text-destructive hover:text-destructive"
-                        onClick={() => dispatch({ type: "deleteRequested", hook })}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
+          <TableBody>{renderHookRows()}</TableBody>
         </Table>
       </Card>
 
@@ -540,17 +630,11 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         editor.mode === "create" &&
                         (editor.source.trim() === DEFAULT_REQUEST_HOOK_SOURCE.trim() ||
                           editor.source.trim() === DEFAULT_RESPONSE_HOOK_SOURCE.trim());
-                      dispatch({
-                        type: "editorFieldsChanged",
-                        patch: {
-                          phase: nextPhase,
-                          source: shouldSwapTemplate
-                            ? nextPhase === "response"
-                              ? DEFAULT_RESPONSE_HOOK_SOURCE
-                              : DEFAULT_REQUEST_HOOK_SOURCE
-                            : editor.source,
-                        },
-                      });
+                      let source = editor.source;
+                      if (shouldSwapTemplate) {
+                        source = nextPhase === "response" ? DEFAULT_RESPONSE_HOOK_SOURCE : DEFAULT_REQUEST_HOOK_SOURCE;
+                      }
+                      dispatch({ type: "editorFieldsChanged", patch: { phase: nextPhase, source } });
                     }}
                   >
                     <SelectTrigger id="hook-phase">
@@ -807,73 +891,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
             </SheetDescription>
           </SheetHeader>
 
-          <div className="mt-4 space-y-3">
-            {versionHistory.loading ? (
-              <div className="py-10 text-center text-sm text-muted-foreground">
-                <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
-                {t("Loading versions…")}
-              </div>
-            ) : versions.length === 0 ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>
-            ) : (
-              versions.map((v) => {
-                const isCurrent = versionsHook?.version === v.version;
-                const isExpanded = versionHistory.expanded === v.version;
-                return (
-                  <Card key={v.id} className="space-y-2 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Badge variant={isCurrent ? "default" : "outline"} className="font-mono text-xs">
-                          v{v.version}
-                        </Badge>
-                        {isCurrent && <Badge variant="secondary">{t("Current")}</Badge>}
-                        <Badge variant="outline" className="font-mono text-xs">
-                          {v.phase}
-                        </Badge>
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {t("prio {n}", { n: v.priority })} · {v.source_sha256.slice(0, 12)}
-                        </span>
-                      </div>
-                      <span className="text-xs text-muted-foreground">{formatShortDateTime(v.created_at)}</span>
-                    </div>
-                    {v.note && <p className="text-xs text-muted-foreground">{v.note}</p>}
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                        onClick={() =>
-                          dispatch({
-                            type: "versionHistoryChanged",
-                            patch: { expanded: isExpanded ? null : v.version },
-                          })
-                        }
-                      >
-                        <Code2Icon className="size-3.5" />
-                        {isExpanded ? t("Hide source") : t("View source")}
-                      </Button>
-                      {!isCurrent && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-7 px-2.5 text-xs"
-                          onClick={() => dispatch({ type: "versionHistoryChanged", patch: { rollbackTarget: v } })}
-                        >
-                          <RotateCcwIcon className="size-3.5" />
-                          {t("Rollback to v{version}", { version: v.version })}
-                        </Button>
-                      )}
-                    </div>
-                    {isExpanded && (
-                      <pre className="max-h-72 overflow-auto rounded-md border bg-muted/40 p-2.5 font-mono text-xs">
-                        {v.source}
-                      </pre>
-                    )}
-                  </Card>
-                );
-              })
-            )}
-          </div>
+          <div className="mt-4 space-y-3">{renderVersions()}</div>
         </SheetContent>
       </Sheet>
 
@@ -1108,57 +1126,67 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {dryRun.result.lines.map((line, idx) => {
-                            const masked = isTraceLineMasked(line);
-                            const decodedAfter = decodeTraceAfter(line.After);
-                            return (
-                              <TableRow key={`${line.Field}-${line.Outcome}-${idx}`}>
-                                <TableCell className="font-mono text-xs">
-                                  <div>{line.Field || "—"}</div>
-                                  <div className="text-[11px] text-muted-foreground">
-                                    {line.Phase} · {line.Action}
-                                  </div>
-                                </TableCell>
-                                <TableCell className="text-xs">
-                                  <Badge
-                                    variant={
-                                      line.Outcome === "error"
-                                        ? "destructive"
-                                        : line.Outcome === "applied"
-                                          ? "default"
-                                          : "secondary"
-                                    }
-                                    className="font-mono text-[11px]"
-                                  >
-                                    {line.Outcome}
-                                  </Badge>
-                                  {line.Reason && (
-                                    <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                                      {line.Reason}
+                          {mapOccurrences(
+                            dryRun.result.lines,
+                            (line) => JSON.stringify([line.Field, line.Phase, line.Action, line.Outcome]),
+                            (line, key) => {
+                              const masked = isTraceLineMasked(line);
+                              const decodedAfter = decodeTraceAfter(line.After);
+                              return (
+                                <TableRow key={key}>
+                                  <TableCell className="font-mono text-xs">
+                                    <div>{line.Field || "—"}</div>
+                                    <div className="text-[11px] text-muted-foreground">
+                                      {line.Phase} · {line.Action}
                                     </div>
-                                  )}
-                                </TableCell>
-                                <TableCell className="max-w-xs font-mono text-xs">
-                                  {masked ? (
+                                  </TableCell>
+                                  <TableCell className="text-xs">
                                     <Badge
-                                      variant="outline"
-                                      className="border-amber-500/50 text-amber-600 dark:text-amber-400"
+                                      variant={(function traceOutcomeVariant() {
+                                        if (line.Outcome === "error") {
+                                          return "destructive";
+                                        }
+                                        if (line.Outcome === "applied") {
+                                          return "default";
+                                        }
+                                        return "secondary";
+                                      })()}
+                                      className="font-mono text-[11px]"
                                     >
-                                      {t("Masked (HMAC)")}
+                                      {line.Outcome}
                                     </Badge>
-                                  ) : decodedAfter !== null ? (
-                                    <span className="break-all">{decodedAfter.slice(0, 160)}</span>
-                                  ) : (
-                                    <span className="text-muted-foreground">—</span>
-                                  )}
-                                </TableCell>
-                                <TableCell className="font-mono text-[11px] text-muted-foreground">
-                                  {line.BeforeHash && <div>{line.BeforeHash.slice(0, 12)}</div>}
-                                  {line.AfterHash && <div>→ {line.AfterHash.slice(0, 12)}</div>}
-                                </TableCell>
-                              </TableRow>
-                            );
-                          })}
+                                    {line.Reason && (
+                                      <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                                        {line.Reason}
+                                      </div>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="max-w-xs font-mono text-xs">
+                                    {(function renderTraceAfter() {
+                                      if (masked) {
+                                        return (
+                                          <Badge
+                                            variant="outline"
+                                            className="border-amber-500/50 text-amber-600 dark:text-amber-400"
+                                          >
+                                            {t("Masked (HMAC)")}
+                                          </Badge>
+                                        );
+                                      }
+                                      if (decodedAfter !== null) {
+                                        return <span className="break-all">{decodedAfter.slice(0, 160)}</span>;
+                                      }
+                                      return <span className="text-muted-foreground">—</span>;
+                                    })()}
+                                  </TableCell>
+                                  <TableCell className="font-mono text-[11px] text-muted-foreground">
+                                    {line.BeforeHash && <div>{line.BeforeHash.slice(0, 12)}</div>}
+                                    {line.AfterHash && <div>→ {line.AfterHash.slice(0, 12)}</div>}
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            },
+                          )}
                         </TableBody>
                       </Table>
                     </div>

@@ -7,6 +7,14 @@ function writeClientCookie(serializedCookie: string) {
   document.cookie = serializedCookie;
 }
 
+// The route guard needs a synchronous presence marker before navigation.
+// Keep the session token out of cookies, including during renewal and logout.
+export function setClientSessionMarker(key: string, active: boolean) {
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  const maxAge = active ? 7 * 24 * 60 * 60 : 0;
+  writeClientCookie(`${key}=${active ? "1" : ""}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`);
+}
+
 export function setClientCookie(key: string, value: string, days = 7) {
   const expires = new Date(Date.now() + days * 864e5).toUTCString();
   writeClientCookie(`${key}=${value}; expires=${expires}; path=/`);

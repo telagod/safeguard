@@ -47,6 +47,10 @@ type InboxProps = Omit<FindingsTableProps, "reports" | "selectAllLabel"> & {
   fallback: React.ReactNode;
 };
 
+function trimmedEvidence(evidence?: string | null) {
+  return evidence?.trim();
+}
+
 function titleOf(finding: Finding) {
   return finding.name?.trim() ? finding.name : vulnClassLabel(finding.vulnclass);
 }
@@ -76,6 +80,16 @@ function FindingPreview({ finding: f, controls }: { finding: Finding; controls: 
   const editing = controls.expandedKey === findingRowKey(f);
   const taskId = f.inherited && f.source_task_id ? f.source_task_id : f.task_id;
   const context = f.inherited && f.task_id ? `&context_task=${encodeURIComponent(f.task_id)}` : "";
+  function taskLabel(id: string) {
+    if (f.inherited) {
+      return t("Source task #{id} · read-only", { id });
+    }
+    if (f.task_description?.trim()) {
+      return f.task_description;
+    }
+    return t("Task #{id}", { id });
+  }
+
   return (
     <div className="min-w-0 space-y-5 p-4 text-sm [overflow-wrap:anywhere] sm:p-5">
       <div className="space-y-2.5">
@@ -97,13 +111,7 @@ function FindingPreview({ finding: f, controls }: { finding: Finding; controls: 
               className="inline-flex min-w-0 items-center gap-1 text-primary hover:underline"
               title={f.task_description}
             >
-              <span className="truncate">
-                {f.inherited
-                  ? t("Source task #{id} · read-only", { id: taskId })
-                  : f.task_description?.trim()
-                    ? f.task_description
-                    : t("Task #{id}", { id: taskId })}
-              </span>
+              <span className="truncate">{taskLabel(taskId)}</span>
               <ArrowUpRightIcon className="size-3 shrink-0" />
             </Link>
           ) : (
@@ -198,7 +206,7 @@ function FindingPreview({ finding: f, controls }: { finding: Finding; controls: 
             {f.param_id && <span className="text-muted-foreground">{f.param_id}</span>}
           </div>
         ) : null}
-        {f.evidence?.trim() ? (
+        {trimmedEvidence(f.evidence) ? (
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted/60 p-3 font-mono text-xs leading-relaxed">
             {f.evidence}
           </pre>

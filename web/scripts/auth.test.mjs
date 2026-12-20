@@ -6,52 +6,13 @@ import { sep } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", import.meta.url), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-test("HTTPS marks the session cookie Secure while local HTTP remains usable", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const storage = new Map();
-    const document = { cookie: "" };
-    const exports = {};
-    vm.runInNewContext(output, {
-      exports,
-      document,
-      window: { location: { protocol } },
-      localStorage: { setItem: (k, v) => storage.set(k, v) },
-    });
-    exports.auth.setToken("synthetic-session");
-    assert.equal(storage.get("safeguard_token"), "synthetic-session");
-    assert.equal(document.cookie.includes("; Secure"), protocol === "https:");
-    assert.ok(document.cookie.includes("SameSite=Lax"));
-  }
-});
-
-test("the route-guard cookie is a marker and never carries the session token", () => {
-  const storage = new Map();
-  const document = { cookie: "" };
-  const exports = {};
-  vm.runInNewContext(output, {
-    exports,
-    document,
-    window: { location: { protocol: "https:" } },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
-  });
-  exports.auth.setToken("synthetic.session.token");
-  assert.equal(storage.get("safeguard_token"), "synthetic.session.token");
-  assert.ok(document.cookie.startsWith("safeguard_token=1;"), document.cookie);
-  assert.ok(!document.cookie.includes("synthetic"), document.cookie);
-});
-
-// --- one 401 / 403 handler for every API call (src/lib/api-fetch.ts) ---
-
 const transpile = (file) =>
   ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
 const sources = {
-  "@/lib/auth": output,
+  "@/lib/auth": transpile("../src/lib/auth.ts"),
+  "@/lib/cookie.client": transpile("../src/lib/cookie.client.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
   "@/lib/delivery-review": transpile("../src/lib/delivery-review.ts"),
@@ -63,10 +24,10 @@ const sources = {
 
 // browser loads the API client against a fake browser with a stored session.
 // respond(url, init) returns { status, body } for each request.
-function browser(respond, protocol = "https:") {
-  const storage = new Map([["safeguard_token", "synthetic-session"]]);
+function browser(respond, protocol = "https:", signedIn = true) {
+  const storage = new Map(signedIn ? [["safeguard_token", "synthetic-session"]] : []);
   const window = { location: { protocol, href: "/tasks" } };
-  const document = { cookie: "safeguard_token=1" };
+  const document = { cookie: signedIn ? "safeguard_token=1" : "" };
   const requests = [];
   const sseCalls = [];
   const loaded = {};
@@ -130,6 +91,40 @@ function browser(respond, protocol = "https:") {
     requests,
   };
 }
+
+test("HTTPS marks the session cookie Secure while local HTTP remains usable", () => {
+  for (const protocol of ["https:", "http:"]) {
+    const { auth, storage, document } = browser(() => assert.fail("no request expected"), protocol, false);
+    auth.setToken("synthetic-session");
+    assert.equal(storage.get("safeguard_token"), "synthetic-session");
+    assert.equal(document.cookie.includes("; Secure"), protocol === "https:");
+    assert.ok(document.cookie.includes("SameSite=Lax"));
+    assert.ok(document.cookie.includes("; path=/; max-age=604800;"));
+  }
+});
+
+test("the route-guard cookie is a marker and never carries the session token", () => {
+  const { auth, storage, document } = browser(() => assert.fail("no request expected"), "https:", false);
+  auth.setToken("synthetic.session.token");
+  assert.equal(storage.get("safeguard_token"), "synthetic.session.token");
+  assert.ok(document.cookie.startsWith("safeguard_token=1;"), document.cookie);
+  assert.ok(!document.cookie.includes("synthetic"), document.cookie);
+});
+
+test("the route marker is renewed and cleared synchronously without sending a credential", () => {
+  for (const protocol of ["https:", "http:"]) {
+    const { auth, storage, document } = browser(() => assert.fail("no request expected"), protocol, false);
+    const secure = protocol === "https:" ? "; Secure" : "";
+    for (const token of ["synthetic.first", "synthetic.replacement"]) {
+      auth.setToken(token);
+      assert.equal(storage.get("safeguard_token"), token);
+      assert.equal(document.cookie, `safeguard_token=1; path=/; max-age=604800; SameSite=Lax${secure}`);
+    }
+    auth.clearToken();
+    assert.equal(storage.has("safeguard_token"), false);
+    assert.equal(document.cookie, `safeguard_token=; path=/; max-age=0; SameSite=Lax${secure}`);
+  }
+});
 
 test("clearSession drops the token and the cookie and goes to /login", () => {
   for (const protocol of ["https:", "http:"]) {

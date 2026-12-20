@@ -2901,11 +2901,11 @@ export const tokenSessions: SessionTokenUsage[] = (() => {
   const totals = new Map<string, SessionTokenUsage>();
   for (const item of activity) {
     if (item.kind !== "result") continue;
-    let session = "";
+    let session: string;
     if (item.worker === "mainagent") session = "main";
     else if (item.worker === "planner") session = "plan";
     else if (item.intent_id) session = `intent:${item.intent_id}`;
-    if (!session) continue;
+    else continue;
     const current = totals.get(session) ?? {
       session,
       input_tokens: 0,

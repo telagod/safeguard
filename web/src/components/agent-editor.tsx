@@ -23,6 +23,7 @@ import {
   triggerCount,
   validPolicySnapshot,
 } from "@/components/_state/agent-triggers-tab.reducer";
+import { renderBold } from "@/components/inline-markup";
 import { Markdown } from "@/components/markdown";
 import { TriggerReceipts } from "@/components/trigger-receipts";
 import { Badge } from "@/components/ui/badge";
@@ -48,12 +49,7 @@ import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import type { Agent, AgentTrigger, Tool } from "@/lib/types";
-import { cn } from "@/lib/utils";
-
-// Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
-function rich(s: string): React.ReactNode[] {
-  return s.split(/<b>(.*?)<\/b>/).map((part, i) => (i % 2 === 1 ? <b key={i}>{part}</b> : part));
-}
+import { cn, mapOccurrences } from "@/lib/utils";
 
 // Traffic tools are host tools gated by the global traffic capture switch: bindable, but
 // only usable when capture is on. Keep this list in sync with traffic.SeedToolMetas.
@@ -310,7 +306,6 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
   // interactive shell (persistent PTY session tool family) is likewise open to all agents except goals; no global gate.
   const showInteractiveShell = agentKey !== "goals";
   // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
-  const showLLM = true;
   // triggers (P3) only attach to custom agents.
   const isCustom = !!detail && !detail.agent?.builtin;
 
@@ -328,132 +323,126 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
       {/* config + prompt */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
-            <div className="grid gap-3 rounded-md border p-3">
-              {showLLM && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="llm-profile" className="text-xs">
-                    {t("Default model (LLM profile)")}
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Select
-                      value={llmProfileId || "__follow__"}
-                      onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
-                    >
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
-                        {llmProfiles.map((p) => (
-                          <SelectItem key={p.id} value={String(p.id)}>
-                            {p.is_default
-                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                              : `${p.name} (${p.model})`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <span className="text-muted-foreground max-w-md text-xs">
-                      {t(
-                        'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
-              <div className="flex flex-wrap items-end gap-3">
-                {showConfig && (
-                  <>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="max-turns" className="text-xs">
-                        {t("Max loop turns (0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="max-turns"
-                        type="text"
-                        inputMode="numeric"
-                        aria-invalid={triggerCount(maxTurns, 0) === undefined}
-                        aria-describedby={triggerCount(maxTurns, 0) === undefined ? "run-limit-error" : undefined}
-                        className="h-8 w-32"
-                        value={maxTurns}
-                        onChange={(e) => setForm({ maxTurns: e.target.value })}
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="run-seconds" className="text-xs">
-                        {t("Run duration (seconds, 0 = unlimited)")}
-                      </Label>
-                      <Input
-                        id="run-seconds"
-                        type="text"
-                        inputMode="numeric"
-                        aria-invalid={triggerCount(runSecs, 0) === undefined}
-                        aria-describedby={triggerCount(runSecs, 0) === undefined ? "run-limit-error" : undefined}
-                        className="h-8 w-32"
-                        value={runSecs}
-                        onChange={(e) => setForm({ runSecs: e.target.value })}
-                      />
-                    </div>
-                  </>
-                )}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!loaded || detail?.agent?.key !== agentKey || (showConfig && !limits)}
-                  onClick={saveConfig}
+          <div className="grid gap-3 rounded-md border p-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="llm-profile" className="text-xs">
+                {t("Default model (LLM profile)")}
+              </Label>
+              <div className="flex flex-wrap items-center gap-3">
+                <Select
+                  value={llmProfileId || "__follow__"}
+                  onValueChange={(v) => setForm({ llmProfileId: v === "__follow__" ? "" : v })}
                 >
-                  <SaveIcon /> {t("Save config")}
-                </Button>
+                  <SelectTrigger id="llm-profile" className="h-8 w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
+                    {llmProfiles.map((p) => (
+                      <SelectItem key={p.id} value={String(p.id)}>
+                        {p.is_default
+                          ? t("{name} ({model}) · default", { name: p.name, model: p.model })
+                          : `${p.name} (${p.model})`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span className="text-muted-foreground max-w-md text-xs">
+                  {t(
+                    'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
+                  )}
+                </span>
               </div>
-              {detail && showConfig && !limits && (
-                <p className="text-destructive text-xs" id="run-limit-error" role="alert">
-                  {t("Enter a whole number from 0 to 2147483647.")}
-                </p>
-              )}
-              {showWebSearch && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="web-search"
-                    checked={webSearch}
-                    disabled={!webSearchGlobalOn}
-                    onCheckedChange={(v) => setForm({ webSearch: v })}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="web-search" className="text-sm">
-                      {t("Web search")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? t(
-                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
-                          )
-                        : t("Enable web search in System settings and configure a backend before enabling it here")}
-                    </span>
-                  </div>
-                </div>
-              )}
-              {showInteractiveShell && (
-                <div className="flex items-center gap-3 border-t pt-3">
-                  <Switch
-                    id="interactive-shell"
-                    checked={interactiveShell}
-                    onCheckedChange={(v) => setForm({ interactiveShell: v })}
-                  />
-                  <div className="grid gap-0.5">
-                    <Label htmlFor="interactive-shell" className="text-sm">
-                      {t("Interactive shell")}
-                    </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {t(
-                        "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
             </div>
-          )}
+            <div className="flex flex-wrap items-end gap-3">
+              {showConfig && (
+                <>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="max-turns" className="text-xs">
+                      {t("Max loop turns (0 = unlimited)")}
+                    </Label>
+                    <Input
+                      id="max-turns"
+                      type="text"
+                      inputMode="numeric"
+                      aria-invalid={triggerCount(maxTurns, 0) === undefined}
+                      aria-describedby={triggerCount(maxTurns, 0) === undefined ? "run-limit-error" : undefined}
+                      className="h-8 w-32"
+                      value={maxTurns}
+                      onChange={(e) => setForm({ maxTurns: e.target.value })}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="run-seconds" className="text-xs">
+                      {t("Run duration (seconds, 0 = unlimited)")}
+                    </Label>
+                    <Input
+                      id="run-seconds"
+                      type="text"
+                      inputMode="numeric"
+                      aria-invalid={triggerCount(runSecs, 0) === undefined}
+                      aria-describedby={triggerCount(runSecs, 0) === undefined ? "run-limit-error" : undefined}
+                      className="h-8 w-32"
+                      value={runSecs}
+                      onChange={(e) => setForm({ runSecs: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!loaded || detail?.agent?.key !== agentKey || (showConfig && !limits)}
+                onClick={saveConfig}
+              >
+                <SaveIcon /> {t("Save config")}
+              </Button>
+            </div>
+            {detail && showConfig && !limits && (
+              <p className="text-destructive text-xs" id="run-limit-error" role="alert">
+                {t("Enter a whole number from 0 to 2147483647.")}
+              </p>
+            )}
+            {showWebSearch && (
+              <div className="flex items-center gap-3 border-t pt-3">
+                <Switch
+                  id="web-search"
+                  checked={webSearch}
+                  disabled={!webSearchGlobalOn}
+                  onCheckedChange={(v) => setForm({ webSearch: v })}
+                />
+                <div className="grid gap-0.5">
+                  <Label htmlFor="web-search" className="text-sm">
+                    {t("Web search")}
+                  </Label>
+                  <span className="text-muted-foreground text-xs">
+                    {webSearchGlobalOn
+                      ? t("Once enabled for this Agent (click Save above to apply), web_search can search the internet")
+                      : t("Enable web search in System settings and configure a backend before enabling it here")}
+                  </span>
+                </div>
+              </div>
+            )}
+            {showInteractiveShell && (
+              <div className="flex items-center gap-3 border-t pt-3">
+                <Switch
+                  id="interactive-shell"
+                  checked={interactiveShell}
+                  onCheckedChange={(v) => setForm({ interactiveShell: v })}
+                />
+                <div className="grid gap-0.5">
+                  <Label htmlFor="interactive-shell" className="text-sm">
+                    {t("Interactive shell")}
+                  </Label>
+                  <span className="text-muted-foreground text-xs">
+                    {t(
+                      "Once enabled for this Agent (click Save above to apply), persistent PTY session tools (shell_open/send/read/close/list) can drive interactive programs such as msfconsole/ssh/REPL",
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid gap-2">
             <Label className="text-muted-foreground text-xs">
@@ -673,7 +662,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
       <TabsContent value="wrapup" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-3">
           <p className="text-muted-foreground text-xs leading-relaxed">
-            {rich(
+            {renderBold(
               t(
                 'When this Agent is terminated due to <b>timeout</b> or <b>exhausted turns</b>, the system injects this "wrap-up prompt" for one wrap-up round: It first writes back anything identified but not yet stored, then outputs a one-line summary (to avoid an abrupt ending). Leave empty to use the built-in default.',
               ),
@@ -739,7 +728,7 @@ function AgentEditorInner({ agentKey, onSaved }: AgentEditorProps) {
             <>
               <Separator className="my-2" />
               <p className="text-muted-foreground text-xs leading-relaxed">
-                {rich(
+                {renderBold(
                   t(
                     '<b>Task timeout wrap-up</b> (<b>separate</b> from the per-run wrap-up above): injected when the <b>entire task</b> hits its timeout cap and is about to end. Its semantics are often the opposite of per-run (e.g. planner: per-run says "don\'t stop, keep planning", task timeout says "time\'s up, stop and make the final call"). Leave empty to use the built-in default.',
                   ),
@@ -929,22 +918,27 @@ function computeDiff(oldText: string, newText: string): DiffLine[] {
 
 function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
   const lines = React.useMemo(() => computeDiff(oldText, newText), [oldText, newText]);
+  const prefixes = { del: "-", add: "+", same: " " };
   return (
     <pre className="max-h-[60vh] overflow-auto rounded-md border bg-muted/30 p-2 font-mono text-xs leading-5">
-      {lines.map((l, idx) => (
-        <div
-          key={idx}
-          className={cn(
-            "whitespace-pre-wrap px-1",
-            l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
-            l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
-            l.type === "same" && "text-muted-foreground",
-          )}
-        >
-          <span className="select-none mr-1 opacity-50">{l.type === "del" ? "-" : l.type === "add" ? "+" : " "}</span>
-          {l.text}
-        </div>
-      ))}
+      {mapOccurrences(
+        lines,
+        (line) => `${line.type}:${line.text}`,
+        (l, key) => (
+          <div
+            key={key}
+            className={cn(
+              "whitespace-pre-wrap px-1",
+              l.type === "del" && "bg-red-500/15 text-red-700 dark:text-red-400",
+              l.type === "add" && "bg-green-500/15 text-green-700 dark:text-green-400",
+              l.type === "same" && "text-muted-foreground",
+            )}
+          >
+            <span className="select-none mr-1 opacity-50">{prefixes[l.type]}</span>
+            {l.text}
+          </div>
+        ),
+      )}
     </pre>
   );
 }
@@ -977,6 +971,20 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
   const locked = policySaving || !saved || policy.refreshing || !!policy.error || expired || uncertain;
   const request = reviewedPolicy(behavior, draftVersion, saved);
   const invalidLimit = triggerCount(maxParallel, 0) === undefined;
+  function savedBehaviorLabel(savedPolicy: NonNullable<typeof saved>) {
+    if (savedPolicy.trigger_run_mode === "parallel") {
+      return savedPolicy.trigger_max_parallel === 0
+        ? t("Unlimited concurrency")
+        : t("Concurrency limit {count}", { count: savedPolicy.trigger_max_parallel });
+    }
+    return savedPolicy.trigger_merge_mode === "none" ? t("No merge") : t("Merge by task");
+  }
+  function behaviorHint() {
+    if (runMode === "parallel")
+      return t("Events use separate conversations. Those above the concurrency limit wait in the queue.");
+    if (mergeMode !== "none") return t("Only compatible events for the same task and scope are merged.");
+    return t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.");
+  }
   function changeBehavior(patch: Partial<TriggerBehavior>) {
     if (locked || !saved) return;
     setDraftVersion(saved.revision);
@@ -1108,7 +1116,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       dispatch({ type: "request/finished", key: "save" });
     }
   }
-  async function toggleEnabled(trg: AgentTrigger) {
+  async function toggleEnabled(trg: Omit<AgentTrigger, "tool_names"> & { tool_names?: string[] | null }) {
     try {
       await api.updateTrigger(
         trg.id,
@@ -1211,14 +1219,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                   {saved.trigger_run_mode === "parallel"
                     ? t("Parallel (independent concurrent sessions)")
                     : t("Serial (queued, one at a time)")}{" "}
-                  ·{" "}
-                  {saved.trigger_run_mode === "parallel"
-                    ? saved.trigger_max_parallel === 0
-                      ? t("Unlimited concurrency")
-                      : t("Concurrency limit {count}", { count: saved.trigger_max_parallel })
-                    : saved.trigger_merge_mode === "none"
-                      ? t("No merge")
-                      : t("Merge by task")}
+                  · {savedBehaviorLabel(saved)}
                 </span>
               </p>
             )}
@@ -1294,13 +1295,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 {t("Enter a whole number from 0 to 2147483647.")}
               </p>
             )}
-            <p className="text-muted-foreground text-xs">
-              {runMode === "parallel"
-                ? t("Events use separate conversations. Those above the concurrency limit wait in the queue.")
-                : mergeMode !== "none"
-                  ? t("Only compatible events for the same task and scope are merged.")
-                  : t("Serial · no merge: one run at a time per agent; each trigger gets its own conversation.")}
-            </p>
+            <p className="text-muted-foreground text-xs">{behaviorHint()}</p>
             {draftVersion && (
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -1461,7 +1456,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
           {onToolCall && (
             <div className="grid gap-1.5">
               <div className="text-muted-foreground text-xs">
-                {rich(
+                {renderBold(
                   t(
                     "Select the tools to watch (at least one); each time these tools finish a <b>call</b> during task execution, a trigger fires. {count} selected.",
                     { count: toolNames.length },
