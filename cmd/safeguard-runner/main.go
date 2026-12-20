@@ -122,24 +122,35 @@ func buildBackend() (sandbox.Backend, error) {
 		workerCPUs := parseFloatRange(sandbox.EnvWorkerCPUs, os.Getenv(sandbox.EnvWorkerCPUs), sandbox.MinWorkerCPUs, sandbox.MaxWorkerCPUs, sandbox.DefaultWorkerCPUs)
 		proxyCPUs := parseFloatRange(sandbox.EnvProxyCPUs, os.Getenv(sandbox.EnvProxyCPUs), sandbox.MinProxyCPUs, sandbox.MaxProxyCPUs, sandbox.DefaultProxyCPUs)
 		idleSec := parseIdleSec(os.Getenv(sandbox.EnvWorkerIdleSec), sandbox.DefaultWorkerIdleSec)
-		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d worker_cpus=%.2f proxy_cpus=%.2f idle_sec=%d",
-			sock, effectiveMemMB, workerCPUs, proxyCPUs, idleSec)
+		routerURL := strings.TrimSpace(os.Getenv(sandbox.EnvEgressRouterURL))
+		routerPrivateURL := strings.TrimSpace(os.Getenv(sandbox.EnvEgressRouterPrivateURL))
+		routerToken := strings.TrimSpace(os.Getenv(sandbox.EnvEgressRouterToken))
+		if routerToken == "" {
+			routerToken = strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
+		}
+		taskNetPool := envOr(sandbox.EnvTaskNetPool, sandbox.DefaultTaskNetPool)
+		log.Printf("[runner] backend=docker socket=%s worker_memory_mb=%d worker_cpus=%.2f proxy_cpus=%.2f idle_sec=%d task_net_pool=%s router=%v",
+			sock, effectiveMemMB, workerCPUs, proxyCPUs, idleSec, taskNetPool, routerURL != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
-			SocketPath:        sock,
-			MCPProfiles:       profiles,
-			WorkerImage:       workerImage,
-			WorkerMemoryMB:    workerMemMB,
-			WorkerCPUs:        workerCPUs,
-			ProxyCPUs:         proxyCPUs,
-			WorkerIdleTimeout: time.Duration(idleSec) * time.Second,
-			ProxyImage:        proxyImage,
-			WorkspaceRoot:     wsRoot,
-			HostWorkspaceRoot: envOr("SAFEGUARD_HOST_WORKSPACE_ROOT", wsRoot),
-			AuditRoot:         auditRoot,
-			HostAuditRoot:     envOr("SAFEGUARD_HOST_AUDIT_ROOT", auditRoot),
-			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
-			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
-			TaskDNS:           parseDNSList(os.Getenv("SAFEGUARD_TASK_DNS")),
+			SocketPath:             sock,
+			MCPProfiles:            profiles,
+			WorkerImage:            workerImage,
+			WorkerMemoryMB:         workerMemMB,
+			WorkerCPUs:             workerCPUs,
+			ProxyCPUs:              proxyCPUs,
+			WorkerIdleTimeout:      time.Duration(idleSec) * time.Second,
+			ProxyImage:             proxyImage,
+			WorkspaceRoot:          wsRoot,
+			HostWorkspaceRoot:      envOr("SAFEGUARD_HOST_WORKSPACE_ROOT", wsRoot),
+			AuditRoot:              auditRoot,
+			HostAuditRoot:          envOr("SAFEGUARD_HOST_AUDIT_ROOT", auditRoot),
+			TaskNetPrefix:          envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
+			TaskNetPool:            taskNetPool,
+			EgressNet:              envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
+			TaskDNS:                parseDNSList(os.Getenv("SAFEGUARD_TASK_DNS")),
+			EgressRouterURL:        routerURL,
+			EgressRouterPrivateURL: routerPrivateURL,
+			EgressRouterToken:      routerToken,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

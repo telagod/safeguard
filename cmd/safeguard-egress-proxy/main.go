@@ -72,6 +72,7 @@ func main() {
 	}
 	if upstreamFile != "" {
 		proxy.Upstream = sandbox.NewUpstreamProxyStore(upstreamFile)
+		proxy.PrivateUpstream = sandbox.NewPrivateUpstreamProxyStore(upstreamFile)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

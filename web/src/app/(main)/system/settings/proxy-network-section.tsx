@@ -107,6 +107,7 @@ function formatCheckTimestamp(iso: string | null): string {
 
 function rotationSummary(mode: ProxyPoolRotateMode, intervalSec: string): string {
   if (mode === "per_request") return t("Per-request rotation (MITM)");
+  if (mode === "sticky") return t("Sticky per-target rotation");
   if (mode === "interval") {
     const n = Number(intervalSec);
     if (Number.isFinite(n) && n >= 60 && n % 60 === 0) {
@@ -151,6 +152,9 @@ interface ProxyNetworkSectionProps {
   globalProxyInput: string;
   globalProxySet: boolean;
   globalProxyPoolEntry: { id: number; label: string } | null;
+  privateEgressProxyInput: string;
+  privateEgressProxySet: boolean;
+  savingPrivateEgress: boolean;
   proxyRotation: ProxyRotationSettings;
   proxyIsolationStatus: ProxyIsolationStatus;
   proxyIsolationError: string;
@@ -171,6 +175,9 @@ export function ProxyNetworkSection({
   globalProxyInput,
   globalProxySet,
   globalProxyPoolEntry,
+  privateEgressProxyInput,
+  privateEgressProxySet,
+  savingPrivateEgress,
   proxyRotation,
   proxyIsolationStatus,
   proxyIsolationError,
@@ -273,6 +280,22 @@ export function ProxyNetworkSection({
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
       dispatch({ type: "request/finished", key: "globalProxy" });
+    }
+  };
+
+  const savePrivateEgressProxy = async () => {
+    dispatch({ type: "request/started", key: "privateEgress" });
+    try {
+      const s = await api.setSettings({ private_egress_proxy: privateEgressProxyInput.trim() });
+      onApplySettings(s);
+      await refreshAll();
+      toast.success(
+        privateEgressProxyInput.trim() ? t("Saved private egress route") : t("Cleared private egress route"),
+      );
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    } finally {
+      dispatch({ type: "request/finished", key: "privateEgress" });
     }
   };
 
@@ -827,6 +850,7 @@ export function ProxyNetworkSection({
                         <SelectItem value="off">{t("Manual selection only")}</SelectItem>
                         <SelectItem value="interval">{t("Timed interval rotation")}</SelectItem>
                         <SelectItem value="per_request">{t("Per-request rotation (via MITM proxy)")}</SelectItem>
+                        <SelectItem value="sticky">{t("Sticky per-target rotation (rotate on failure)")}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -1083,6 +1107,48 @@ export function ProxyNetworkSection({
               </div>
             </TabsContent>
           </Tabs>
+        </CardContent>
+      </Card>
+
+      {/* Private / VPC egress route */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <RouteIcon className="size-4" />
+            {t("Private / VPC egress proxy")}
+          </CardTitle>
+          <CardDescription>
+            {t(
+              "Optional HTTP/HTTPS/SOCKS5 proxy inside the target VPC or a private connector. Only operator-approved private destinations use this route; public pool traffic stays on the public pool and private targets never fall back to direct connections.",
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input
+              id="private-egress-proxy"
+              autoComplete="off"
+              placeholder={t("http://vpc-connector:3128 or socks5://host:1080 (empty = no private route)")}
+              value={privateEgressProxyInput}
+              disabled={!loaded || savingPrivateEgress}
+              onChange={(e) => dispatch({ type: "privateEgressProxyChanged", value: e.target.value })}
+            />
+            <Button
+              type="button"
+              className="shrink-0"
+              onClick={savePrivateEgressProxy}
+              disabled={!loaded || savingPrivateEgress}
+            >
+              {t("Save")}
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {privateEgressProxySet
+              ? t("A private egress route is configured. The stored address is encrypted and masked in this form.")
+              : t(
+                  "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.",
+                )}
+          </p>
         </CardContent>
       </Card>
 

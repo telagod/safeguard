@@ -2,9 +2,12 @@ package server
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/telagod/safeguard/db"
@@ -93,7 +96,29 @@ func (s *Server) proxyPoolList(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		out = append(out, s.proxyPoolEntryDTOWithError(e))
 	}
-	writeJSON(w, 200, map[string]any{"entries": out})
+	resp := map[string]any{"entries": out}
+	if health := s.egressRouterHealth(); health != nil {
+		resp["router_health"] = health
+	}
+	writeJSON(w, 200, resp)
+}
+
+// egressRouterHealth reads the sanitized passive-health snapshot written by
+// the shared egress router into the panel data volume. Missing/unreadable
+// files simply omit the field; no router credentials live in this file.
+func (s *Server) egressRouterHealth() any {
+	if s == nil || s.m == nil || s.m.dir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(s.m.dir, "egress-router", "router-health.json"))
+	if err != nil {
+		return nil
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // proxyPoolCreate stores a new entry, never active: creating an entry does not

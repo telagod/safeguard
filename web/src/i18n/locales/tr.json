@@ -3557,5 +3557,15 @@
   "Unclassified": "Sınıflandırılmamış",
   "{official} official keys · {gateway} gateway/platform keys": "{official} resmi anahtar · {gateway} ağ geçidi/platform anahtarı",
   "Metric": "Ölçüm",
-  "All Origins": "Tüm kökenler"
+  "All Origins": "Tüm kökenler",
+  "Sticky per-target rotation": "Hedefe özel yapışkan rotasyon",
+  "Sticky per-target rotation (rotate on failure)": "Hedefe özel yapışkan rotasyon (hatada değiştir)",
+  "Private egress route": "Özel çıkış rotası",
+  "Private / VPC egress proxy": "Özel / VPC çıkış proxy’si",
+  "Optional HTTP/HTTPS/SOCKS5 proxy inside the target VPC or a private connector. Only operator-approved private destinations use this route; public pool traffic stays on the public pool and private targets never fall back to direct connections.": "Hedef VPC veya özel bağlayıcı içinde isteğe bağlı HTTP/HTTPS/SOCKS5 proxy. Yalnızca operatör onaylı özel hedefler bu rotayı kullanır; genel havuz trafiği genel havuzda kalır ve özel hedefler asla doğrudan bağlantıya dönmez.",
+  "http://vpc-connector:3128 or socks5://host:1080 (empty = no private route)": "http://vpc-connector:3128 veya socks5://host:1080 (boş = özel rota yok)",
+  "Saved private egress route": "Özel çıkış rotası kaydedildi",
+  "Cleared private egress route": "Özel çıkış rotası temizlendi",
+  "A private egress route is configured. The stored address is encrypted and masked in this form.": "Özel bir çıkış rotası yapılandırıldı. Saklanan adres şifrelenir ve bu formda maskelenir.",
+  "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.": "Özel çıkış rotası yapılandırılmadı. Operatör bir rota ekleyene kadar özel hedefler politika tarafından engellenmeye devam eder."
 }

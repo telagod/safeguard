@@ -76,6 +76,7 @@ export type SettingsRequest =
   | "proxy"
   | "globalProxy"
   | "globalProxyTest"
+  | "privateEgress"
   | "proxyRotation"
   | "workers"
   | "language"
@@ -91,6 +92,8 @@ export type SystemSettingsPageState = {
   globalProxy: string;
   globalProxySet: boolean;
   globalProxyPoolEntry: { id: number; label: string } | null;
+  privateEgressProxy: string;
+  privateEgressProxySet: boolean;
   proxyRotation: ProxyRotationSettings;
   proxyIsolationStatus: ProxyIsolationStatus;
   proxyIsolationError: string;
@@ -110,6 +113,7 @@ export type SystemSettingsPageAction =
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  | { type: "privateEgressProxyChanged"; value: string }
   | { type: "proxyRotationChanged"; patch: Partial<ProxyRotationSettings> }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> }
   | { type: "languageChanged"; patch: { outputLanguage?: OutputLanguageCode; reportLanguage?: ReportLanguageSetting } };
@@ -134,6 +138,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   globalProxy: "",
   globalProxySet: false,
   globalProxyPoolEntry: null,
+  privateEgressProxy: "",
+  privateEgressProxySet: false,
   proxyRotation: {
     mode: "off",
     intervalSec: "300",
@@ -164,6 +170,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     "proxy",
     "globalProxy",
     "globalProxyTest",
+    "privateEgress",
     "proxyRotation",
     "workers",
     "language",
@@ -226,8 +233,16 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       : { id: incomingEntry.id, label: incomingEntry.label }
     : null;
   next = setSlice(next, "globalProxyPoolEntry", nextPoolEntry);
+  next = setSlice(next, "privateEgressProxy", s.private_egress_proxy ?? "");
+  next = setSlice(
+    next,
+    "privateEgressProxySet",
+    s.private_egress_proxy_set !== undefined ? !!s.private_egress_proxy_set : Boolean(s.private_egress_proxy?.trim()),
+  );
   const rotMode: ProxyPoolRotateMode =
-    s.proxy_pool_rotate_mode === "interval" || s.proxy_pool_rotate_mode === "per_request"
+    s.proxy_pool_rotate_mode === "interval" ||
+    s.proxy_pool_rotate_mode === "per_request" ||
+    s.proxy_pool_rotate_mode === "sticky"
       ? s.proxy_pool_rotate_mode
       : "off";
   next = setSlice(
@@ -288,6 +303,8 @@ export function systemSettingsPageReducer(
       return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
     case "globalProxyChanged":
       return setSlice(state, "globalProxy", action.value);
+    case "privateEgressProxyChanged":
+      return setSlice(state, "privateEgressProxy", action.value);
     case "proxyRotationChanged":
       return setSlice(state, "proxyRotation", mergePatch(state.proxyRotation, action.patch));
     case "runtimeChanged":

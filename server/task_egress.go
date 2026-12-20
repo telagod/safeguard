@@ -40,6 +40,8 @@ type taskEgressResponse struct {
 	AuditMTime        string                   `json:"audit_mtime"`
 	Entries           []sandbox.EgressLogEntry `json:"entries"`
 	EntriesTruncated  bool                     `json:"entries_truncated"`
+	DecisionCounts    map[string]int           `json:"decision_counts"`
+	ErrorCounts       map[string]int           `json:"error_counts,omitempty"`
 }
 
 // GET /api/tasks/{id}/egress exposes why a task's sandbox traffic was blocked:
@@ -58,10 +60,11 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := taskEgressResponse{
-		SandboxMode: s.sandboxMode,
-		Domains:     []string{},
-		CIDRs:       []string{},
-		Entries:     []sandbox.EgressLogEntry{},
+		SandboxMode:    s.sandboxMode,
+		Domains:        []string{},
+		CIDRs:          []string{},
+		Entries:        []sandbox.EgressLogEntry{},
+		DecisionCounts: map[string]int{},
 	}
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
@@ -79,7 +82,7 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.CIDRs = info.ScopeCIDRs
 	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
-	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
+	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated, resp.DecisionCounts, resp.ErrorCounts = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
 	writeJSON(w, 200, resp)
 }
 
@@ -102,8 +105,10 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 // the proxy-written audit log (sandbox.DefaultAuditRoot is that same directory
 // under the server's data dir). Any error leaves the log reported as unwritten
 // so the caller can say the audit trail is missing.
-func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool) {
+func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime string, entries []sandbox.EgressLogEntry, truncated bool, decisions map[string]int, errorCounts map[string]int) {
 	entries = []sandbox.EgressLogEntry{}
+	decisions = map[string]int{}
+	errorCounts = map[string]int{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
 		return
@@ -157,6 +162,12 @@ func tailEgressLog(dataDir, taskID string) (written bool, size int64, mtime stri
 		var e sandbox.EgressLogEntry
 		if json.Unmarshal(line, &e) != nil {
 			continue
+		}
+		if e.Decision != "" {
+			decisions[e.Decision]++
+		}
+		if e.ErrorCode != "" {
+			errorCounts[e.ErrorCode]++
 		}
 		entries = append(entries, e)
 	}
