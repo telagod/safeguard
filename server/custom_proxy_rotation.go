@@ -31,6 +31,7 @@ const (
 	proxyRotateModeOff        = "off"
 	proxyRotateModeInterval   = "interval"
 	proxyRotateModePerRequest = "per_request"
+	proxyRotateModeSticky     = "sticky"
 
 	defaultProxyRotateIntervalSec = 300
 	minProxyRotateIntervalSec     = 30
@@ -74,9 +75,9 @@ func validateProxyPoolRotationConfig(cfg ProxyPoolRotationConfig) (ProxyPoolRota
 		mode = proxyRotateModeOff
 	}
 	switch mode {
-	case proxyRotateModeOff, proxyRotateModeInterval, proxyRotateModePerRequest:
+	case proxyRotateModeOff, proxyRotateModeInterval, proxyRotateModePerRequest, proxyRotateModeSticky:
 	default:
-		return ProxyPoolRotationConfig{}, fmt.Errorf("proxy_pool_rotate_mode must be %q, %q or %q", proxyRotateModeOff, proxyRotateModeInterval, proxyRotateModePerRequest)
+		return ProxyPoolRotationConfig{}, fmt.Errorf("proxy_pool_rotate_mode must be %q, %q, %q or %q", proxyRotateModeOff, proxyRotateModeInterval, proxyRotateModePerRequest, proxyRotateModeSticky)
 	}
 	if cfg.IntervalSec == 0 {
 		cfg.IntervalSec = defaultProxyRotateIntervalSec
@@ -320,16 +321,66 @@ func selectNextProxyPoolCandidate(entries []db.ProxyPoolEntry, skipUnhealthy boo
 }
 
 func eligiblePerRequestProxyURLs(entries []db.ProxyPoolEntry, skipUnhealthy bool) []*url.URL {
+	urls, _, _ := eligibleProxyRunnerList(entries, skipUnhealthy)
+	return urls
+}
+
+// eligibleProxyRunnerList returns valid urls plus their raw strings and opaque
+// pool ids in the same order. ProxyIDs let the sandbox router/audit identify a
+// failing pool entry without ever logging its address or credentials.
+func eligibleProxyRunnerList(entries []db.ProxyPoolEntry, skipUnhealthy bool) ([]*url.URL, []string, []string) {
 	candidates := filterEligibleProxyEntries(entries, skipUnhealthy)
 	urls := make([]*url.URL, 0, len(candidates))
+	raw := make([]string, 0, len(candidates))
+	ids := make([]string, 0, len(candidates))
 	for _, c := range candidates {
 		u, err := traffic.ValidateProxyURL(c.Address)
 		if err != nil {
 			continue
 		}
 		urls = append(urls, u)
+		raw = append(raw, u.String())
+		ids = append(ids, strconv.FormatInt(c.ID, 10))
 	}
-	return urls
+	return urls, raw, ids
+}
+
+func newStickyProxyPicker(urls []*url.URL) func(*http.Request) (*url.URL, error) {
+	var mu sync.Mutex
+	assigned := map[string]int{}
+	var seq uint64
+	return func(req *http.Request) (*url.URL, error) {
+		if len(urls) == 0 {
+			return nil, errors.New("no healthy proxy pool entries available")
+		}
+		if len(urls) == 1 {
+			return urls[0], nil
+		}
+		host := ""
+		if req != nil {
+			if req.URL != nil {
+				host = strings.ToLower(req.URL.Hostname())
+			}
+			if host == "" {
+				host = strings.ToLower(req.Host)
+			}
+		}
+		if host == "" {
+			host = "_"
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if idx, ok := assigned[host]; ok && idx < len(urls) {
+			return urls[idx], nil
+		}
+		if len(assigned) > 2048 {
+			clear(assigned)
+		}
+		idx := int(seq % uint64(len(urls)))
+		seq++
+		assigned[host] = idx
+		return urls[idx], nil
+	}
 }
 
 func proxyAddrFingerprint(raw string) string {
@@ -638,8 +689,8 @@ func (r *proxyPoolRotator) Sync() {
 		picker = failClosedUpstreamPicker(st.Error)
 		runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: st.Error}
 		log.Printf("[proxy-isolation] BLOCKED: all configured proxies unavailable (%s); direct fallback refused", st.Error)
-	case poolMode && cfg.Mode == proxyRotateModePerRequest:
-		urls := eligiblePerRequestProxyURLs(entries, cfg.SkipUnhealthy)
+	case poolMode && (cfg.Mode == proxyRotateModePerRequest || cfg.Mode == proxyRotateModeSticky):
+		urls, rawList, ids := eligibleProxyRunnerList(entries, cfg.SkipUnhealthy)
 		if len(urls) == 0 {
 			reason := st.Error
 			if reason == "" {
@@ -648,19 +699,20 @@ func (r *proxyPoolRotator) Sync() {
 			picker = failClosedUpstreamPicker(reason)
 			runnerCfg = sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: reason}
 		} else {
-			n := uint64(len(urls))
-			picker = func(*http.Request) (*url.URL, error) {
-				idx := r.rrCounter.Add(1) - 1
-				return urls[idx%n], nil
-			}
-			rawList := make([]string, 0, len(urls))
-			for _, u := range urls {
-				rawList = append(rawList, u.String())
+			if cfg.Mode == proxyRotateModeSticky {
+				picker = newStickyProxyPicker(urls)
+			} else {
+				n := uint64(len(urls))
+				picker = func(*http.Request) (*url.URL, error) {
+					idx := r.rrCounter.Add(1) - 1
+					return urls[idx%n], nil
+				}
 			}
 			runnerCfg = sandbox.UpstreamProxyConfig{
 				Mode:       sandbox.UpstreamProxyModeProxy,
-				RotateMode: proxyRotateModePerRequest,
+				RotateMode: cfg.Mode,
 				Proxies:    rawList,
+				ProxyIDs:   ids,
 			}
 		}
 	default:
@@ -681,11 +733,22 @@ func (r *proxyPoolRotator) Sync() {
 	}
 	r.syncMu.Unlock()
 
+	runnerCfg = r.withPrivateProxy(runnerCfg)
 	ctx := r.s.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	_ = r.pushRunnerUpstreamProxy(ctx, gen, runnerCfg)
+}
+
+func (r *proxyPoolRotator) withPrivateProxy(cfg sandbox.UpstreamProxyConfig) sandbox.UpstreamProxyConfig {
+	if r == nil || r.s == nil || r.s.m == nil {
+		return cfg
+	}
+	if proxy := strings.TrimSpace(r.s.m.PrivateEgressProxy()); proxy != "" {
+		cfg.PrivateProxies = []string{proxy}
+	}
+	return cfg
 }
 
 func (r *proxyPoolRotator) currentRunnerConfig() sandbox.UpstreamProxyConfig {
@@ -706,26 +769,27 @@ func (r *proxyPoolRotator) currentRunnerConfig() sandbox.UpstreamProxyConfig {
 	}
 	poolMode := hasActiveEntry || cfg.Mode != proxyRotateModeOff
 	if !st.Configured {
-		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeDirect}
+		return r.withPrivateProxy(sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeDirect})
 	}
 	if st.Status == "unavailable" {
-		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: st.Error}
+		return r.withPrivateProxy(sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: st.Error})
 	}
-	if poolMode && cfg.Mode == proxyRotateModePerRequest {
-		urls := eligiblePerRequestProxyURLs(entries, cfg.SkipUnhealthy)
+	if poolMode && (cfg.Mode == proxyRotateModePerRequest || cfg.Mode == proxyRotateModeSticky) {
+		urls, rawList, ids := eligibleProxyRunnerList(entries, cfg.SkipUnhealthy)
 		if len(urls) == 0 {
-			return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "no healthy proxy pool entries available"}
+			return r.withPrivateProxy(sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "no healthy proxy pool entries available"})
 		}
-		rawList := make([]string, 0, len(urls))
-		for _, u := range urls {
-			rawList = append(rawList, u.String())
-		}
-		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeProxy, RotateMode: proxyRotateModePerRequest, Proxies: rawList}
+		return r.withPrivateProxy(sandbox.UpstreamProxyConfig{
+			Mode:       sandbox.UpstreamProxyModeProxy,
+			RotateMode: cfg.Mode,
+			Proxies:    rawList,
+			ProxyIDs:   ids,
+		})
 	}
 	if _, err := traffic.ValidateProxyURL(globalProxy); err != nil {
-		return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "configured global proxy is invalid"}
+		return r.withPrivateProxy(sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeBlocked, Reason: "configured global proxy is invalid"})
 	}
-	return sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeProxy, RotateMode: cfg.Mode, Proxies: []string{globalProxy}}
+	return r.withPrivateProxy(sandbox.UpstreamProxyConfig{Mode: sandbox.UpstreamProxyModeProxy, RotateMode: cfg.Mode, Proxies: []string{globalProxy}})
 }
 
 func (r *proxyPoolRotator) lastCheckTiming(poolMode bool, globalProxy string, entries []db.ProxyPoolEntry) (newestCheck, newestOK time.Time) {

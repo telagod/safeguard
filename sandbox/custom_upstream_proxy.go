@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,9 +29,6 @@ const (
 	UpstreamProxyFileName   = "upstream-proxy.json"
 	RunnerUpstreamProxyFile = "_upstream_proxy.json"
 	EnvUpstreamProxyFile    = "SAFEGUARD_UPSTREAM_PROXY_FILE"
-
-	upstreamDialTimeout = 15 * time.Second
-	maxUpstreamTries    = 3
 )
 
 // ErrProxyBlocked indicates egress is refused because global proxy isolation
@@ -41,10 +38,12 @@ var ErrProxyBlocked = errors.New("egress blocked: upstream proxy unavailable")
 // UpstreamProxyConfig describes the runner-synchronized upstream egress proxy
 // posture enforced by safeguard-egress-proxy and DockerBackend.
 type UpstreamProxyConfig struct {
-	Mode       string   `json:"mode"`                  // "direct" | "proxy" | "blocked"
-	RotateMode string   `json:"rotate_mode,omitempty"` // "off" | "interval" | "per_request"
-	Proxies    []string `json:"proxies,omitempty"`     // http/https/socks5 URLs
-	Reason     string   `json:"reason,omitempty"`      // sanitized reason when blocked
+	Mode           string   `json:"mode"`                      // "direct" | "proxy" | "blocked"
+	RotateMode     string   `json:"rotate_mode,omitempty"`     // "off" | "interval" | "per_request" | "sticky"
+	Proxies        []string `json:"proxies,omitempty"`         // http/https/socks5 URLs
+	ProxyIDs       []string `json:"proxy_ids,omitempty"`       // opaque ids parallel to Proxies (audit/health only)
+	PrivateProxies []string `json:"private_proxies,omitempty"` // optional private/VPC egress proxy URLs
+	Reason         string   `json:"reason,omitempty"`          // sanitized reason when blocked
 }
 
 func normalizeUpstreamProxyMode(raw string) string {
@@ -66,6 +65,20 @@ func normalizeUpstreamProxyConfig(cfg UpstreamProxyConfig) UpstreamProxyConfig {
 		for _, p := range cfg.Proxies {
 			if p = strings.TrimSpace(p); p != "" {
 				out.Proxies = append(out.Proxies, p)
+			}
+		}
+	}
+	if len(cfg.ProxyIDs) == len(out.Proxies) && len(cfg.ProxyIDs) > 0 {
+		out.ProxyIDs = make([]string, len(cfg.ProxyIDs))
+		for i, id := range cfg.ProxyIDs {
+			out.ProxyIDs[i] = strings.TrimSpace(id)
+		}
+	}
+	if len(cfg.PrivateProxies) > 0 {
+		out.PrivateProxies = make([]string, 0, len(cfg.PrivateProxies))
+		for _, p := range cfg.PrivateProxies {
+			if p = strings.TrimSpace(p); p != "" {
+				out.PrivateProxies = append(out.PrivateProxies, p)
 			}
 		}
 	}
@@ -100,7 +113,6 @@ func ValidateUpstreamProxyConfig(cfg UpstreamProxyConfig) error {
 	norm := normalizeUpstreamProxyConfig(cfg)
 	switch norm.Mode {
 	case UpstreamProxyModeDirect, UpstreamProxyModeBlocked:
-		return nil
 	case UpstreamProxyModeProxy:
 		if len(norm.Proxies) == 0 {
 			return errors.New("upstream proxy mode requires at least one proxy URL")
@@ -110,27 +122,38 @@ func ValidateUpstreamProxyConfig(cfg UpstreamProxyConfig) error {
 				return err
 			}
 		}
-		return nil
 	default:
 		return fmt.Errorf("invalid upstream proxy mode %q", norm.Mode)
 	}
+	for _, p := range norm.PrivateProxies {
+		if _, err := validateUpstreamProxyURL(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpstreamProxyStore watches a runner-managed upstream-proxy.json file inside
 // the egress-proxy container and enforces fail-closed upstream dialing.
 type UpstreamProxyStore struct {
-	path       string
-	mu         sync.RWMutex
-	cached     UpstreamProxyConfig
-	parsed     []*url.URL
-	hasMod     bool
-	mod        time.Time
-	size       int64
-	orderMu    sync.Mutex
-	order      []int // shuffled rotation cycle over parsed URLs
-	orderPos   int
-	trMu       sync.Mutex
-	transports map[string]*http.Transport
+	path           string
+	private        bool
+	mu             sync.RWMutex
+	cached         UpstreamProxyConfig
+	parsed         []*url.URL
+	cachedIDs      []string
+	hasMod         bool
+	mod            time.Time
+	size           int64
+	orderMu        sync.Mutex
+	order          []int // shuffled rotation cycle over parsed URLs
+	orderPos       int
+	healthMu       sync.Mutex
+	health         map[string]map[int]*upstreamHealthState
+	globalCooldown map[int]time.Time
+	affinity       map[string]upstreamAffinity
+	trMu           sync.Mutex
+	transports     map[string]*http.Transport
 }
 
 // NewUpstreamProxyStore returns a store backed by path (empty -> always direct).
@@ -141,41 +164,75 @@ func NewUpstreamProxyStore(path string) *UpstreamProxyStore {
 	}
 }
 
+// NewPrivateUpstreamProxyStore returns a store that reads the same config
+// file's private_proxies list. No private proxy configured is direct (callers
+// fall back to the public path); an invalid private list fails closed.
+func NewPrivateUpstreamProxyStore(path string) *UpstreamProxyStore {
+	return &UpstreamProxyStore{
+		path:    strings.TrimSpace(path),
+		private: true,
+		cached:  UpstreamProxyConfig{Mode: UpstreamProxyModeDirect},
+	}
+}
+
 // Config loads and caches the current upstream proxy configuration.
 // If the file is missing, direct mode is returned; if the file exists but
 // cannot be read, parsed, or validated, it fails closed into blocked mode.
 func (s *UpstreamProxyStore) Config() (UpstreamProxyConfig, error) {
-	cfg, _, err := s.snapshot()
+	cfg, _, _, err := s.snapshotFull()
 	return cfg, err
 }
 
 func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error) {
+	cfg, urls, _, err := s.snapshotFull()
+	return cfg, urls, err
+}
+
+func makeDirectConfig() UpstreamProxyConfig {
+	return UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}
+}
+
+func alignProxyIDs(ids []string, n int) []string {
+	if len(ids) != n || n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	for i, id := range ids {
+		out[i] = strings.TrimSpace(id)
+	}
+	return out
+}
+
+func (s *UpstreamProxyStore) snapshotFull() (UpstreamProxyConfig, []*url.URL, []string, error) {
 	if s == nil || s.path == "" {
-		return UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}, nil, nil
+		return makeDirectConfig(), nil, nil, nil
 	}
 	st, err := os.Stat(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.mu.Lock()
-			s.cached = UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}
+			s.cached = makeDirectConfig()
 			s.parsed = nil
+			s.cachedIDs = nil
 			s.hasMod = false
 			s.mu.Unlock()
+			s.resetRoutingState()
 			s.pruneTransports(nil)
-			return UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}, nil, nil
+			return makeDirectConfig(), nil, nil, nil
 		}
 		return UpstreamProxyConfig{
 			Mode:   UpstreamProxyModeBlocked,
 			Reason: "upstream proxy configuration is unreadable",
-		}, nil, nil
+		}, nil, nil, nil
 	}
 
 	s.mu.RLock()
 	if s.hasMod && st.ModTime().Equal(s.mod) && st.Size() == s.size {
 		cfg := s.cached
 		urls := s.parsed
+		ids := s.cachedIDs
 		s.mu.RUnlock()
-		return cfg, urls, nil
+		return cfg, urls, ids, nil
 	}
 	s.mu.RUnlock()
 
@@ -184,19 +241,23 @@ func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error)
 	st2, err := os.Stat(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			s.cached = UpstreamProxyConfig{Mode: UpstreamProxyModeDirect}
+			s.cached = makeDirectConfig()
 			s.parsed = nil
+			s.cachedIDs = nil
 			s.hasMod = false
-			go s.pruneTransports(nil)
-			return s.cached, nil, nil
+			s.mu.Unlock()
+			s.resetRoutingState()
+			s.pruneTransports(nil)
+			s.mu.Lock()
+			return makeDirectConfig(), nil, nil, nil
 		}
 		return UpstreamProxyConfig{
 			Mode:   UpstreamProxyModeBlocked,
 			Reason: "upstream proxy configuration is unreadable",
-		}, nil, nil
+		}, nil, nil, nil
 	}
 	if s.hasMod && st2.ModTime().Equal(s.mod) && st2.Size() == s.size {
-		return s.cached, s.parsed, nil
+		return s.cached, s.parsed, s.cachedIDs, nil
 	}
 
 	raw, err := os.ReadFile(s.path)
@@ -204,81 +265,82 @@ func (s *UpstreamProxyStore) snapshot() (UpstreamProxyConfig, []*url.URL, error)
 		return UpstreamProxyConfig{
 			Mode:   UpstreamProxyModeBlocked,
 			Reason: "upstream proxy configuration is unreadable",
-		}, nil, nil
+		}, nil, nil, nil
 	}
-	var cfg UpstreamProxyConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	var base UpstreamProxyConfig
+	if err := json.Unmarshal(raw, &base); err != nil {
 		return UpstreamProxyConfig{
 			Mode:   UpstreamProxyModeBlocked,
 			Reason: "upstream proxy configuration is malformed",
-		}, nil, nil
+		}, nil, nil, nil
 	}
-	cfg = normalizeUpstreamProxyConfig(cfg)
-	if err := ValidateUpstreamProxyConfig(cfg); err != nil {
+	base = normalizeUpstreamProxyConfig(base)
+	if err := ValidateUpstreamProxyConfig(base); err != nil {
 		return UpstreamProxyConfig{
 			Mode:   UpstreamProxyModeBlocked,
 			Reason: "upstream proxy configuration is invalid",
-		}, nil, nil
+		}, nil, nil, nil
+	}
+
+	var effective UpstreamProxyConfig
+	var rawURLs []string
+	if s.private {
+		if len(base.PrivateProxies) == 0 {
+			effective = makeDirectConfig()
+		} else {
+			effective = UpstreamProxyConfig{
+				Mode:       UpstreamProxyModeProxy,
+				RotateMode: "off",
+				Proxies:    append([]string(nil), base.PrivateProxies...),
+			}
+			rawURLs = base.PrivateProxies
+		}
+	} else {
+		effective = base
+		if base.Mode == UpstreamProxyModeProxy {
+			rawURLs = base.Proxies
+		}
 	}
 	var urls []*url.URL
-	if cfg.Mode == UpstreamProxyModeProxy {
-		urls = make([]*url.URL, 0, len(cfg.Proxies))
-		for _, p := range cfg.Proxies {
+	if effective.Mode == UpstreamProxyModeProxy {
+		urls = make([]*url.URL, 0, len(rawURLs))
+		for _, p := range rawURLs {
 			u, perr := validateUpstreamProxyURL(p)
 			if perr != nil {
 				return UpstreamProxyConfig{
 					Mode:   UpstreamProxyModeBlocked,
 					Reason: "upstream proxy configuration has invalid URL",
-				}, nil, nil
+				}, nil, nil, nil
 			}
 			urls = append(urls, u)
 		}
 	}
-	s.cached = cfg
+	var ids []string
+	if !s.private && effective.Mode == UpstreamProxyModeProxy {
+		ids = alignProxyIDs(base.ProxyIDs, len(urls))
+	}
+	s.cached = effective
 	s.parsed = urls
+	s.cachedIDs = ids
 	s.mod = st2.ModTime()
 	s.size = st2.Size()
 	s.hasMod = true
-	cachedCfg, cachedURLs := s.cached, s.parsed
+	s.resetRoutingState()
+	cachedCfg, cachedURLs, cachedIDs := s.cached, s.parsed, s.cachedIDs
 	go s.pruneTransports(cachedURLs)
-	return cachedCfg, cachedURLs, nil
+	return cachedCfg, cachedURLs, cachedIDs, nil
 }
 
 func (s *UpstreamProxyStore) selectCandidates(cfg UpstreamProxyConfig, urls []*url.URL) []*url.URL {
-	n := len(urls)
-	if n == 0 {
+	cands := s.pickCandidates(cfg, urls, nil, "")
+	if len(cands) == 0 {
 		return nil
 	}
-	if cfg.RotateMode == "per_request" && n > 1 {
-		// Use a shuffled cycle (shuffle bag) instead of a fixed sequential order:
-		// every n fresh connections still hit every proxy exactly once, but a short
-		// retry burst does not deterministically land in one long run of blocked
-		// exits. Fallback candidates (for dial failures) come from the same cycle
-		// and are distinct from the primary one.
-		s.orderMu.Lock()
-		if len(s.order) != n {
-			s.order = make([]int, n)
-			for i := range s.order {
-				s.order[i] = i
-			}
-			rand.Shuffle(n, func(i, j int) { s.order[i], s.order[j] = s.order[j], s.order[i] })
-			s.orderPos = 0
-		}
-		if s.orderPos >= n {
-			rand.Shuffle(n, func(i, j int) { s.order[i], s.order[j] = s.order[j], s.order[i] })
-			s.orderPos = 0
-		}
-		startPos := s.orderPos
-		s.orderPos++
-		limit := min(n, maxUpstreamTries)
-		out := make([]*url.URL, 0, limit)
-		for i := 0; i < limit; i++ {
-			out = append(out, urls[s.order[(startPos+i)%n]])
-		}
-		s.orderMu.Unlock()
-		return out
+	out := make([]*url.URL, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.url)
 	}
-	return []*url.URL{urls[0]}
+	return out
 }
 
 func blockedProxyError(reason string) error {
@@ -289,75 +351,100 @@ func blockedProxyError(reason string) error {
 	return fmt.Errorf("%w: %s", ErrProxyBlocked, reason)
 }
 
-// DialThroughUpstream opens a TCP tunnel to targetAddr via the configured
+// DialThroughUpstreamMeta opens a TCP tunnel to targetAddr via the configured
 // upstream proxy without ever falling back to a direct connection.
-func (s *UpstreamProxyStore) DialThroughUpstream(ctx context.Context, targetAddr string) (net.Conn, error) {
-	cfg, urls, _ := s.snapshot()
+func (s *UpstreamProxyStore) DialThroughUpstreamMeta(ctx context.Context, targetAddr string) (net.Conn, UpstreamMeta, error) {
+	cfg, urls, ids, _ := s.snapshotFull()
 	switch cfg.Mode {
 	case UpstreamProxyModeBlocked:
-		return nil, blockedProxyError(cfg.Reason)
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError(cfg.Reason)
 	case UpstreamProxyModeDirect:
-		return nil, blockedProxyError("upstream proxy store is in direct mode")
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError("upstream proxy store is in direct mode")
 	case UpstreamProxyModeProxy:
-		candidates := s.selectCandidates(cfg, urls)
+		candidates := s.pickCandidates(cfg, urls, ids, targetAddr)
 		if len(candidates) == 0 {
-			return nil, blockedProxyError("no valid upstream proxies configured")
+			return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamCooldown},
+				newUpstreamProxyError(EgressErrorUpstreamCooldown, "", 0, targetAddr, errors.New("all upstream proxies are temporarily unavailable for this target"))
 		}
-		var lastErr error
-		for _, pu := range candidates {
-			conn, err := dialViaUpstreamProxy(ctx, pu, targetAddr)
-			if err == nil {
-				return conn, nil
-			}
-			lastErr = err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrProxyBlocked, lastErr)
+		return s.dialCandidatesHedged(ctx, targetAddr, candidates)
 	default:
-		return nil, blockedProxyError("unknown upstream proxy mode")
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError("unknown upstream proxy mode")
 	}
 }
 
-// RoundTripPlainHTTP forwards a plain-HTTP request through the configured
+// DialThroughUpstream opens a tunnel and returns only the connection and error.
+func (s *UpstreamProxyStore) DialThroughUpstream(ctx context.Context, targetAddr string) (net.Conn, error) {
+	conn, _, err := s.DialThroughUpstreamMeta(ctx, targetAddr)
+	return conn, err
+}
+
+// RoundTripPlainHTTPMeta forwards a plain-HTTP request through the configured
 // upstream proxy without ever falling back to direct dialing.
-func (s *UpstreamProxyStore) RoundTripPlainHTTP(ctx context.Context, req *http.Request) (*http.Response, error) {
-	cfg, urls, _ := s.snapshot()
+func (s *UpstreamProxyStore) RoundTripPlainHTTPMeta(ctx context.Context, req *http.Request) (*http.Response, UpstreamMeta, error) {
+	cfg, urls, ids, _ := s.snapshotFull()
 	switch cfg.Mode {
 	case UpstreamProxyModeBlocked:
-		return nil, blockedProxyError(cfg.Reason)
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError(cfg.Reason)
 	case UpstreamProxyModeDirect:
-		return nil, blockedProxyError("upstream proxy store is in direct mode")
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError("upstream proxy store is in direct mode")
 	case UpstreamProxyModeProxy:
-		candidates := s.selectCandidates(cfg, urls)
+		target := ""
+		if req != nil {
+			if req.URL != nil && req.URL.Host != "" {
+				target = req.URL.Host
+			} else if req.Host != "" {
+				target = req.Host
+			}
+		}
+		candidates := s.pickCandidates(cfg, urls, ids, target)
 		if len(candidates) == 0 {
-			return nil, blockedProxyError("no valid upstream proxies configured")
+			return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamCooldown},
+				newUpstreamProxyError(EgressErrorUpstreamCooldown, "", 0, target, errors.New("all upstream proxies are temporarily unavailable for this target"))
 		}
 		// Never replay non-rewindable bodies across multiple proxies.
 		if req.Body != nil && req.Body != http.NoBody && req.GetBody == nil {
 			candidates = candidates[:1]
 		}
-		var lastErr error
-		for i, pu := range candidates {
-			attemptReq := req
-			if i > 0 {
-				attemptReq = req.Clone(ctx)
-				if req.GetBody != nil {
-					body, berr := req.GetBody()
-					if berr != nil {
-						return nil, fmt.Errorf("%w: failed to rewind request body", ErrProxyBlocked)
-					}
-					attemptReq.Body = body
+		targetKey := normalizeUpstreamTarget(target)
+		totalCtx, cancel := context.WithTimeout(ctx, upstreamTotalTimeout)
+		defer cancel()
+		remaining := candidates
+		for len(remaining) > 0 {
+			resp, winner, meta, err := s.roundTripCandidatesHedged(totalCtx, req, targetKey, remaining)
+			if err != nil {
+				return nil, meta, err
+			}
+			if resp.StatusCode == http.StatusTooManyRequests && len(remaining) > 1 &&
+				(req.Body == nil || req.Body == http.NoBody || req.GetBody != nil) {
+				s.recordRateLimit(winner.idx, targetKey)
+				if resp.Body != nil {
+					_ = resp.Body.Close()
 				}
+				next := make([]upstreamCandidate, 0, len(remaining)-1)
+				for _, c := range remaining {
+					if c.idx != winner.idx {
+						next = append(next, c)
+					}
+				}
+				remaining = next
+				if len(remaining) == 0 {
+					break
+				}
+				continue
 			}
-			resp, err := s.roundTripOnceViaProxy(ctx, pu, attemptReq)
-			if err == nil {
-				return resp, nil
-			}
-			lastErr = err
+			return resp, meta, nil
 		}
-		return nil, fmt.Errorf("%w: %w", ErrProxyBlocked, lastErr)
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamCooldown},
+			newUpstreamProxyError(EgressErrorUpstreamCooldown, "", len(candidates), target, errors.New("all upstream proxies returned HTTP 429"))
 	default:
-		return nil, blockedProxyError("unknown upstream proxy mode")
+		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked}, blockedProxyError("unknown upstream proxy mode")
 	}
+}
+
+// RoundTripPlainHTTP forwards a plain-HTTP request and returns the response.
+func (s *UpstreamProxyStore) RoundTripPlainHTTP(ctx context.Context, req *http.Request) (*http.Response, error) {
+	resp, _, err := s.RoundTripPlainHTTPMeta(ctx, req)
+	return resp, err
 }
 
 func (s *UpstreamProxyStore) transportFor(pu *url.URL) *http.Transport {
@@ -433,6 +520,23 @@ func (s *UpstreamProxyStore) roundTripOnceViaProxy(ctx context.Context, pu *url.
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		_ = resp.Body.Close()
 		return nil, errors.New("upstream proxy authentication failed (407)")
+	}
+	// A shared egress router returns its sanitized upstream failure with this
+	// header on otherwise successful plain-HTTP proxy responses. Turn it back
+	// into a typed error so sidecar audit/error mapping stays accurate.
+	if resp.StatusCode >= 500 {
+		if code := strings.TrimSpace(resp.Header.Get(EgressErrorHeader)); code != "" {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+			_ = resp.Body.Close()
+			msg := strings.TrimSpace(string(body))
+			if msg == "" {
+				msg = "upstream egress router error"
+			}
+			return nil, &UpstreamProxyError{
+				Code: code,
+				Err:  fmt.Errorf("%w: %s", ErrProxyBlocked, msg),
+			}
+		}
 	}
 	return resp, nil
 }
@@ -602,6 +706,9 @@ func writeUpstreamProxyFile(path string, cfg UpstreamProxyConfig, chownWorker bo
 		return err
 	}
 	raw = append(raw, '\n')
+	if existing, rerr := os.ReadFile(path); rerr == nil && string(existing) == string(raw) {
+		return nil
+	}
 
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

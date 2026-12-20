@@ -19,11 +19,12 @@ import (
 // EgressProxy serves both an HTTP/HTTPS CONNECT proxy and a SOCKS5 TCP proxy
 // backed by the same EgressPolicy (allowlist + DNS pinning + JSONL audit log).
 type EgressProxy struct {
-	Policy     *EgressPolicy
-	Upstream   *UpstreamProxyStore
-	httpServer *http.Server
-	httpLn     net.Listener
-	socksLn    net.Listener
+	Policy          *EgressPolicy
+	Upstream        *UpstreamProxyStore
+	PrivateUpstream *UpstreamProxyStore
+	httpServer      *http.Server
+	httpLn          net.Listener
+	socksLn         net.Listener
 }
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
@@ -34,6 +35,47 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	return ep
+}
+
+func (p *EgressProxy) publicUpstreamMode() string {
+	if p == nil || p.Upstream == nil {
+		return UpstreamProxyModeDirect
+	}
+	cfg, _ := p.Upstream.Config()
+	return normalizeUpstreamProxyMode(cfg.Mode)
+}
+
+func (p *EgressProxy) hasPrivateRoute() bool {
+	if p == nil || p.PrivateUpstream == nil {
+		return false
+	}
+	cfg, _ := p.PrivateUpstream.Config()
+	mode := normalizeUpstreamProxyMode(cfg.Mode)
+	return mode == UpstreamProxyModeProxy || mode == UpstreamProxyModeBlocked
+}
+
+// upstreamForResolvedAddr selects the private route only for a resolved
+// non-public/default-denied address when an operator-configured private route
+// exists. Everything else keeps the public path; no direct fallback is added.
+func (p *EgressProxy) upstreamForResolvedAddr(addr netip.Addr) *UpstreamProxyStore {
+	if p == nil {
+		return nil
+	}
+	if p.PrivateUpstream != nil && isPrivateEgressAddr(addr) {
+		if cfg, _ := p.PrivateUpstream.Config(); normalizeUpstreamProxyMode(cfg.Mode) != UpstreamProxyModeDirect {
+			return p.PrivateUpstream
+		}
+	}
+	if p.Upstream != nil {
+		if cfg, _ := p.Upstream.Config(); normalizeUpstreamProxyMode(cfg.Mode) == UpstreamProxyModeProxy {
+			return p.Upstream
+		}
+	}
+	return nil
+}
+
+func isPolicyDenial(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "egress denied:")
 }
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
@@ -65,44 +107,55 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
+	ctx := r.Context()
+	publicMode := p.publicUpstreamMode()
+	if publicMode == UpstreamProxyModeBlocked {
+		cfg, _ := p.Upstream.Config()
+		p.Policy.logDecisionMeta(host, port, "", "https-connect", "deny_proxy_unavailable", 0, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked})
+		writeUpstreamHTTPError(w, blockedProxyError(cfg.Reason))
+		return
+	}
 	var up net.Conn
 	var addr netip.Addr
-	if p.Upstream != nil {
-		ucfg, _ := p.Upstream.Config()
-		switch normalizeUpstreamProxyMode(ucfg.Mode) {
-		case UpstreamProxyModeBlocked:
-			p.Policy.logDecision(host, port, "", "https-connect", "deny_proxy_unavailable", 0)
-			http.Error(w, blockedProxyError(ucfg.Reason).Error(), http.StatusServiceUnavailable)
-			return
-		case UpstreamProxyModeProxy:
-			addr, err = p.Policy.ResolveAndCheck(r.Context(), host)
-			if err != nil {
-				ipStr := ""
-				if addr.IsValid() {
-					ipStr = addr.String()
-				}
-				p.Policy.logDecision(host, port, ipStr, "https-connect", "deny", 0)
-				http.Error(w, err.Error(), http.StatusForbidden)
-				return
-			}
-			up, err = p.Upstream.DialThroughUpstream(r.Context(), net.JoinHostPort(host, strconv.Itoa(port)))
-			if err != nil {
-				p.Policy.logDecision(host, port, addr.String(), "https-connect", "deny_proxy_error", 0)
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-		default:
-			up, addr, err = p.Policy.DialPinned(r.Context(), host, port, "https-connect")
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusForbidden)
-				return
-			}
-		}
-	} else {
-		up, addr, err = p.Policy.DialPinned(r.Context(), host, port, "https-connect")
+	var meta UpstreamMeta
+	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
+		up, addr, err = p.Policy.DialPinned(ctx, host, port, "https-connect")
 		if err != nil {
+			if isPolicyDenial(err) {
+				writeEgressError(w, http.StatusForbidden, EgressErrorPolicyDenied, err.Error())
+				return
+			}
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
+		}
+	} else {
+		addr, err = p.Policy.ResolveAndCheck(ctx, host)
+		if err != nil {
+			ipStr := ""
+			if addr.IsValid() {
+				ipStr = addr.String()
+			}
+			p.Policy.logDecisionMeta(host, port, ipStr, "https-connect", "deny", 0, UpstreamMeta{ErrorCode: EgressErrorPolicyDenied})
+			writeEgressError(w, http.StatusForbidden, EgressErrorPolicyDenied, err.Error())
+			return
+		}
+		if store := p.upstreamForResolvedAddr(addr); store != nil {
+			up, meta, err = store.DialThroughUpstreamMeta(ctx, net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				em := UpstreamErrorMeta(err)
+				if em.ErrorCode == "" {
+					em.ErrorCode = UpstreamErrorCode(err)
+				}
+				p.Policy.logDecisionMeta(host, port, addr.String(), "https-connect", "deny_proxy_error", 0, em)
+				writeUpstreamHTTPError(w, err)
+				return
+			}
+		} else {
+			up, err = p.Policy.DialResolved(ctx, host, port, addr, "https-connect")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 		}
 	}
 	defer up.Close()
@@ -120,7 +173,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	n := relayBidirectional(clientConn, buf, up)
-	p.Policy.logDecision(host, port, addr.String(), "https-connect", "allow", n)
+	p.Policy.logDecisionMeta(host, port, addr.String(), "https-connect", "allow", n, meta)
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
@@ -142,37 +195,69 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
 
-	var up net.Conn
+	ctx := r.Context()
+	publicMode := p.publicUpstreamMode()
+	if publicMode == UpstreamProxyModeBlocked {
+		cfg, _ := p.Upstream.Config()
+		p.Policy.logDecisionMeta(host, port, "", "http", "deny_proxy_unavailable", 0, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked})
+		writeUpstreamHTTPError(w, blockedProxyError(cfg.Reason))
+		return
+	}
 	var addr netip.Addr
 	var resp *http.Response
-	if p.Upstream != nil {
-		ucfg, _ := p.Upstream.Config()
-		switch normalizeUpstreamProxyMode(ucfg.Mode) {
-		case UpstreamProxyModeBlocked:
-			p.Policy.logDecision(host, port, "", "http", "deny_proxy_unavailable", 0)
-			http.Error(w, blockedProxyError(ucfg.Reason).Error(), http.StatusServiceUnavailable)
+	var meta UpstreamMeta
+	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
+		up, a, derr := p.Policy.DialPinned(ctx, host, port, "http")
+		if derr != nil {
+			if isPolicyDenial(derr) {
+				writeEgressError(w, http.StatusForbidden, EgressErrorPolicyDenied, derr.Error())
+				return
+			}
+			http.Error(w, derr.Error(), http.StatusForbidden)
 			return
-		case UpstreamProxyModeProxy:
-			addr, err = p.Policy.ResolveAndCheck(r.Context(), host)
+		}
+		addr = a
+		defer up.Close()
+		tr := &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return up, nil
+			},
+			DisableKeepAlives: true,
+		}
+		resp, err = tr.RoundTrip(outReq)
+		if err != nil {
+			p.Policy.logDecision(host, port, addr.String(), "http", "error", 0)
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		meta.StatusCode = resp.StatusCode
+	} else {
+		addr, err = p.Policy.ResolveAndCheck(ctx, host)
+		if err != nil {
+			ipStr := ""
+			if addr.IsValid() {
+				ipStr = addr.String()
+			}
+			p.Policy.logDecisionMeta(host, port, ipStr, "http", "deny", 0, UpstreamMeta{ErrorCode: EgressErrorPolicyDenied})
+			writeEgressError(w, http.StatusForbidden, EgressErrorPolicyDenied, err.Error())
+			return
+		}
+		if store := p.upstreamForResolvedAddr(addr); store != nil {
+			resp, meta, err = store.RoundTripPlainHTTPMeta(ctx, outReq)
 			if err != nil {
-				ipStr := ""
-				if addr.IsValid() {
-					ipStr = addr.String()
+				em := UpstreamErrorMeta(err)
+				if em.ErrorCode == "" {
+					em.ErrorCode = UpstreamErrorCode(err)
 				}
-				p.Policy.logDecision(host, port, ipStr, "http", "deny", 0)
-				http.Error(w, err.Error(), http.StatusForbidden)
+				p.Policy.logDecisionMeta(host, port, addr.String(), "http", "deny_proxy_error", 0, em)
+				writeUpstreamHTTPError(w, err)
 				return
 			}
-			resp, err = p.Upstream.RoundTripPlainHTTP(r.Context(), outReq)
-			if err != nil {
-				p.Policy.logDecision(host, port, addr.String(), "http", "deny_proxy_error", 0)
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-		default:
-			up, addr, err = p.Policy.DialPinned(r.Context(), host, port, "http")
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusForbidden)
+			meta.StatusCode = resp.StatusCode
+		} else {
+			up, derr := p.Policy.DialResolved(ctx, host, port, addr, "http")
+			if derr != nil {
+				http.Error(w, derr.Error(), http.StatusForbidden)
 				return
 			}
 			defer up.Close()
@@ -188,25 +273,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
-		}
-	} else {
-		up, addr, err = p.Policy.DialPinned(r.Context(), host, port, "http")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-		defer up.Close()
-		tr := &http.Transport{
-			DialContext: func(context.Context, string, string) (net.Conn, error) {
-				return up, nil
-			},
-			DisableKeepAlives: true,
-		}
-		resp, err = tr.RoundTrip(outReq)
-		if err != nil {
-			p.Policy.logDecision(host, port, addr.String(), "http", "error", 0)
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
+			meta.StatusCode = resp.StatusCode
 		}
 	}
 	defer resp.Body.Close()
@@ -217,7 +284,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
-	p.Policy.logDecision(host, port, addr.String(), "http", "allow", n)
+	p.Policy.logDecisionMeta(host, port, addr.String(), "http", "allow", n, meta)
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.
@@ -305,43 +372,49 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	var up net.Conn
 	var addr netip.Addr
-	if p.Upstream != nil {
-		ucfg, _ := p.Upstream.Config()
-		switch normalizeUpstreamProxyMode(ucfg.Mode) {
-		case UpstreamProxyModeBlocked:
-			p.Policy.logDecision(host, port, "", "socks5", "deny_proxy_unavailable", 0)
-			_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			return
-		case UpstreamProxyModeProxy:
-			addr, err = p.Policy.ResolveAndCheck(ctx, host)
-			if err != nil {
-				ipStr := ""
-				if addr.IsValid() {
-					ipStr = addr.String()
-				}
-				p.Policy.logDecision(host, port, ipStr, "socks5", "deny", 0)
-				_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-				return
-			}
-			up, err = p.Upstream.DialThroughUpstream(ctx, net.JoinHostPort(host, strconv.Itoa(port)))
-			if err != nil {
-				p.Policy.logDecision(host, port, addr.String(), "socks5", "deny_proxy_error", 0)
-				_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-				return
-			}
-		default:
-			up, addr, err = p.Policy.DialPinned(ctx, host, port, "socks5")
-			if err != nil {
-				_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-				return
-			}
-		}
-	} else {
+	var meta UpstreamMeta
+	publicMode := p.publicUpstreamMode()
+	if publicMode == UpstreamProxyModeBlocked {
+		p.Policy.logDecisionMeta(host, port, "", "socks5", "deny_proxy_unavailable", 0, UpstreamMeta{ErrorCode: EgressErrorUpstreamBlocked})
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
 		up, addr, err = p.Policy.DialPinned(ctx, host, port, "socks5")
 		if err != nil {
 			// 0x02 = connection not allowed by ruleset
 			_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
+		}
+	} else {
+		addr, err = p.Policy.ResolveAndCheck(ctx, host)
+		if err != nil {
+			ipStr := ""
+			if addr.IsValid() {
+				ipStr = addr.String()
+			}
+			p.Policy.logDecisionMeta(host, port, ipStr, "socks5", "deny", 0, UpstreamMeta{ErrorCode: EgressErrorPolicyDenied})
+			_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		if store := p.upstreamForResolvedAddr(addr); store != nil {
+			up, meta, err = store.DialThroughUpstreamMeta(ctx, net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				em := UpstreamErrorMeta(err)
+				if em.ErrorCode == "" {
+					em.ErrorCode = UpstreamErrorCode(err)
+				}
+				p.Policy.logDecisionMeta(host, port, addr.String(), "socks5", "deny_proxy_error", 0, em)
+				rep := socks5ReplyForUpstreamError(err)
+				_, _ = c.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				return
+			}
+		} else {
+			up, err = p.Policy.DialResolved(ctx, host, port, addr, "socks5")
+			if err != nil {
+				_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				return
+			}
 		}
 	}
 	defer up.Close()
@@ -349,7 +422,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
-	p.Policy.logDecision(host, port, addr.String(), "socks5", "allow", n)
+	p.Policy.logDecisionMeta(host, port, addr.String(), "socks5", "allow", n, meta)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {

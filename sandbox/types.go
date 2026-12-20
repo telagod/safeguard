@@ -35,6 +35,7 @@ const (
 	EnvWorkspaceRoot      = "SAFEGUARD_WORKSPACE_ROOT"
 	EnvAuditRoot          = "SAFEGUARD_AUDIT_ROOT"
 	EnvTaskNetPrefix      = "SAFEGUARD_TASK_NET_PREFIX"
+	EnvTaskNetPool        = "SAFEGUARD_TASK_NET_POOL"
 	EnvEgressNet          = "SAFEGUARD_EGRESS_NET"
 	EnvRunnerBackend      = "SAFEGUARD_RUNNER_BACKEND"
 
@@ -48,6 +49,7 @@ const (
 	DefaultWorkspaceRoot = "/app/data/tasks"
 	DefaultAuditRoot     = "/app/data/egress-audit"
 	DefaultTaskNetPrefix = "safeguard-task-"
+	DefaultTaskNetPool   = "100.64.0.0/10"
 	DefaultEgressNet     = "egress-net"
 
 	DefaultProxyPort = 3128

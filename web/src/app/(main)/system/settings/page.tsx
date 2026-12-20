@@ -71,6 +71,8 @@ export default function SystemSettingsPage() {
     globalProxy: globalProxyInput,
     globalProxySet,
     globalProxyPoolEntry,
+    privateEgressProxy,
+    privateEgressProxySet,
     proxyRotation,
     proxyIsolationStatus,
     proxyIsolationError,
@@ -105,6 +107,7 @@ export default function SystemSettingsPage() {
   const testingShodan = requests.shodanTest.pending;
   const savingProxy = requests.proxy.pending;
   const savingGlobalProxy = requests.globalProxy.pending;
+  const savingPrivateEgress = requests.privateEgress.pending;
   const savingRotation = requests.proxyRotation.pending;
   const savingWorkers = requests.workers.pending;
   const savingLanguage = requests.language.pending;
@@ -608,6 +611,9 @@ export default function SystemSettingsPage() {
               globalProxyInput={globalProxyInput}
               globalProxySet={globalProxySet}
               globalProxyPoolEntry={globalProxyPoolEntry}
+              privateEgressProxyInput={privateEgressProxy}
+              privateEgressProxySet={privateEgressProxySet}
+              savingPrivateEgress={savingPrivateEgress}
               proxyRotation={proxyRotation}
               proxyIsolationStatus={proxyIsolationStatus}
               proxyIsolationError={proxyIsolationError}

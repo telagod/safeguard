@@ -3557,5 +3557,15 @@
   "Unclassified": "Non classé",
   "{official} official keys · {gateway} gateway/platform keys": "{official} clés officielles · {gateway} clés de passerelle/plateforme",
   "Metric": "Métrique",
-  "All Origins": "Toutes les origines"
+  "All Origins": "Toutes les origines",
+  "Sticky per-target rotation": "Rotation collante par cible",
+  "Sticky per-target rotation (rotate on failure)": "Rotation collante par cible (basculer en cas d’échec)",
+  "Private egress route": "Route de sortie privée",
+  "Private / VPC egress proxy": "Proxy de sortie privé / VPC",
+  "Optional HTTP/HTTPS/SOCKS5 proxy inside the target VPC or a private connector. Only operator-approved private destinations use this route; public pool traffic stays on the public pool and private targets never fall back to direct connections.": "Proxy HTTP/HTTPS/SOCKS5 facultatif dans le VPC cible ou un connecteur privé. Seules les destinations privées approuvées par l’opérateur utilisent cette route ; le trafic public reste sur le pool public et les cibles privées ne reviennent jamais à une connexion directe.",
+  "http://vpc-connector:3128 or socks5://host:1080 (empty = no private route)": "http://vpc-connector:3128 ou socks5://host:1080 (vide = aucune route privée)",
+  "Saved private egress route": "Route de sortie privée enregistrée",
+  "Cleared private egress route": "Route de sortie privée effacée",
+  "A private egress route is configured. The stored address is encrypted and masked in this form.": "Une route de sortie privée est configurée. L’adresse stockée est chiffrée et masquée dans ce formulaire.",
+  "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.": "Aucune route de sortie privée configurée. Les destinations privées restent bloquées par la politique tant qu’un opérateur n’ajoute pas de route."
 }
