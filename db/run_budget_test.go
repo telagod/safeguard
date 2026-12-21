@@ -139,6 +139,31 @@ func TestDispatchLeaseRejectsSecondOwnerAndBrokenSession(t *testing.T) {
 	}
 }
 
+func TestRunUsageWithoutBudgetDoesNotCreateCheckpoint(t *testing.T) {
+	d, id := syntheticBudgetTask(t)
+	ctx := t.Context()
+	task := strconv.FormatInt(id, 10)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task) })
+	for _, lane := range []string{"planner", "worker", "judge", "compactor"} {
+		if err := d.InsertLLMUsage(&LLMUsage{TaskID: task, Worker: lane, InputTokens: 10, Status: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := d.LoadRunBudget(ctx, id); err != nil || b != (RunBudget{}) {
+		t.Fatalf("unbudgeted usage created a checkpoint: %+v %v", b, err)
+	}
+	tokens, turns, err := d.TaskLLMSpendContext(ctx, task)
+	if err != nil || tokens != 40 || turns != 4 {
+		t.Fatalf("usage history %d tokens / %d turns: %v", tokens, turns, err)
+	}
+	if err := d.ReserveRunBudget(ctx, id, 0, 20, 1, tokens, turns, false); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := d.LoadRunBudget(ctx, id); err != nil || b.SpentTokens != 40 || b.SpentTurns != 4 || b.InFlight != 1 {
+		t.Fatalf("first budget reservation lost earlier usage: %+v %v", b, err)
+	}
+}
+
 func TestRunBudgetLostOwnershipRejectsNewUsesButAcceptsPriorCharges(t *testing.T) {
 	ctx := t.Context()
 	// The stale handle cannot delete the task after loss of ownership.

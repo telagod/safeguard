@@ -291,14 +291,21 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  local active_services egress_net services=(safeguard safeguard-runner)
+  active_services="$("${COMPOSE_CMD[@]}" config --services)"
+  if grep -qx safeguard-egress-router <<< "$active_services"; then
+    services+=(safeguard-egress-router)
+    # Compose needs an external network before attaching the optional router.
+    # Without the router, the runner creates this bridge when a task needs it.
+    egress_net="${SAFEGUARD_EGRESS_NET:-$(sed -n 's/^SAFEGUARD_EGRESS_NET=//p' .env | tail -n 1 | tr -d '"')}"
+    [ -n "$egress_net" ] || egress_net="egress-net"
+    docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
+  fi
   info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
+  "${COMPOSE_CMD[@]}" build "${services[@]}"
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
-  egress_net="$(grep -E '^SAFEGUARD_EGRESS_NET=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' )"
-  [ -n "$egress_net" ] || egress_net="egress-net"
-  docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
   info "starting..."
-  "${COMPOSE_CMD[@]}" up -d
+  "${COMPOSE_CMD[@]}" up -d "${services[@]}"
   ok "started → http://localhost:8787"
   info "view logs: ${COMPOSE_CMD[*]} logs -f safeguard"
 }

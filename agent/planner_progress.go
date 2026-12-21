@@ -107,11 +107,6 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		defer budgetRound.Meter.Finish()
 	}
 	finalRound := taskClockFrom(ctx).Final || budgetRound.WrapUp
-	// A dedicated final allowance must not fund concurrent background work.
-	if !finalRound || budgetRound.Meter == nil {
-		stopCompaction := p.compactor.OnPlannerRound(ctx, ts)
-		defer stopCompaction()
-	}
 	if finalRound {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}

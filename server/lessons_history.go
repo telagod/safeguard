@@ -198,9 +198,9 @@ func hasDerivedBlocks(blocks []llm.ContentBlock) bool {
 
 // Rebuild each outbound view, including non-injecting runtimes. Do not change
 // caller-owned messages, prompts, tool input buffers, or audit records.
-func filterLessonHistory(ctx context.Context, req llm.CompletionRequest, read lessonHistoryReader, generatedUserText bool) (llm.CompletionRequest, error) {
+func filterLessonHistory(ctx context.Context, req llm.CompletionRequest, read lessonHistoryReader) (llm.CompletionRequest, error) {
 	applied := false
-	if read != nil && (generatedUserText || slices.ContainsFunc(req.Messages, hasDerivedContent) || slices.ContainsFunc(req.System, agent.HasLessonHistoryFrames)) {
+	if read != nil && (slices.ContainsFunc(req.Messages, hasDerivedContent) || slices.ContainsFunc(req.System, agent.HasLessonHistoryFrames)) {
 		err := read(ctx, func(actions []string) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -214,7 +214,7 @@ func filterLessonHistory(ctx context.Context, req llm.CompletionRequest, read le
 			}
 			if len(pairs) > 0 {
 				filter := lessonHistoryFilter{echoes: strings.NewReplacer(pairs...)}
-				req = filter.apply(req, generatedUserText)
+				req = filter.apply(req)
 				applied = true
 			}
 			return nil
@@ -224,12 +224,12 @@ func filterLessonHistory(ctx context.Context, req llm.CompletionRequest, read le
 		}
 	}
 	if !applied {
-		req = lessonHistoryFilter{}.apply(req, generatedUserText)
+		req = lessonHistoryFilter{}.apply(req)
 	}
 	return req, nil
 }
 
-func (f lessonHistoryFilter) apply(req llm.CompletionRequest, generatedUserText bool) llm.CompletionRequest {
+func (f lessonHistoryFilter) apply(req llm.CompletionRequest) llm.CompletionRequest {
 	var system []string
 	for i, s := range req.System {
 		clean := f.mixedText(s)
@@ -248,7 +248,7 @@ func (f lessonHistoryFilter) apply(req llm.CompletionRequest, generatedUserText 
 	}
 	var messages []llm.Message
 	for i, m := range req.Messages {
-		content, changed := f.blocks(m.Content, generatedUserText || m.Role != llm.RoleUser)
+		content, changed := f.blocks(m.Content, m.Role != llm.RoleUser)
 		if !changed {
 			continue
 		}

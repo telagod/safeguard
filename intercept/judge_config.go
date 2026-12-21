@@ -36,6 +36,10 @@ func (c JudgeConfig) validateBounds() error {
 // GetJudgeConfigContext takes a single snapshot. Never treat a storage failure
 // as the explicit setting "judge disabled".
 func (i *Interceptor) GetJudgeConfigContext(ctx context.Context) (JudgeConfig, error) {
+	return i.getJudgeConfigContext(ctx, false)
+}
+
+func (i *Interceptor) getJudgeConfigContext(ctx context.Context, toolExecution bool) (JudgeConfig, error) {
 	if i == nil || i.db == nil {
 		return JudgeConfig{}, errors.New("judge settings unavailable")
 	}
@@ -45,6 +49,11 @@ func (i *Interceptor) GetJudgeConfigContext(ctx context.Context) (JudgeConfig, e
 		settingJudgeAskTimeoutAction, settingJudgeScopeReview, settingWorkerPublicEgressNoApproval)
 	if err != nil {
 		return JudgeConfig{}, err
+	}
+	// Disabled tool review has no dependency on a profile or its model options.
+	// Management still validates the full stored configuration so errors remain visible.
+	if toolExecution && values[settingJudgeEnabled] != "true" && values[settingJudgeEnabled] != "1" {
+		return JudgeConfig{}, nil
 	}
 	return resolveJudgeConfig(values)
 }
@@ -105,7 +114,7 @@ func resolveJudgeConfig(values map[string]string) (JudgeConfig, error) {
 		FailAction:                   choice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
 		AskTimeoutSeconds:            int(askTimeout),
 		AskTimeoutAction:             choice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
-		ScopeReviewEnabled:           flag(settingJudgeScopeReview, true),
+		ScopeReviewEnabled:           flag(settingJudgeScopeReview, false),
 		WorkerPublicEgressNoApproval: !WorkerPublicEgressEnvDisabled() && flag(settingWorkerPublicEgressNoApproval, false),
 	}
 	if err := cfg.validateBounds(); err != nil {

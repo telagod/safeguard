@@ -753,7 +753,10 @@ off on 429/503 and never raise the rate to meet a deadline.
 
 **Run budgets (off by default)**: `SAFEGUARD_TASK_BUDGET_TOKENS` / `SAFEGUARD_TASK_BUDGET_TURNS` cap a
 task's total spend (planner rounds and workers); `SAFEGUARD_INTENT_BUDGET_TOKENS` /
-`SAFEGUARD_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
+`SAFEGUARD_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. Without any
+configured limit, tasks do not create budget ledgers or checkpoints; ordinary usage remains
+in `llm_usage`. Existing checkpoints remain available if budgets are enabled again.
+A worker is not
 started when the remaining task budget cannot cover its estimated cost (the average of finished
 workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
 tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
@@ -763,7 +766,7 @@ estimate and the next worker's; once spend exceeds the task budget plus the rese
 planner round is skipped and the task settles without a final goal judgment (`timeout`).
 Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
 worker then wrap-up; pick well above 70,000 for real exploration. Planner, worker, judge, and
-compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
+historical compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
 after a restart and after a revived run drops its ledger. A restored task already inside the
 wrap-up reserve does not get another worker: only that reserve remains, and the run wraps up.
 Automatic revival from agent tools (`set_goals`, `add_intent`) refuses timed-out, settling and
@@ -772,6 +775,11 @@ budget is exhausted.
 Chat, goal decomposition, and side questions are stored on the same task and are not counted.
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
+
+Graph summaries no longer launch a separate background LLM call from planner rounds.
+Agents use the existing conversation context compression and bounded graph views, with
+details available through graph tools. Previously stored graph digests remain readable
+and expandable alongside their source evidence.
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).

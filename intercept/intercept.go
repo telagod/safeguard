@@ -743,7 +743,7 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 	i.mu.RLock()
 	rv, cp, cache, generation := i.reviewer, i.completer, i.judgeCache, i.judgeGeneration
 	i.mu.RUnlock()
-	cfg, err := i.GetJudgeConfigContext(ctx)
+	cfg, err := i.getJudgeConfigContext(ctx, true)
 	if err != nil {
 		if errors.Is(err, ErrInvalidJudgeConfig) {
 			return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "invalid review configuration")}, true
@@ -776,11 +776,14 @@ func JudgeWithConfig(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Compl
 }
 
 func judgeWithCache(ctx context.Context, cache *judgeAllowCache, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
+	if !cfg.Enabled {
+		return Decision{}, false
+	}
 	if cfg.validateBounds() != nil {
 		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "invalid review configuration")}, true
 	}
 	closed := cfg.Mode != JudgeModeFreeform
-	if !cfg.Enabled || (!closed && rv == nil) {
+	if !closed && rv == nil {
 		return Decision{}, false
 	}
 	policy := cfg.Prompt

@@ -166,8 +166,8 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 		}
 	}
 	b := account.prior
-	// Policy changes, including disabling budgets, cannot waive a hold left
-	// behind by an interrupted process. Do not auto-retry a known obligation.
+	// An enabled policy cannot waive a hold left behind by an interrupted
+	// process. Do not auto-retry a known obligation.
 	if err != nil || tokens < 0 || turns < 0 || costMicros < 0 || b.InFlight != 0 || b.FinalPending {
 		l.MarkUnavailable()
 		switch {
@@ -284,9 +284,6 @@ func (e *Engine) budgetStop(ctx context.Context, t *Task) bool {
 		return false
 	}
 	st := l.State()
-	if l.AccountingOnly() {
-		return st.Unavailable
-	}
 	log.Printf("[budget] task %s planner round: %s", t.ID, st.Line())
 	if st.Plan {
 		return false
@@ -324,11 +321,7 @@ func (e *Engine) reservePlannerRound(ctx context.Context, t *Task, final, budget
 		m.Finish()
 		return ctx, nil, false
 	}
-	var line string
-	if !l.AccountingOnly() {
-		line = l.State().Line()
-	}
-	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: line, WrapUp: budgetWrapup, Meter: m})
+	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: l.State().Line(), WrapUp: budgetWrapup, Meter: m})
 	return e.withRunMeter(ctx, t.ID, m), m, true
 }
 

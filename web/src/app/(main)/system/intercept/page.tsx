@@ -191,7 +191,7 @@ function JudgeCard() {
 
   // Once enabled (or outbound scope auto-review is on), fetch approval usage stats.
   React.useEffect(() => {
-    if (cfg.enabled || (cfg.scope_review_enabled ?? true)) void loadUsage();
+    if (cfg.enabled || (cfg.scope_review_enabled ?? false)) void loadUsage();
   }, [cfg.enabled, cfg.scope_review_enabled, loadUsage]);
 
   function patch(p: Partial<JudgeConfig>) {
@@ -268,14 +268,14 @@ function JudgeCard() {
       {/* Standalone outbound scope AI review switch — works even when general tool fallback is off */}
       <div
         className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
-          (cfg.scope_review_enabled ?? true)
+          (cfg.scope_review_enabled ?? false)
             ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20"
             : "bg-muted/40"
         }`}
       >
         <div className="flex items-center gap-2.5">
           <BotIcon
-            className={`h-5 w-5 shrink-0 ${(cfg.scope_review_enabled ?? true) ? "text-violet-600" : "text-muted-foreground"}`}
+            className={`h-5 w-5 shrink-0 ${(cfg.scope_review_enabled ?? false) ? "text-violet-600" : "text-muted-foreground"}`}
           />
           <div>
             <p className="font-semibold text-sm leading-tight">{t("Auto-review outbound scope (network_access)")}</p>
@@ -288,10 +288,10 @@ function JudgeCard() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className="text-muted-foreground text-xs">
-            {(cfg.scope_review_enabled ?? true) ? t("Enabled") : t("Disabled")}
+            {(cfg.scope_review_enabled ?? false) ? t("Enabled") : t("Disabled")}
           </span>
           <Switch
-            checked={cfg.scope_review_enabled ?? true}
+            checked={cfg.scope_review_enabled ?? false}
             disabled={loading}
             onCheckedChange={(v) => patch({ scope_review_enabled: v })}
           />
@@ -334,7 +334,7 @@ function JudgeCard() {
       </div>
 
       {/* Approval token usage stats (global cumulative, independent of per-model configs) */}
-      {(cfg.enabled || (cfg.scope_review_enabled ?? true)) && usage && (
+      {(cfg.enabled || (cfg.scope_review_enabled ?? false)) && usage && (
         <Card>
           <CardContent className="p-4">
             <div className="mb-3 flex items-center justify-between">

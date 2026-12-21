@@ -286,16 +286,6 @@ func (l *BudgetLedger) BindStore(store ReservationStore, excess Spend, runs int6
 	l.store, l.excess, l.excessRuns = store, excess, runs
 }
 
-// NewAccountingLedger continues recording an existing account when the
-// operator disables the limits. No new cap or budget instruction is added.
-func NewAccountingLedger() *BudgetLedger {
-	return &BudgetLedger{task: NewBudget(0, 0), intent: NewBudget(0, 0)}
-}
-
-func (l *BudgetLedger) AccountingOnly() bool {
-	return l.task == NewBudget(0, 0) && l.intent == NewBudget(0, 0)
-}
-
 // NewBudgetLedger returns nil when no budget is set: callers then change nothing.
 func NewBudgetLedger(task, intent Budget) *BudgetLedger {
 	if task == NewBudget(0, 0) && intent == NewBudget(0, 0) {

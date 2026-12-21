@@ -3402,7 +3402,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       fail_action: "allow",
       ask_timeout_seconds: 300,
       ask_timeout_action: "deny",
-      scope_review_enabled: true,
+      scope_review_enabled: false,
       worker_public_egress_no_approval: false,
     };
   if (path === "/intercept/judge" && m === "PUT") return { ok: true };

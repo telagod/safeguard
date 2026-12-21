@@ -148,6 +148,7 @@ func scopeCacheFixture(t *testing.T) (*Server, *scopeCacheProvider) {
 	pg.SetConnMaxIdleTime(0)
 	_, err = pg.Exec(`
 CREATE TEMP TABLE settings (LIKE settings INCLUDING DEFAULTS INCLUDING INDEXES);
+INSERT INTO pg_temp.settings(key,value) VALUES ('llm_judge_scope_review','true');
 CREATE TEMP TABLE llm_profiles (LIKE llm_profiles INCLUDING DEFAULTS);
 CREATE TEMP TABLE intercept_pending (LIKE intercept_pending INCLUDING DEFAULTS);
 ALTER TABLE pg_temp.intercept_pending ALTER COLUMN id SET DEFAULT 1;
@@ -169,6 +170,37 @@ SET search_path TO pg_temp;`)
 		provByProfile: map[int64]*provEntry{1: {prov: p}, 2: {prov: p}},
 	}
 	return s, p
+}
+
+func TestScopeReviewRequiresOptIn(t *testing.T) {
+	s, p := scopeCacheFixture(t)
+	if _, err := s.m.pg.Exec(`DELETE FROM settings WHERE key='llm_judge_scope_review'`); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := s.m.interceptor.GetJudgeConfigContext(t.Context())
+	if err != nil || cfg.Enabled || cfg.ScopeReviewEnabled {
+		t.Fatal("model review enabled without an explicit setting")
+	}
+	review := func() agent.NetworkAccessDecision {
+		return s.reviewNetworkAccessScope(t.Context(), 42, "subdomain", "review.invalid", "fixture", nil, nil)
+	}
+	if got := review(); got.Action != "ask" || p.calls != 0 {
+		t.Fatal("default scope review consulted the model or skipped manual approval")
+	}
+	cfg.ScopeReviewEnabled = true
+	if err := s.m.interceptor.SetJudgeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := review(); got.Action != "allow" || p.calls != 1 {
+		t.Fatal("explicitly enabled scope review did not consult the model")
+	}
+	cfg.ScopeReviewEnabled = false
+	if err := s.m.interceptor.SetJudgeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := review(); got.Action != "ask" || p.calls != 1 {
+		t.Fatal("disabled scope review reused a model approval")
+	}
 }
 
 func TestScopeJudgeCacheBindsSyntheticRequest(t *testing.T) {

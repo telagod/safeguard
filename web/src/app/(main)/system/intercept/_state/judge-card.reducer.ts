@@ -17,7 +17,7 @@ export const defaultJudge = (): JudgeConfig => ({
   fail_action: "ask",
   ask_timeout_seconds: 300,
   ask_timeout_action: "deny",
-  scope_review_enabled: true,
+  scope_review_enabled: false,
   worker_public_egress_no_approval: false,
 });
 

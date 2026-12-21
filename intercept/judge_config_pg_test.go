@@ -25,8 +25,8 @@ SET search_path TO pg_temp`); err != nil {
 	}
 	i := New(d)
 	cfg, err := i.GetJudgeConfigContext(t.Context())
-	if err != nil || cfg.Enabled || cfg.Mode != JudgeModeClosed || !cfg.ScopeReviewEnabled || cfg.Prompt != DefaultJudgePrompt {
-		t.Fatal("legacy defaults changed")
+	if err != nil || cfg.Enabled || cfg.Mode != JudgeModeClosed || cfg.ScopeReviewEnabled || cfg.Prompt != DefaultJudgePrompt {
+		t.Fatal("model review must require explicit opt-in")
 	}
 	cfg.Enabled, cfg.ProfileID, cfg.Prompt = true, 13, "policy one"
 	cfg.WorkerPublicEgressNoApproval = true
@@ -93,6 +93,42 @@ func TestJudgeSettingsStorageUnavailable(t *testing.T) {
 	}
 	if got, ok := i.Judge(t.Context(), "Read", benignArgs); !ok || got.Action != "deny" {
 		t.Fatal("missing store allowed a tool")
+	}
+}
+
+func TestDisabledJudgeIgnoresUnusedModelOptions(t *testing.T) {
+	d := targetTestDB(t)
+	d.SetMaxOpenConns(1)
+	d.SetConnMaxLifetime(0)
+	d.SetConnMaxIdleTime(0)
+	if _, err := d.Exec(`CREATE TEMP TABLE settings (LIKE settings INCLUDING DEFAULTS INCLUDING INDEXES); SET search_path TO pg_temp`); err != nil {
+		t.Fatal(err)
+	}
+	i := New(d)
+	f := &fakeCompleter{reply: closedReply(nil)}
+	i.SetCompleter(f.complete)
+	for _, key := range []string{settingJudgeProfileID, settingJudgeTimeoutSecs, settingJudgeAskTimeoutSecs} {
+		if _, err := d.Exec(`DELETE FROM settings`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.SetSetting(key, "invalid"); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := i.Judge(t.Context(), "Read", benignArgs); ok || got.Action != "" || f.calls != 0 {
+			t.Fatalf("disabled judge used %s or called the model: %+v", key, got)
+		}
+		if _, err := i.GetJudgeConfigContext(t.Context()); !errors.Is(err, ErrInvalidJudgeConfig) {
+			t.Fatalf("management did not report invalid stored %s", key)
+		}
+		if err := d.SetSetting(settingJudgeEnabled, "true"); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := i.Judge(t.Context(), "Read", benignArgs); !ok || got.Action != "deny" || f.calls != 0 {
+			t.Fatalf("enabled judge accepted invalid %s: %+v", key, got)
+		}
+	}
+	if got, ok := JudgeWithConfig(t.Context(), JudgeConfig{ProfileID: -1}, nil, f.complete, "Read", benignArgs); ok || got.Action != "" || f.calls != 0 {
+		t.Fatal("disabled explicit configuration validated unused model options")
 	}
 }
 

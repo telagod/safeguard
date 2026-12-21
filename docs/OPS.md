@@ -16,6 +16,13 @@ The `--profile build-only` build is required: `safeguard-worker` and `safeguard-
 build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
 skips them (the first task then fails with `No such image: safeguard-egress-proxy:local`, #900).
 
+Tasks use a per-task, scope-enforcing egress proxy. The shared proxy-pool router
+is optional: enable `COMPOSE_PROFILES=egress-router` and both
+`SAFEGUARD_EGRESS_ROUTER_URL` settings shown in `.env.example`, then build and
+start the active services with `docker compose build` and `docker compose up -d`.
+Keep these settings for later updates. The per-task proxy still enforces scope
+and does not fall back to a direct connection when a configured upstream fails.
+
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
 page: ...` in `server/auth.go`).
@@ -51,6 +58,12 @@ boundary and trusted proxies. No password or token value is ever logged there.
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
+
+Tool model review and outbound scope model review are both off by default. Enable
+either explicitly in **System → Intercept**; existing explicit choices are retained.
+With model review off, interception rules, destination gates and manual scope
+approval still apply. Unused model options cannot block tool execution, while
+invalid stored options remain visible through the settings API.
 
 ### Live judge regression
 

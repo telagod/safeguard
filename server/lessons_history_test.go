@@ -63,37 +63,6 @@ func TestLessonReplayKeepsOperatorAndLocalHistory(t *testing.T) {
 	}
 }
 
-func TestLessonCompactionFiltersAttributedEchoesWithoutChangingUserInput(t *testing.T) {
-	const action = "Confirmed fixture: historical example"
-	const summary = "- #5 [fact/confirmed] before " + action + " after (origin=worker)"
-	req := llm.CompletionRequest{Messages: []llm.Message{llm.UserText(summary)}}
-	ordinary := &taskLLMRuntime{}
-	compression := *ordinary
-	compression.generatedUserText = true
-	read := func(_ context.Context, visit func([]string) error) error { return visit([]string{action}) }
-	regular := ordinary.streamHooks()
-	regular.lessonHistory = read
-	out, err := regular.currentRequest(t.Context(), req)
-	if err != nil || out.Messages[0].Text() != summary {
-		t.Fatal("changed operator text", err)
-	}
-	h := compression.streamHooks()
-	h.lessonHistory = read
-	out, err = h.currentRequest(t.Context(), req)
-	if err != nil || out.Messages[0].Text() != strings.Replace(summary, action, "", 1) || req.Messages[0].Text() != summary {
-		t.Fatal("generated echo retained or historical text mutated", err)
-	}
-	h.lessonHistory = func(context.Context, func([]string) error) error { return nil }
-	out, err = h.currentRequest(t.Context(), req)
-	if err != nil || out.Messages[0].Text() != summary {
-		t.Fatal("removed text without a usage record", err)
-	}
-	h.lessonHistory = func(context.Context, func([]string) error) error { return errors.New("offline") }
-	if _, err := h.currentRequest(t.Context(), req); !errors.Is(err, errLessonHistory) {
-		t.Fatal("compactor accepted unavailable history", err)
-	}
-}
-
 type lessonRetryProvider struct {
 	calls []llm.CompletionRequest
 }
@@ -189,7 +158,7 @@ func TestLessonHistoryUnchangedKeepsBuffers(t *testing.T) {
 			{Type: llm.BlockToolUse, Input: json.RawMessage(`{"x":"synthetic"}`)},
 		}})
 	}
-	out, err := filterLessonHistory(t.Context(), req, nil, false)
+	out, err := filterLessonHistory(t.Context(), req, nil)
 	if err != nil || &out.Messages[0] != &req.Messages[0] || &out.System[0] != &req.System[0] {
 		t.Fatal("unchanged request copied or failed")
 	}
@@ -206,7 +175,7 @@ func TestLessonWithdrawalBatchesAreAtomicForCaller(t *testing.T) {
 		}
 		return visit([]string{"next", "old"})
 	}
-	out, err := filterLessonHistory(t.Context(), req, reader, false)
+	out, err := filterLessonHistory(t.Context(), req, reader)
 	if err != nil || out.Messages[0].Content[0].Text != "old revision / old / next" || out.Messages[1].Content[0].Text != " /  / " {
 		t.Fatal("bad multi-page withdrawal", err)
 	}
@@ -216,7 +185,7 @@ func TestLessonWithdrawalBatchesAreAtomicForCaller(t *testing.T) {
 		}
 		return errors.New("history read interrupted")
 	}
-	out, err = filterLessonHistory(t.Context(), req, failed, false)
+	out, err = filterLessonHistory(t.Context(), req, failed)
 	if !errors.Is(err, errLessonHistory) || len(out.Messages) != 0 || req.Messages[1].Content[0].Text != "old revision / old / next" {
 		t.Fatal("partly filtered output was usable or caller mutated", err)
 	}

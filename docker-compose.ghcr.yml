@@ -4,8 +4,8 @@
 #   docker compose -f docker-compose.ghcr.yml --profile build-only pull
 #   docker compose -f docker-compose.ghcr.yml up -d
 #
-# The pull above also fetches safeguard-worker, safeguard-egress-proxy and
-# safeguard-egress-router, which the runner needs per task / for shared pool routing.
+# The pull above also fetches safeguard-worker and safeguard-egress-proxy,
+# which the runner needs per task. Shared pool routing is opt-in (see .env.example).
 # A plain pull skips workers/proxy, and the first task then fails with "No such image".
 #
 # Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
@@ -125,9 +125,6 @@ services:
     image: ghcr.io/telagod/safeguard-runner:${SAFEGUARD_IMAGE_TAG:-0.7.1}
     networks:
       - runner-net
-    depends_on:
-      safeguard-egress-router:
-        condition: service_started
     volumes:
       # Only the host side of the engine socket is configurable (rootless Podman
       # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
@@ -151,8 +148,8 @@ services:
       SAFEGUARD_TASK_NET_POOL: ${SAFEGUARD_TASK_NET_POOL:-100.64.0.0/10}
       SAFEGUARD_EGRESS_NET: ${SAFEGUARD_EGRESS_NET:-egress-net}
       SAFEGUARD_TASK_DNS: ${SAFEGUARD_TASK_DNS:-}
-      SAFEGUARD_EGRESS_ROUTER_URL: ${SAFEGUARD_EGRESS_ROUTER_URL:-http://safeguard-egress-router:8790}
-      SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL: ${SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL:-http://safeguard-egress-router:8791}
+      SAFEGUARD_EGRESS_ROUTER_URL: ${SAFEGUARD_EGRESS_ROUTER_URL:-}
+      SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL: ${SAFEGUARD_EGRESS_ROUTER_PRIVATE_URL:-}
       SAFEGUARD_EGRESS_ROUTER_TOKEN: ${SAFEGUARD_EGRESS_ROUTER_TOKEN:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$SAFEGUARD_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
@@ -174,6 +171,7 @@ services:
 
   safeguard-egress-router:
     image: ghcr.io/telagod/safeguard-egress-router:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    profiles: ["egress-router"]
     networks:
       - egress-net
     volumes:

@@ -197,18 +197,23 @@ update_docker(){
   normalize_env
   ensure_runner_token
   persist_docker_sock
-  # Touch only safeguard and safeguard-runner: postgres is pinned to 16-alpine and does not
-  # need upgrading along (pulling it wastes bandwidth, and a major version bump
-  # risks compatibility). The worker and proxy images are built locally because the
-  # runner creates one container of each per task.
+  local active_services egress_net services=(safeguard safeguard-runner)
+  active_services="$("${COMPOSE_CMD[@]}" config --services)"
+  if grep -qx safeguard-egress-router <<< "$active_services"; then
+    services+=(safeguard-egress-router)
+    # The optional router attaches before any task asks the runner for a bridge.
+    egress_net="${SAFEGUARD_EGRESS_NET:-$(sed -n 's/^SAFEGUARD_EGRESS_NET=//p' .env | tail -n 1 | tr -d '"')}"
+    [ -n "$egress_net" ] || egress_net="egress-net"
+    docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
+  fi
+  # Recreate execution services, including the shared router only when enabled.
+  # Keep build-only worker and proxy services out of `up`, even if that profile
+  # is enabled; the runner creates those containers per task.
   info "Building the panel and the sandbox images from this checkout…"
-  "${COMPOSE_CMD[@]}" build safeguard safeguard-runner safeguard-egress-router
+  "${COMPOSE_CMD[@]}" build "${services[@]}"
   "${COMPOSE_CMD[@]}" --profile build-only build safeguard-worker safeguard-egress-proxy
-  egress_net="$(grep -E '^SAFEGUARD_EGRESS_NET=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"' )"
-  [ -n "$egress_net" ] || egress_net="egress-net"
-  docker network inspect "$egress_net" >/dev/null 2>&1 || docker network create "$egress_net" >/dev/null
-  info "Recreating safeguard, safeguard-runner and safeguard-egress-router (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d safeguard safeguard-runner safeguard-egress-router
+  info "Recreating active services (schema migrates automatically on restart)…"
+  "${COMPOSE_CMD[@]}" up -d "${services[@]}"
   ok "Update complete → http://localhost:8787"
   info "View logs: ${COMPOSE_CMD[*]} logs -f safeguard"
   info "Clean up old images (optional): docker image prune -f"

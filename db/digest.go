@@ -1,8 +1,7 @@
 package db
 
-// cold-digest §1/§2.3/§5: persistence for cold-node compression — the round
-// counter, cold_since_round stamps, content versions, digest nodes and the
-// covers edges that are the source of truth for "which digest folds node X".
+// Historical graph digest persistence and validated reads. Source records and
+// covers edges retain the evidence behind every previously stored summary.
 
 import (
 	"context"
@@ -14,98 +13,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// BumpRound advances this exploration's planner-round counter and returns the
-// new value (§2.3). Called once per planner wake-up.
-func (s *ExplorationStore) BumpRound() (int64, error) {
-	var r int64
-	err := s.db.QueryRow(`UPDATE explorations SET round_no = round_no + 1 WHERE id=$1 RETURNING round_no`, s.expID).Scan(&r)
-	return r, err
-}
-
-// RoundNo returns the current planner-round counter.
-func (s *ExplorationStore) RoundNo() (int64, error) {
-	var r int64
-	err := s.db.QueryRow(`SELECT round_no FROM explorations WHERE id=$1`, s.expID).Scan(&r)
-	return r, err
-}
-
-// ColdStamps returns cold_since_round for every foldable node (intent/fact):
-// id → *round (nil when the node is hot / unstamped). Used to compute the ≥R
-// debounce and to know which stamps to set/clear this round.
-func (s *ExplorationStore) ColdStamps() (map[int64]*int64, error) {
-	rows, err := s.db.Query(`SELECT id, cold_since_round FROM exploration_nodes
-		WHERE exploration_id=$1 AND kind IN ('intent','fact')`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]*int64{}
-	for rows.Next() {
-		var id int64
-		var cs sql.NullInt64
-		if err := rows.Scan(&id, &cs); err != nil {
-			return nil, err
-		}
-		if cs.Valid {
-			v := cs.Int64
-			out[id] = &v
-		} else {
-			out[id] = nil
-		}
-	}
-	return out, rows.Err()
-}
-
-// StampOp is one cold_since_round change: Set stamps Round; !Set clears it.
-type StampOp struct {
-	ID    int64
-	Set   bool
-	Round int64
-}
-
-// ApplyStampOps writes a batch of cold_since_round changes in one transaction.
-func (s *ExplorationStore) ApplyStampOps(ops []StampOp) error {
-	if len(ops) == 0 {
-		return nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, o := range ops {
-		if o.Set {
-			if _, err := tx.Exec(`UPDATE exploration_nodes SET cold_since_round=$1 WHERE id=$2 AND exploration_id=$3`, o.Round, o.ID, s.expID); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.Exec(`UPDATE exploration_nodes SET cold_since_round=NULL WHERE id=$1 AND exploration_id=$2`, o.ID, s.expID); err != nil {
-				return err
-			}
-		}
-	}
-	return tx.Commit()
-}
-
-// ContentVersions returns id → content_version for all nodes (§5.3 signature).
-func (s *ExplorationStore) ContentVersions() (map[int64]int, error) {
-	rows, err := s.db.Query(`SELECT id, content_version FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]int{}
-	for rows.Next() {
-		var id int64
-		var v int
-		if err := rows.Scan(&id, &v); err != nil {
-			return nil, err
-		}
-		out[id] = v
-	}
-	return out, rows.Err()
-}
 
 // The input rows supply a digest ID (0 when preparing a new digest) and sorted
 // member IDs. Recompute context from the graph in the same SQL snapshot as

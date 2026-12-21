@@ -46,7 +46,6 @@ type Planner struct {
 	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
-	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
 
 	// passiveSignals reports deterministic passive leads from recorded traffic
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
@@ -69,11 +68,6 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
-
-// SetCompactor wires the cold-node compactor (cold-digest §7). Called each
-// planner wake-up to advance the round counter, maintain cold stamps, and
-// (off the hot path) fold cold nodes into digests. nil = feature disabled.
-func (p *Planner) SetCompactor(c *Compactor) { p.compactor = c }
 
 // SetNonStreaming wires a resolver deciding whether runs use the non-streaming
 // model path (true = non-streaming). nil/unset = streaming (default).
@@ -687,11 +681,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err != nil {
 		return false, "", err
 	}
-	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
-	// cold_since_round stamps, and (if a threshold is hit) kick off background
-	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
-	// runs in a detached goroutine so it never adds latency to this round.
-	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)

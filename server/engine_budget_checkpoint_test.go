@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/llmrec"
 )
 
 type checkpointUsageFixture struct {
@@ -71,6 +72,34 @@ func checkpointFixture(t *testing.T) (*Manager, *Task, int64) {
 	m.tasks[task.ID] = task
 	m.mu.Unlock()
 	return m, task, row.ID
+}
+
+func TestBudgetActivationImportsUnbudgetedUsage(t *testing.T) {
+	setSyntheticDispatchBudget(t, "")
+	m, task, id := checkpointFixture(t)
+	ctx := llmrec.WithTaskID(t.Context(), task.ID)
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task.ID) })
+	costCall(t, ctx, m.pg, "fixture", "planner", 80_000)
+	if b, err := m.pg.LoadRunBudget(ctx, id); err != nil || b != (db.RunBudget{}) {
+		t.Fatalf("unbudgeted call created a checkpoint: %+v %v", b, err)
+	}
+	if NewEngine(m).budgetFor(task.ID) != nil {
+		t.Fatal("unbudgeted call created a ledger")
+	}
+	t.Setenv("SAFEGUARD_TASK_BUDGET_TOKENS", "200000")
+	e := NewEngine(m)
+	if s := e.budgetFor(task.ID).State(); s.Spent != (agent.Spend{Tokens: 80_000, Turns: 1}) || !s.Plan || !s.Dispatch {
+		t.Fatalf("enabled budget did not import earlier usage: %+v", s)
+	}
+	pctx, meter, ok := e.reservePlannerRound(ctx, task, false, false)
+	if !ok || meter == nil {
+		t.Fatal("first budgeted planner reservation denied")
+	}
+	costCall(t, pctx, m.pg, "fixture", "planner", 123)
+	meter.Finish()
+	if b, err := m.pg.LoadRunBudget(ctx, id); err != nil || b.Revision != 2 || b.InFlight != 0 || b.SpentTokens != 80_123 || b.SpentTurns != 2 {
+		t.Fatalf("first budgeted call lost or duplicated usage: %+v %v", b, err)
+	}
 }
 
 func TestBudgetAdmissionFloorCannotCreateCapacity(t *testing.T) {
@@ -194,9 +223,9 @@ func TestBudgetCheckpointRestartAndEstimateExcess(t *testing.T) {
 	if st.EstimateExceededRuns != 1 || st.EstimateExcessTokens != 55_004 || st.OverBudgetTokens != 5_004 || st.SpentTurns != 2 || agent.BudgetAllowsCall(ctx) {
 		t.Fatalf("live excess or hard stop wrong: %+v", st)
 	}
-	// A new engine cannot inherit an old owner's unfinished work, even if
-	// configuration now turns budgeting off.
-	for _, policy := range []string{"100000", ""} {
+	// An enabled policy cannot inherit an old owner's unfinished work,
+	// even if the operator raises the limit.
+	for _, policy := range []string{"100000", "200000"} {
 		setSyntheticDispatchBudget(t, policy)
 		restart := NewEngine(m)
 		if _, _, err := restart.reserveWorker(t.Context(), task.ID); !errors.Is(err, errBudgetUnknown) {
@@ -301,7 +330,7 @@ func TestBudgetCheckpointFinalPendingAndWriteConflict(t *testing.T) {
 }
 
 func TestBudgetCheckpointLostOwnerWhilePersistingCanStillDrain(t *testing.T) {
-	setSyntheticDispatchBudget(t, "")
+	setSyntheticDispatchBudget(t, "1000000")
 	m, lease, err := NewActiveManager(t.Context(), t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -359,7 +388,7 @@ func TestDispatchLeaseBlocksExistingAndNewAdmissions(t *testing.T) {
 	}
 	defer finish()
 	planCtx, meter, ok := e.reservePlannerRound(t.Context(), task, false, false)
-	if !ok || meter == nil || !agent.BudgetAllowsCall(ctx) || !agent.BudgetAllowsCall(planCtx) {
+	if !ok || meter != nil || !agent.BudgetAllowsCall(ctx) || !agent.BudgetAllowsCall(planCtx) {
 		t.Fatal("healthy lease rejected")
 	}
 	defer meter.Finish()
