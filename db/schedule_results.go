@@ -277,7 +277,7 @@ func (d *DB) SettleScheduledRuns(jobID int64) error {
  WHERE ($1::bigint=0 OR r.job_id=$1) AND r.comparison_status='pending' AND
  (r.superseded_status IS NOT NULL OR t.id IS NULL OR t.deleted_at IS NOT NULL OR t.status IN ('done','failed','timeout')
  OR (t.status='running' AND NOT t.paused AND NOT t.queued AND r.status='launched')
- OR (t.status IN ('created','running') AND NOT t.paused AND NOT t.queued AND r.status='launched'
+ OR (t.status IN ('created','running') AND NOT t.paused AND NOT t.queued
      AND EXISTS (SELECT 1 FROM planner_progress p WHERE p.exploration_id=t.exploration_id AND p.state='needs_attention')))
  ORDER BY COALESCE(r.comparison_checked_at,r.started_at),r.id LIMIT 100 FOR UPDATE OF r SKIP LOCKED
  )
