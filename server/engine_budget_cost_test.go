@@ -105,16 +105,16 @@ func TestBudgetCostCheckpointReceiptsAndRestart(t *testing.T) {
 	t.Setenv("SAFEGUARD_TASK_BUDGET_COST", "")
 	t.Setenv("SAFEGUARD_INTENT_BUDGET_COST", "")
 	e = NewEngine(m)
-	l = e.budgetFor(task.ID)
-	if !l.AccountingOnly() || l.State().Spent.CostMicros != 13000 || l.State().Excess.CostMicros != 5000 {
-		t.Fatalf("lost charged cost %+v", l.State())
+	if l = e.budgetFor(task.ID); l != nil {
+		t.Fatalf("disabled budget still created a ledger: %+v", l.State())
 	}
 	pctx, planner, ok = e.reservePlannerRound(ctx, task, false, false)
-	if !ok {
-		t.Fatal("accounting planner")
+	if !ok || planner != nil {
+		t.Fatalf("disabled budget gated planner: ok=%v meter=%v", ok, planner)
 	}
-	costCall(t, pctx, m.pg, profile, "planner", 1000)
-	planner.Finish()
+	// Usage is still recorded against the checkpoint when a task context is
+	// present, so re-enabling a budget sees the charges made while disabled.
+	costCall(t, llmrec.WithTaskID(pctx, task.ID), m.pg, profile, "planner", 1000)
 	t.Setenv("SAFEGUARD_TASK_BUDGET_COST", "0.02")
 	e = NewEngine(m)
 	if s := e.budgetFor(task.ID).State(); s.Spent.CostMicros != 20000 || s.Dispatch || s.Plan || s.Unavailable {

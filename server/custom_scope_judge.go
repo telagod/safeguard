@@ -94,7 +94,7 @@ func scopeJudgePrompt(outLang string) string {
 }
 
 func scopeReviewCompletion(ctx context.Context, prov llm.Provider, prompt string, modelInput []byte) (string, error) {
-	return streamCollectText(llmrec.WithWorker(ctx, judgeWorkerLane), prov, prompt, string(modelInput), scopeJudgeMaxOutputTokens)
+	return streamCollectText(llmrec.WithDefaultWorker(ctx, judgeWorkerLane), prov, prompt, string(modelInput), scopeJudgeMaxOutputTokens)
 }
 
 func (s *Server) wireCustomScopeJudge() {

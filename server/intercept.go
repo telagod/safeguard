@@ -46,7 +46,10 @@ func (s *Server) wireInterceptReviewer() {
 		}
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
-		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+		// Keep an existing lane (e.g. reporter conversations triggered by a task):
+		// only worker/planner runs carry a budget receipt, so relabelling an
+		// unmetered conversation as "judge" would corrupt the task checkpoint.
+		ctx = llmrec.WithDefaultWorker(ctx, judgeWorkerLane)
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
@@ -73,7 +76,7 @@ func (s *Server) wireInterceptReviewer() {
 const closedJudgeMaxTokens = 1536
 
 func closedReviewCompletion(ctx context.Context, prov llm.Provider, system, user string) (string, error) {
-	return streamCollectText(llmrec.WithWorker(ctx, judgeWorkerLane), prov, system, user, closedJudgeMaxTokens)
+	return streamCollectText(llmrec.WithDefaultWorker(ctx, judgeWorkerLane), prov, system, user, closedJudgeMaxTokens)
 }
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.

@@ -97,7 +97,7 @@ func (m *Manager) ProxyPoolRotationConfig() ProxyPoolRotationConfig {
 	}
 	if v, ok, err := m.pg.GetSettingCached(settingProxyPoolRotateMode, 3*time.Second); err == nil && ok {
 		mode := strings.ToLower(strings.TrimSpace(v))
-		if mode == proxyRotateModeOff || mode == proxyRotateModeInterval || mode == proxyRotateModePerRequest {
+		if mode == proxyRotateModeOff || mode == proxyRotateModeInterval || mode == proxyRotateModePerRequest || mode == proxyRotateModeSticky {
 			def.Mode = mode
 		}
 	}

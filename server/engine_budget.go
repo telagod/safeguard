@@ -129,7 +129,13 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 	account.pricing = nil
 	l := agent.NewBudgetLedger(agent.BudgetsFromEnv())
 	account.ledger = l
-	if e.m == nil || (l == nil && e.m.pg == nil) {
+	if l == nil {
+		// No budget is configured: do not create an accounting-only ledger.
+		// Its checkpoint writes and unconfirmed-detail failures must never
+		// gate dispatch or pause a task that has no budget policy.
+		return nil
+	}
+	if e.m == nil {
 		return l
 	}
 	var tokens, turns, costMicros int64
@@ -141,16 +147,12 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 		ctx, cancel := context.WithTimeout(context.Background(), checkpointTimeout)
 		defer cancel()
 		account.prior, err = e.m.pg.LoadRunBudget(ctx, id)
-		if err == nil && l == nil && (account.prior.Revision != 0 || e.dispatchLease != nil) {
-			l = agent.NewAccountingLedger()
-			account.ledger = l
-		}
 		b := account.prior
 		tokens, turns, costMicros = b.SpentTokens, b.SpentTurns, b.SpentCostMicros
 		// Once measured, cost stays in the checkpoint across policy changes.
 		// Never revalue prior charges or use pruned rows to reduce other counters.
-		trackCost = l != nil && (l.HasCostBudget() || b.CostTracked)
-		if err == nil && l != nil && b.InFlight == 0 && !b.FinalPending {
+		trackCost = l.HasCostBudget() || b.CostTracked
+		if err == nil && b.InFlight == 0 && !b.FinalPending {
 			switch {
 			case trackCost && !b.CostTracked:
 				var retainedTokens, retainedTurns int64
@@ -167,10 +169,6 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 	// Policy changes, including disabling budgets, cannot waive a hold left
 	// behind by an interrupted process. Do not auto-retry a known obligation.
 	if err != nil || tokens < 0 || turns < 0 || costMicros < 0 || b.InFlight != 0 || b.FinalPending {
-		if l == nil {
-			l = &agent.BudgetLedger{}
-			account.ledger = l
-		}
 		l.MarkUnavailable()
 		switch {
 		case b.InFlight != 0:
@@ -183,9 +181,6 @@ func (e *Engine) budgetFor(taskID string) *agent.BudgetLedger {
 		}
 		log.Printf("[budget] task %s dispatch blocked (%s, checkpoint revision %d)", taskID, account.reason, b.Revision)
 		return l
-	}
-	if l == nil {
-		return nil
 	}
 	// Import retained usage only before the first checkpoint. Live details
 	// thereafter are counted transactionally, independently of retention.

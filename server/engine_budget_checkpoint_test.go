@@ -12,7 +12,6 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
-	"github.com/telagod/safeguard/llmrec"
 )
 
 type checkpointUsageFixture struct {
@@ -24,80 +23,35 @@ func (p checkpointUsageFixture) Complete(context.Context, llm.CompletionRequest)
 	return llm.Message{}, "stop", llm.Usage{InputTokens: p.tokens}, nil
 }
 
-func TestBudgetCheckpointDisabledPolicyStillAccountsForRecordedAndMissingDetail(t *testing.T) {
+func TestBudgetDisabledPolicyDoesNotGateTasks(t *testing.T) {
 	setSyntheticDispatchBudget(t, "")
 	m, task, id := checkpointFixture(t)
 	ctx := t.Context()
 	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task.ID) })
+	// A leftover checkpoint hold from an earlier budgeted run must not gate a
+	// deployment with no budget policy configured.
 	if err := m.pg.ReserveRunBudget(ctx, id, 0, 10, 1, 0, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.pg.InsertLLMUsage(&db.LLMUsage{TaskID: task.ID, Worker: "planner", InputTokens: 60, Status: "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.pg.SetPaused(id, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.pg.Exec(`SELECT review_task_run_budget($1,1,100,4,'review-A')`, id); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.pg.SetPaused(id, false); err != nil {
-		t.Fatal(err)
-	}
 	e := NewEngine(m)
-	if l := e.budgetFor(task.ID); l == nil || !l.AccountingOnly() || l.State().Spent.Tokens != 100 {
-		t.Fatal("disabled policy lost the checkpoint")
+	if l := e.budgetFor(task.ID); l != nil {
+		t.Fatalf("disabled budget created a ledger: %+v", l.State())
 	}
-	meter := func(n int, store *db.DB) {
-		t.Helper()
-		pctx, meter, ok := e.reservePlannerRound(ctx, task, false, false)
-		if !ok || meter == nil {
-			t.Fatal("accounting-only reservation missing")
-		}
-		rec := llmrec.Wrap(checkpointUsageFixture{tokens: n}, store, "fixture", "", "", "", func() bool { return false })
-		if _, _, _, err := rec.Complete(llmrec.WithTaskID(llmrec.WithWorker(pctx, "planner"), task.ID), llm.CompletionRequest{}); err != nil {
-			t.Fatal(err)
-		}
-		meter.Finish()
-		if e.budgetUnavailable(task.ID) {
-			t.Fatal("receipt prevented settlement")
-		}
+	if e.budgetUnavailable(task.ID) || e.budgetBlocksClaim(task.ID) || e.budgetBlocksPlan(task.ID) || e.budgetStatus(task.ID) != nil {
+		t.Fatal("disabled budget published a gate or status")
 	}
-	meter(30, m.pg)
-	check := func(tokens, turns int64) {
-		t.Helper()
-		for range 2 {
-			l := NewEngine(m).budgetFor(task.ID)
-			if l == nil {
-				t.Fatal("restart lost accounting")
-			}
-			if l.State().Unavailable || l.State().Spent != (agent.Spend{Tokens: tokens, Turns: turns}) {
-				t.Fatalf("restart balance %+v", l.State())
-			}
-		}
+	wctx, release, err := e.reserveWorker(ctx, task.ID)
+	if err != nil || wctx == nil {
+		t.Fatalf("worker gated without budget: %v", err)
 	}
-	setSyntheticDispatchBudget(t, "1000000")
-	check(130, 5)
-	// Simulate retention of only a subset of the original detail. The
-	// subsequent receipt-less call must still be charged exactly once.
-	if _, err := m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1 AND input_tokens=60`, task.ID); err != nil {
-		t.Fatal(err)
+	release()
+	pctx, meter, ok := e.reservePlannerRound(ctx, task, false, false)
+	if !ok || meter != nil || pctx == nil {
+		t.Fatalf("planner gated without budget: ok=%v meter=%v", ok, meter)
 	}
-	meter(17, nil)
-	check(147, 6)
-	// Force an actual insert failure after the trigger ran. Neither the
-	// rolled-back receipt nor its row is required to settle known spend.
-	if _, err := m.pg.Exec(`CREATE OR REPLACE FUNCTION test_deny_budget_usage() RETURNS trigger LANGUAGE plpgsql AS $$
- BEGIN RAISE EXCEPTION 'synthetic detail rollback'; END $$`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = m.pg.Exec(`DROP FUNCTION IF EXISTS test_deny_budget_usage() CASCADE`) })
-	if _, err := m.pg.Exec(`CREATE TRIGGER test_deny_budget_usage AFTER INSERT ON llm_usage
-	 FOR EACH ROW WHEN (NEW.model='fixture' AND NEW.task_id='` + task.ID + `') EXECUTE FUNCTION test_deny_budget_usage()`); err != nil {
-		t.Fatal(err)
-	}
-	meter(9, m.pg)
-	check(156, 7)
 }
 
 func checkpointFixture(t *testing.T) (*Manager, *Task, int64) {
