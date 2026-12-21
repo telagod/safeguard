@@ -53,10 +53,6 @@ function statusBg(code: number): string {
 
 // ── sub-components ────────────────────────────────────────────────────────────
 
-function LiveDot({ className }: { className?: string }) {
-  return <span className={cn("inline-block size-1.5 shrink-0 animate-pulse rounded-full bg-blue-400", className)} />;
-}
-
 function SectionTitle({
   icon: Icon,
   children,
@@ -142,12 +138,7 @@ export function Diagnostics({ company }: { company?: string }) {
     captureNotice = snapshotLabel(settingsRead);
     captureLabel = t("Unknown");
   } else if (settings.traffic_capture) {
-    captureNotice = (
-      <>
-        <LiveDot />
-        <span>{t("Recording")}</span>
-      </>
-    );
+    captureNotice = t("Capture enabled");
     captureLabel = t("On");
   } else {
     captureNotice = (

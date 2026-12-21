@@ -103,6 +103,7 @@ export default function TrafficPage() {
     state;
   const { page, size } = pagination;
   const { traffic } = list;
+  const captureStatus = traffic?.enabled ? t("Capture enabled") : t("Capture disabled");
   const { hosts, selected: selectedHosts } = hostPicker;
   const { detail } = inspector;
   const selectedFlows = state.selection;
@@ -408,7 +409,7 @@ export default function TrafficPage() {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div>
           <h1 className="font-semibold text-xl tracking-tight">{t("Traffic")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
+          <p className="text-muted-foreground text-sm">{t("Saved HTTP requests and responses")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm sm:gap-3 lg:justify-end lg:gap-4">
           <span
@@ -420,7 +421,7 @@ export default function TrafficPage() {
             )}
           >
             <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? t("Recording") : t("Disabled")}
+            {traffic ? captureStatus : t("Unknown")}
           </span>
           {traffic?.proxy && (
             <span className="hidden max-w-[16rem] truncate font-mono text-muted-foreground text-xs lg:inline">

@@ -114,6 +114,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		case http.StatusNotFound:
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if _, exec := reqBody.(ExecRequest); exec && decodeRunnerResponse(respRaw, &failure) && failure.Error == errUntrustedRun.Error() {
+				return errRunDirRejected
+			}
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 		case http.StatusBadGateway:
 			return fmt.Errorf("%w: %s", ErrProxyBlocked, msg)

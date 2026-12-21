@@ -1,3 +1,8 @@
+// Output is untrusted. This is a display hint, not a change to the shell's exit status.
+export function reportsCurlCAError(tool: string, output: string): boolean {
+  return tool === "Bash" && /^curl: \(77\)(?:[ \t]|$)/m.test(output);
+}
+
 // Norma appends this status after the collected process output. The optional
 // untrusted-output boundary encloses the status as well as the process output.
 export function reportsBashExit127(output: string): boolean {

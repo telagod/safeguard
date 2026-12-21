@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -85,6 +86,27 @@ func TestRunnerClientDoesNotEchoUnexpectedGatewayBody(t *testing.T) {
 		const marker = "private-fixture-text"
 		if _, err := receiptClient(code, marker).Health(t.Context()); err == nil || strings.Contains(err.Error(), marker) {
 			t.Fatalf("unexpected gateway response exposed at status %d", code)
+		}
+	}
+}
+
+func TestRunnerClientClassifiesRunDirectoryConflict(t *testing.T) {
+	rec := httptest.NewRecorder()
+	(&RunnerServer{}).writeBackendErr(rec, errors.Join(errUntrustedRun, errors.New("private-fixture-text")))
+	req := ExecRequest{Argv: []string{"fixture"}}
+	res, err := receiptClient(rec.Code, rec.Body.String()).Exec(t.Context(), "7", req)
+	if !IsUnavailable(err) || errors.Is(err, ErrDockerUnavailable) || err.Error() != "sandbox run directory verification failed" || res != (ExecResponse{}) {
+		t.Fatalf("unexpected run directory rejection: %v", err)
+	}
+
+	for _, body := range []string{
+		`{"error":"private-fixture-text"}`,
+		`{"error":"private-fixture-text","error":"` + errUntrustedRun.Error() + `"}`,
+		`{"error":"` + errUntrustedRun.Error() + `","exit_code":0}`,
+	} {
+		_, err := receiptClient(http.StatusConflict, body).Exec(t.Context(), "7", req)
+		if !errors.Is(err, ErrDockerUnavailable) || strings.Contains(err.Error(), "private-fixture-text") {
+			t.Fatal("untrusted conflict changed classification or exposed its body")
 		}
 	}
 }

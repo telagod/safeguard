@@ -86,6 +86,7 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	errRunDirRejected    = errors.New("sandbox run directory verification failed")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be
@@ -209,7 +210,8 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	}, nil
 }
 
-// IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
+// IsUnavailable reports runner, Docker or workspace isolation failures that
+// require pausing the task.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable)
+	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable) || errors.Is(err, errRunDirRejected)
 }
