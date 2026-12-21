@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 )
 
 // The backend stores one checked directory with its physical worker, under
@@ -17,19 +18,39 @@ type runChecks struct {
 
 var errUntrustedRun = errors.New("run directory requires a trusted permission migration")
 
+// transientRunChange marks a verification walk that raced a concurrent writer
+// (the panel's file tools and a worker command can run in the same turn). It is
+// retried briefly before the directory is declared untrusted.
+type transientRunChange struct{ msg string }
+
+func (e transientRunChange) Error() string { return e.msg }
+
 func (c runChecks) matches(other runChecks) bool {
 	return c.leaf != "" && c.leaf == other.leaf && c.task != nil && other.task != nil &&
 		c.dir != nil && other.dir != nil && os.SameFile(c.task, other.task) && os.SameFile(c.dir, other.dir)
 }
 
 func (c runChecks) bind(ctx context.Context, base, id, leaf string) (runChecks, error) {
-	if err := c.verify(ctx, base, id, leaf, 0, WorkerGID); err != nil {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		err := c.verify(ctx, base, id, leaf, 0, WorkerGID)
+		if err == nil {
+			return c, nil
+		}
 		if ctx.Err() != nil {
 			return runChecks{}, ctx.Err()
 		}
+		var transient transientRunChange
+		if attempt < attempts && errors.As(err, &transient) {
+			select {
+			case <-ctx.Done():
+				return runChecks{}, ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			continue
+		}
 		return runChecks{}, errors.Join(errUntrustedRun, err)
 	}
-	return c, nil
 }
 
 func openRunDirectory(root *os.Root, name string, owner, group uint32, leaf bool) (*os.Root, os.FileInfo, error) {
@@ -47,7 +68,7 @@ func openRunDirectory(root *os.Root, name string, owner, group uint32, leaf bool
 	opened, err := dir.Stat(".")
 	if err != nil || !os.SameFile(st, opened) {
 		dir.Close()
-		return nil, nil, errors.New("run directory changed")
+		return nil, nil, transientRunChange{"run directory changed"}
 	}
 	return dir, st, nil
 }
@@ -69,7 +90,7 @@ func (c *runChecks) verify(ctx context.Context, base, id, leaf string, owner, gr
 	}
 	defer root.Close()
 	if opened, err := root.Stat("."); err != nil || !os.SameFile(trusted, opened) {
-		return errors.New("workspace changed")
+		return transientRunChange{"workspace changed"}
 	}
 	if err := checkTaskMounts(root, id); err != nil {
 		return err
@@ -98,10 +119,10 @@ func (c *runChecks) verify(ctx context.Context, base, id, leaf string, owner, gr
 	// while we walked its old descriptor. Never publish a stale receipt.
 	after, err := task.Lstat(leaf)
 	if err != nil || !os.SameFile(st, after) || !validRunOwner(after, owner, group, true) {
-		return errors.New("run directory changed during inspection")
+		return transientRunChange{"run directory changed during inspection"}
 	}
 	if after, err := root.Lstat(id); err != nil || !os.SameFile(taskStat, after) || !validRunOwner(after, owner, group, false) {
-		return errors.New("task directory changed during inspection")
+		return transientRunChange{"task directory changed during inspection"}
 	}
 	*c = next
 	return nil
@@ -120,7 +141,7 @@ func checkRunTree(ctx context.Context, dir *os.Root, base, expected os.FileInfo)
 	defer f.Close()
 	got, err := f.Stat()
 	if err != nil || !os.SameFile(got, expected) || !safeRunEntry(base, got) {
-		return errors.New("run subdirectory changed during inspection")
+		return transientRunChange{"run subdirectory changed during inspection"}
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -157,7 +178,7 @@ func checkRunTree(ctx context.Context, dir *os.Root, base, expected os.FileInfo)
 		}
 	}
 	if after, err := f.Stat(); err != nil || !got.ModTime().Equal(after.ModTime()) || !sameRunDirectoryChange(got, after) {
-		return errors.New("run directory modified during inspection")
+		return transientRunChange{"run directory modified during inspection"}
 	}
 	return ctx.Err()
 }

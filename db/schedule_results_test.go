@@ -240,6 +240,32 @@ func TestScheduleSweepLooksPastParkedTasks(t *testing.T) {
 	}
 }
 
+func TestScheduleSweepSettlesNeedsAttentionTask(t *testing.T) {
+	d := scheduleFixtureDB(t)
+	j, r := scheduleFixtureRun(t, d, 0)
+	if _, err := d.Exec(`INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures)
+ SELECT exploration_id,'needs_attention','planning made no dispatchable progress','fp',3 FROM tasks WHERE id=$1
+ ON CONFLICT (exploration_id) DO UPDATE SET state='needs_attention',failures=3`, *r.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SettleScheduledRuns(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	var status, comparison, note string
+	if err := d.QueryRow(`SELECT status,comparison_status,error_text FROM scheduled_job_runs WHERE id=$1`, r.ID).
+		Scan(&status, &comparison, &note); err != nil {
+		t.Fatal(err)
+	}
+	if status != "incomparable" || comparison != "incomparable" || !strings.Contains(note, "needs attention") {
+		t.Fatalf("needs_attention receipt = %s/%s %q", status, comparison, note)
+	}
+	// The stuck sweep no longer blocks the next interval.
+	_, next := scheduleFixtureRun(t, d, j.ID)
+	if next == nil || next.TaskID == nil {
+		t.Fatal("next sweep did not launch after the stuck receipt settled")
+	}
+}
+
 func TestScheduleFirstTerminalSurvivesReopen(t *testing.T) {
 	d := scheduleFixtureDB(t)
 	for _, original := range []string{"timeout", "failed", "done"} {

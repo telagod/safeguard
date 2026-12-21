@@ -46,6 +46,26 @@ type ScopeRule struct {
 // CompanyStore operates on the companies + company_scope tables.
 type CompanyStore struct{ db *DB }
 
+// ListCompanyIDs returns every registered company id in creation order, bounded
+// by the task company-scope limit. An unbound scheduled sweep uses it to seed
+// the task's coverage scope with the whole asset library.
+func (d *DB) ListCompanyIDs() ([]int64, error) {
+	rows, err := d.Query(`SELECT id FROM companies ORDER BY id LIMIT $1`, MaxTaskCompanyCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
 	ErrCompanyNotFound     = errors.New("company not found")

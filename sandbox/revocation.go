@@ -290,7 +290,7 @@ func (rs *RunnerServer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := rs.revokePolicy(r.Context(), id, in.Revision); err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, id, err)
 		return
 	}
 	writeRunnerJSON(w, 200, RevocationReceipt{Revision: in.Revision, Deleted: true, Consumer: id})

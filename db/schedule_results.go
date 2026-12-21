@@ -276,7 +276,9 @@ func (d *DB) SettleScheduledRuns(jobID int64) error {
  SELECT r.id FROM scheduled_job_runs r LEFT JOIN tasks t ON t.id=r.task_id
  WHERE ($1::bigint=0 OR r.job_id=$1) AND r.comparison_status='pending' AND
  (r.superseded_status IS NOT NULL OR t.id IS NULL OR t.deleted_at IS NOT NULL OR t.status IN ('done','failed','timeout')
- OR (t.status='running' AND NOT t.paused AND NOT t.queued AND r.status='launched'))
+ OR (t.status='running' AND NOT t.paused AND NOT t.queued AND r.status='launched')
+ OR (t.status IN ('created','running') AND NOT t.paused AND NOT t.queued AND r.status='launched'
+     AND EXISTS (SELECT 1 FROM planner_progress p WHERE p.exploration_id=t.exploration_id AND p.state='needs_attention')))
  ORDER BY COALESCE(r.comparison_checked_at,r.started_at),r.id LIMIT 100 FOR UPDATE OF r SKIP LOCKED
  )
  UPDATE scheduled_job_runs r SET comparison_checked_at=clock_timestamp() FROM candidates c
@@ -314,7 +316,7 @@ func (d *DB) settleScheduledRun(jobID, runID int64) error {
 	}
 	defer tx.Rollback()
 	var taskID int64
-	var status, reason, superseded string
+	var status, reason, superseded, plannerState string
 	var scope []byte
 	var paused, queued bool
 	var completed sql.NullTime
@@ -322,11 +324,12 @@ func (d *DB) settleScheduledRun(jobID, runID int64) error {
 	// receipt for the same job was inserted between the scan and this lock.
 	err = tx.QueryRow(`SELECT COALESCE(t.id,0),COALESCE(t.status,'missing'),COALESCE(t.end_reason,''),
      r.comparison_scope,COALESCE(t.paused,false),COALESCE(t.queued,false),COALESCE(r.superseded_status,''),
-     CASE WHEN r.superseded_status IS NOT NULL THEN r.superseded_completed_at ELSE t.completed_at END
+     CASE WHEN r.superseded_status IS NOT NULL THEN r.superseded_completed_at ELSE t.completed_at END,
+     COALESCE((SELECT p.state FROM planner_progress p WHERE p.exploration_id=t.exploration_id),'')
  FROM scheduled_jobs j JOIN scheduled_job_runs r ON j.id=r.job_id
  LEFT JOIN tasks t ON r.task_id=t.id AND t.deleted_at IS NULL
  WHERE j.id=$1 AND r.id=$2 AND r.comparison_status='pending' FOR UPDATE OF j,r SKIP LOCKED`, jobID, runID).
-		Scan(&taskID, &status, &reason, &scope, &paused, &queued, &superseded, &completed)
+		Scan(&taskID, &status, &reason, &scope, &paused, &queued, &superseded, &completed, &plannerState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -383,7 +386,19 @@ func (d *DB) settleScheduledRun(jobID, runID int64) error {
 		if paused || queued {
 			return nil
 		}
+		// The planner circuit breaker parks a task until the operator
+		// intervenes. A sweep stuck there must not block every later run of
+		// the schedule forever: settle the receipt as incomparable so the
+		// next interval can launch a fresh sweep.
+		if plannerState == "needs_attention" {
+			return finish("incomparable", "incomparable", "task needs attention", nil, nil)
+		}
 		return finish("running", "pending", "", nil, nil)
+	case "created":
+		if paused || queued || plannerState != "needs_attention" {
+			return nil
+		}
+		return finish("incomparable", "incomparable", "task needs attention", nil, nil)
 	case "missing", "failed", "timeout":
 		return finish("error", "error", "task "+status, nil, nil)
 	case "done":

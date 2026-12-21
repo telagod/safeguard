@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/telagod/safeguard/db"
@@ -55,6 +57,22 @@ func (s *Server) executeScheduledJob(job *db.ScheduledJob) (*db.ScheduledJobRun,
 	run := opts.Schedule.Run
 	if run == nil || run.TaskID == nil {
 		return nil, errors.New("missing scheduled task receipt")
+	}
+	if len(opts.CollectionIDs) == 0 && len(opts.CompanyIDs) == 0 {
+		// An unbound schedule ("All companies") sweeps the whole asset library.
+		// Seed the registered companies as coverage-only task scope (the same
+		// rows the planner adds on a scoped patrol) so the task has assets to
+		// plan against instead of stalling with an empty scope.
+		if ids, err := s.m.pg.ListCompanyIDs(); err != nil {
+			log.Printf("[scheduler] job %d: list companies for sweep scope: %v", job.ID, err)
+		} else {
+			for _, id := range ids {
+				if _, err := s.m.pg.Assets().AddAgentScope(*run.TaskID, "company", strconv.FormatInt(id, 10), "scheduled sweep: all companies", "agent"); err != nil {
+					log.Printf("[scheduler] job %d: seed company %d sweep scope: %v", job.ID, id, err)
+					break
+				}
+			}
+		}
 	}
 	s.launchTask(task, desc+" "+job.GoalTemplate, true)
 	go s.onHighValueAssetsDiscovered(*run.TaskID, 0, nil)

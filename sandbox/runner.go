@@ -281,7 +281,7 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		if err := req.applyRunPolicy(true); err != nil {
 			release()
 			defer boundRunnerReply(ctx, w)()
-			rs.writeBackendErr(w, err)
+			rs.writeBackendErr(w, taskID, err)
 			return
 		}
 		// The backend verifies the directory under its lifecycle lock after
@@ -295,7 +295,7 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, taskID, err)
 		return
 	}
 	if rs.isolation == ModeRequired && res.ExitCode == 125 && strings.HasPrefix(res.Stderr, "run isolation unavailable:") {
@@ -316,7 +316,7 @@ func (rs *RunnerServer) handleKill(w http.ResponseWriter, r *http.Request) {
 		stop = rs.verifiedDelete
 	}
 	if err := rs.drainConsumer(r.Context(), taskID, 0, stop); err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, taskID, err)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, KillResponse{Killed: true, Consumer: taskID})
@@ -329,16 +329,20 @@ func (rs *RunnerServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := rs.drainConsumer(r.Context(), taskID, 0, rs.verifiedDelete); err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, taskID, err)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, DeleteResponse{Deleted: true, Consumer: taskID})
 }
 
-func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, err error) {
+func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, taskID string, err error) {
 	switch {
 	case errors.Is(err, errUntrustedRun):
-		log.Print("[runner] run directory verification failed")
+		if taskID != "" {
+			log.Printf("[runner] task %s: run directory verification failed", taskID)
+		} else {
+			log.Print("[runner] run directory verification failed")
+		}
 		writeRunnerErr(w, http.StatusConflict, errUntrustedRun.Error())
 	case errors.Is(err, ErrBadRequest):
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -376,7 +380,7 @@ func (rs *RunnerServer) handleSetUpstreamProxy(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := ub.SetUpstreamProxy(r.Context(), cfg); err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, "", err)
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, map[string]bool{"ok": true})

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
@@ -161,5 +162,86 @@ func TestAssetsTriageDriftAndSchedulesEndpoints(t *testing.T) {
 	}
 	if wRuns := req(http.MethodGet, "/api/schedules/"+strconv.FormatInt(jobID, 10)+"/runs", ""); wRuns.Code != 200 || !strings.Contains(wRuns.Body.String(), `"comparison_status":"pending"`) || strings.Contains(wRuns.Body.String(), `"finished_at"`) || strings.Contains(wRuns.Body.String(), `"finding_diff"`) {
 		t.Fatalf("GET /api/schedules/{id}/runs failed: %d %s", wRuns.Code, wRuns.Body.String())
+	}
+}
+
+func TestUnboundScheduleSeedsCompanyScope(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+
+	var companyID, jobID, taskID int64
+	name := "sweep-scope-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := m.pg.QueryRow(`INSERT INTO companies(name,nkey) VALUES($1,$1) RETURNING id`, name).Scan(&companyID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if taskID > 0 {
+			_ = m.pg.DeleteTask(taskID)
+		}
+		if jobID > 0 {
+			_, _ = m.pg.Exec(`DELETE FROM scheduled_jobs WHERE id=$1`, jobID)
+		}
+		_, _ = m.pg.Exec(`DELETE FROM companies WHERE id=$1`, companyID)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := func(method, path, body string, reviewed ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		for _, revision := range reviewed {
+			r.Header.Add("If-Match", revision)
+		}
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	w := req(http.MethodPost, "/api/schedules", `{"name":"unbound-sweep","interval_minutes":60,"goal_template":"Audit all services"}`)
+	if w.Code != 201 {
+		t.Fatalf("create schedule: %d %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		ID        int64  `json:"id"`
+		UpdatedAt string `json:"updated_at"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	jobID = created.ID
+	revision, err := json.Marshal(created.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wRun := req(http.MethodPost, "/api/schedules/"+strconv.FormatInt(jobID, 10)+"/run", `{}`, string(revision))
+	if wRun.Code != 202 {
+		t.Fatalf("run schedule: %d %s", wRun.Code, wRun.Body.String())
+	}
+	var runResp struct {
+		TaskID *int64 `json:"task_id"`
+	}
+	if err := json.Unmarshal(wRun.Body.Bytes(), &runResp); err != nil || runResp.TaskID == nil {
+		t.Fatalf("run response: %v %s", err, wRun.Body.String())
+	}
+	taskID = *runResp.TaskID
+	var seeded, approved int
+	if err := m.pg.QueryRow(`SELECT count(*), count(*) FILTER (WHERE approved_by_operator) FROM task_scope WHERE task_id=$1 AND kind='company'`, taskID).Scan(&seeded, &approved); err != nil {
+		t.Fatal(err)
+	}
+	if seeded == 0 {
+		t.Fatal("unbound sweep did not seed any company scope")
+	}
+	if approved != 0 {
+		t.Fatal("seeded sweep scope must be coverage-only, not operator-approved")
 	}
 }

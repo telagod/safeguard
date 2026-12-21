@@ -149,6 +149,13 @@ func FilterPanelEnv(kvs []string) map[string]string {
 		switch toUpperFast(k) {
 		case "HOME", "XDG_CACHE_HOME":
 			continue
+		// The panel's CA trust variables point at the panel's recording-proxy
+		// CA (e.g. /app/data/traffic/_ca/mitmproxy-ca-cert.pem), which is not
+		// mounted in the worker container. The sandbox egress proxy is a plain
+		// CONNECT forwarder that preserves destination certificates, so the
+		// worker must keep its own system CA bundle.
+		case "SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS":
+			continue
 		}
 		out[k] = v
 	}

@@ -155,7 +155,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		rs.writeBackendErr(w, err)
+		rs.writeBackendErr(w, taskID, err)
 		return
 	}
 	writeRunnerJSON(w, 200, out)

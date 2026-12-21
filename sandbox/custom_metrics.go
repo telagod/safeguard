@@ -453,7 +453,7 @@ func (rs *RunnerServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
-			rs.writeBackendErr(w, err)
+			rs.writeBackendErr(w, "", err)
 			return
 		}
 		m.Version = rs.version

@@ -323,7 +323,8 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
-- Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
+- A sandbox egress refusal or proxy failure — X-Safeguard-Egress-Error: policy_denied, upstream_timeout, upstream_unavailable, upstream_cooldown or target_rate_limited, a DNS lookup failure, or a private/non-public address denial — is a platform network-path block, not an operator task. Record one blocked fact with the exact error and a revisit_condition, submit the intent handoff with outcome blocked_egress, and finish the intent. Do NOT call ask_operator for it: ask_operator pauses this intent and stalls the task. Use report_capability_gap when the block is a platform infrastructure fault.
+- For every other environmental block that only the operator can resolve (a captcha/OTP/2FA, a credential only the operator holds, or a decision), call ask_operator with the exact single question or command the operator must answer or run: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
 const workerDefaultTmpl = workerDefaultTmplBase + `
 
