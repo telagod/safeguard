@@ -353,11 +353,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedDNSLog(); err != nil {
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
-		s.seedOrchestrationTools()     // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
-		s.consolidatePlatformToolsV1() // one-time: replace create/update platform tools with manage_* action tools
-		s.consolidateDelegateToolsV1() // one-time: replace delegate_agent/delegate_parallel with delegate
-		s.consolidateGhidraToolsV1()   // one-time: replace ghidra_* with the action-enum ghidra tool
-		s.consolidateTrafficToolsV1()  // one-time: replace traffic_signals/traffic_ai_surface with traffic_analyze
+		s.seedOrchestrationTools()      // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.consolidatePlatformToolsV1()  // one-time: replace create/update platform tools with manage_* action tools
+		s.consolidateDelegateToolsV1()  // one-time: replace delegate_agent/delegate_parallel with delegate
+		s.consolidateGhidraToolsV1()    // one-time: replace ghidra_* with the action-enum ghidra tool
+		s.consolidateTrafficToolsV1()   // one-time: replace traffic_signals/traffic_ai_surface with traffic_analyze
+		s.trimTrafficAnalyzeDefaultV1() // one-time: keep traffic_analyze unbound by default on pre-existing DBs
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}

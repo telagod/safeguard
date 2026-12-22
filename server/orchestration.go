@@ -1495,6 +1495,23 @@ func (s *Server) trimDefaultToolBindingsV1() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
+// trimTrafficAnalyzeDefaultV1 removes the seed-time worker binding from
+// traffic_analyze ONCE on existing DBs. The old traffic_signals/ai_surface tools
+// were unbound by default (trimmed); fresh DBs get the same through
+// DefaultToolBindingTrim, but DBs whose trim flag predates traffic_analyze need
+// this one-shot.
+func (s *Server) trimTrafficAnalyzeDefaultV1() {
+	const flag = "traffic_analyze_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	if err := s.m.pg.RemoveAgentFromTool("worker", "traffic_analyze"); err != nil {
+		log.Printf("[tools] trim traffic_analyze from worker failed: %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
 // consolidateLootToolsV1 replaces list_loot_funnel + list_finding_loot with the
 // single list_loot tool. Runs once on existing DBs.
 func (s *Server) consolidateLootToolsV1() {
