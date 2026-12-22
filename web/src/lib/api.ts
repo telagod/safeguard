@@ -36,6 +36,14 @@ import type {
   CompanyScopeMutation,
   CompanyScopeRule,
   Conversation,
+  ConversationAskResponse,
+  ConversationPageResponse,
+  ConversationRecap,
+  ConversationResumeItem,
+  ConversationSearchHit,
+  ConversationTaskDraft,
+  ConversationTriageItem,
+  ConversationTriageRun,
   ConvTokenSummary,
   CoverageAssetRefs,
   CoverageFrontierReport,
@@ -89,6 +97,11 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  Operation,
+  OperationItem,
+  OperationPlanResponse,
+  OperationPreview,
+  OperationRequest,
   PinScope,
   PromptVar,
   PromptVersion,
@@ -130,6 +143,7 @@ import type {
   TaskNode,
   TaskPreview,
   TaskScopeRow,
+  TaskSessionSearchHit,
   TaskTemplate,
   TaskToolAuditResponse,
   TokenTotal,
@@ -316,6 +330,23 @@ const del = <T>(p: string, body?: unknown) =>
 const arr = <T>(x: T[] | null | undefined): T[] => x ?? [];
 const tq = (task?: string, sep: "?" | "&" = "?") => (task ? `${sep}task=${encodeURIComponent(task)}` : "");
 
+async function downloadAuthed(path: string, fallbackName: string) {
+  const r = await apiFetch(path);
+  if (!r.ok) throw new Error(t("Download failed: {error}", { error: r.status }));
+  const blob = await r.blob();
+  const disp = r.headers.get("Content-Disposition") ?? "";
+  const m = disp.match(/filename="?([^"]+)"?/);
+  const filename = m?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 function summaryQuery(company?: string) {
   const params = new URLSearchParams({ view: "summary" });
   if (company !== undefined) params.set("company", company);
@@ -336,6 +367,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.sort) p.set("sort", q.sort);
   if (q.assetScope) p.set("asset_scope", q.assetScope);
   if (q.company) p.set("company", q.company);
+  if (q.includeNoise) p.set("include_noise", "1");
   return p;
 }
 
@@ -476,6 +508,7 @@ export const api = {
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     engagementMode?: EngagementMode;
     seedFindingIds?: number[];
+    sourceConversationId?: number;
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -546,7 +579,7 @@ export const api = {
       llm_rotate: llmRotate,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
-  controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
+  controlTask: (id: string, action: "pause" | "resume" | "resume_planning" | "recover") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string; stop_error?: string }>(
       `/tasks/${id}/control`,
       { action },
@@ -617,6 +650,45 @@ export const api = {
   // Rerun an intent that did not succeed (blocked/exhausted/stopped): set back to open, and a worker re-claims and reruns it from scratch.
   rerunIntent: (taskId: string, intentId: string) =>
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
+  batchIntentControl: (
+    taskId: string,
+    input: {
+      action: "pause" | "resume" | "cancel" | "rerun";
+      intent_ids: number[];
+      reason?: string;
+      mode?: "soft" | "hard";
+    },
+  ) =>
+    post<{ items: { id: number; ok: boolean; state?: string; error?: string }[]; queued: boolean }>(
+      `/tasks/${taskId}/intents/control/batch`,
+      input,
+    ),
+  taskConversations: (taskId: string) =>
+    get<{ items: Conversation[] }>(`/tasks/${taskId}/conversations`).then((r) => arr(r.items)),
+  searchTaskSessions: (taskId: string, params: { q: string; roles?: string; cursor?: number; limit?: number }) => {
+    const q = new URLSearchParams({ q: params.q });
+    if (params.roles) q.set("roles", params.roles);
+    if (params.cursor) q.set("cursor", String(params.cursor));
+    if (params.limit) q.set("limit", String(params.limit));
+    return get<{ items: TaskSessionSearchHit[]; next_cursor: number }>(
+      `/tasks/${taskId}/sessions/search?${q.toString()}`,
+    ).then((r) => ({ items: arr(r.items), next_cursor: r.next_cursor ?? 0 }));
+  },
+  taskSessionsExportUrl: (taskId: string, params: { format?: "md" | "json"; session?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.format) q.set("format", params.format);
+    if (params.session) q.set("session", params.session);
+    return `/api/tasks/${taskId}/sessions/export?${q.toString()}`;
+  },
+  downloadTaskSessions: (taskId: string, params: { format?: "md" | "json"; session?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.format) q.set("format", params.format);
+    if (params.session) q.set("session", params.session);
+    return downloadAuthed(
+      `/tasks/${taskId}/sessions/export?${q.toString()}`,
+      `task-${taskId}-sessions.${params.format ?? "md"}`,
+    );
+  },
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
@@ -1146,8 +1218,13 @@ export const api = {
       `/exploration/main-sessions${tq(task)}`,
     ).then((r) => ({ sessions: arr(r.sessions), current: r.current ?? 0 })),
   // Start a fresh main-agent session segment (does not touch the task's graph/assets/goal).
-  newMainSession: (task: string) =>
-    post<{ seq: number; created_at: string; current: number }>(`/exploration/main-session/new${tq(task)}`),
+  newMainSession: (task: string, handoff = false) =>
+    post<{
+      seq: number;
+      created_at: string;
+      current: number;
+      handoff?: { from_segment: number; summary: string; suggested_prompt: string };
+    }>(`/exploration/main-session/new${tq(task)}${handoff ? (task ? "&" : "?") + "handoff=1" : ""}`),
 
   // ---- traffic / audit / report / chat ----
   audit: (task?: string) => get<Audit>(`/audit${tq(task)}`),
@@ -1595,8 +1672,163 @@ export const api = {
     patch<{ ok: boolean }>(`/agents/${key}`, { name, description }),
   deleteAgent: (key: string) => del<{ deleted: string }>(`/agents/${key}`),
 
+  // ---- batch operations ----
+  operationActions: () =>
+    get<{
+      actions: {
+        entity: string;
+        action: string;
+        key: string;
+        label: string;
+        risk: string;
+        reversible: boolean;
+        destructive: boolean;
+      }[];
+    }>("/operations/actions").then((r) => arr(r.actions)),
+  operationPreview: (req: OperationRequest) => post<OperationPreview>("/operations/preview", req),
+  createOperation: (req: OperationRequest) =>
+    post<{ operation: Operation }>("/operations", req).then((r) => r.operation),
+  operations: (params: { limit?: number; before?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.limit) q.set("limit", String(params.limit));
+    if (params.before) q.set("before", String(params.before));
+    return get<{ items: Operation[] }>(`/operations?${q.toString()}`).then((r) => arr(r.items));
+  },
+  operation: (id: number) => get<Operation>(`/operations/${id}`),
+  operationItems: (id: number, params: { status?: string; before?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.status) q.set("status", params.status);
+    if (params.before) q.set("before", String(params.before));
+    if (params.limit) q.set("limit", String(params.limit));
+    return get<{ items: OperationItem[] }>(`/operations/${id}/items?${q.toString()}`).then((r) => arr(r.items));
+  },
+  retryOperation: (id: number) => post<{ retried: number; operation: Operation }>(`/operations/${id}/retry-failed`, {}),
+  cancelOperation: (id: number) => post<{ status: string }>(`/operations/${id}/cancel`, {}),
+  undoOperation: (id: number) =>
+    post<{ undone: number; failed: number; errors: string[] }>(`/operations/${id}/undo`, {}),
+  operationExportUrl: (id: number, status?: string) =>
+    `/api/operations/${id}/export${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+  downloadOperation: (id: number, status?: string) =>
+    downloadAuthed(
+      `/operations/${id}/export${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      `operation-${id}.csv`,
+    ),
+  planOperation: (input: { utterance: string; context?: Record<string, unknown>; llm_profile_id?: number }) =>
+    post<OperationPlanResponse>("/operations/plan", input),
+  executePlan: (input: { plan_token: string; idempotency_key?: string; force?: boolean }) =>
+    post<{ operation: Operation }>("/operations/execute", input).then((r) => r.operation),
+  resolveSelection: (input: { entity: string; filter?: Record<string, unknown>; params?: Record<string, unknown> }) =>
+    post<{ total: number; ids: string[]; truncated: boolean }>("/selection/resolve", input),
+
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  conversationsPage: (
+    params: {
+      q?: string;
+      agent?: string;
+      view?: string;
+      outcome?: string;
+      tag?: string;
+      linked?: string;
+      sort?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+    }
+    return get<ConversationPageResponse>(`/conversations?${q.toString()}`).then((r) => ({
+      ...r,
+      conversations: arr(r.conversations),
+      items: arr(r.items ?? r.conversations),
+    }));
+  },
+  conversationChanges: (since: string) =>
+    get<{ items: Conversation[]; server_time: string }>(
+      `/conversations/changes?since=${encodeURIComponent(since)}`,
+    ).then((r) => ({ items: arr(r.items), server_time: r.server_time ?? "" })),
+  conversationRunning: () => get<{ ids: number[] }>("/conversations/running").then((r) => r.ids ?? []),
+  markConversationRead: (id: number, activityId = 0) =>
+    post<{ ok: boolean }>("/conversations/read", { id, activity_id: activityId }),
+  batchConversations: (input: {
+    action: string;
+    ids?: number[];
+    scope?: { mode: "ids" | "filter"; ids?: string[]; filter?: Record<string, unknown>; excluded?: string[] };
+    filter?: Record<string, unknown>;
+    params?: Record<string, unknown>;
+  }) =>
+    post<{ items: { id: number; ok: boolean; error?: string }[]; action: string; matched: number }>(
+      "/conversations/batch",
+      input,
+    ),
+  forkConversation: (id: number, input: { activity_id?: number; title?: string; agent_key?: string; label?: string }) =>
+    post<Conversation>(`/conversations/${id}/fork`, input),
+  conversationBranches: (id: number) =>
+    get<{ items: Conversation[]; root_id: number }>(`/conversations/${id}/branches`).then((r) => ({
+      items: arr(r.items),
+      root_id: r.root_id ?? id,
+    })),
+  conversationRecap: (id: number, refresh = false) =>
+    post<ConversationRecap>(`/conversations/${id}/recap`, { refresh }),
+  snoozeConversation: (id: number, hours: number) => post<Conversation>(`/conversations/${id}/snooze`, { hours }),
+  conversationExportUrl: (id: number, format: "md" | "json" = "md") =>
+    `/api/conversations/${id}/export?format=${format}`,
+  downloadConversation: (id: number, format: "md" | "json" = "md") =>
+    downloadAuthed(`/conversations/${id}/export?format=${format}`, `conversation-${id}.${format}`),
+  conversationTaskDraft: (id: number) =>
+    post<{ draft: ConversationTaskDraft; model: string; source_conversation_id: number }>(
+      `/conversations/${id}/task-draft`,
+      {},
+    ),
+  promoteConversation: (
+    id: number,
+    input: {
+      kind: "task" | "memory";
+      task_id?: number;
+      title?: string;
+      content?: string;
+      category?: string;
+      company_id?: number;
+    },
+  ) => post<Record<string, unknown>>(`/conversations/${id}/promote`, input),
+  conversationSearch: (params: {
+    q: string;
+    agent?: string;
+    from?: string;
+    to?: string;
+    cursor?: number;
+    limit?: number;
+  }) => {
+    const q = new URLSearchParams({ q: params.q });
+    if (params.agent) q.set("agent", params.agent);
+    if (params.from) q.set("from", params.from);
+    if (params.to) q.set("to", params.to);
+    if (params.cursor) q.set("cursor", String(params.cursor));
+    if (params.limit) q.set("limit", String(params.limit));
+    return get<{ items: ConversationSearchHit[]; next_cursor: number }>(`/conversations/search?${q.toString()}`).then(
+      (r) => ({ items: arr(r.items), next_cursor: r.next_cursor ?? 0 }),
+    );
+  },
+  askConversations: (input: { question: string; agent?: string; limit?: number }) =>
+    post<ConversationAskResponse>("/conversations/ask", input),
+  conversationResumeQueue: () =>
+    get<{ items: ConversationResumeItem[] }>("/conversations/resume-queue").then((r) => arr(r.items)),
+  triagePropose: (input: { filter?: Record<string, unknown>; max_items?: number; llm_profile_id?: number }) =>
+    post<ConversationTriageRun>("/conversations/triage/propose", input),
+  triageGet: (id: number) =>
+    get<{ run: ConversationTriageRun; items: ConversationTriageItem[] }>(`/conversations/triage/runs/${id}`).then(
+      (r) => ({
+        run: r.run,
+        items: arr(r.items),
+      }),
+    ),
+  triageApply: (id: number, input: { item_ids?: number[]; apply_all?: boolean }) =>
+    post<{
+      applied: number;
+      results: { id: number; conversation_id: number; action: string; ok: boolean; error?: string }[];
+    }>(`/conversations/triage/runs/${id}/apply`, input),
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>

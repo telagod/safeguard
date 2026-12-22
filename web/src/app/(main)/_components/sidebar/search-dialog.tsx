@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { Bug, Network, Search, Target } from "lucide-react";
+import { Bug, MessageSquare, Network, Search, Sparkles, Target } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -38,6 +38,7 @@ const sections = [
   { kind: "task", title: t("Tasks"), icon: Target },
   { kind: "finding", title: t("Findings"), icon: Bug },
   { kind: "asset", title: t("Assets"), icon: Network },
+  { kind: "conversation", title: t("Conversations"), icon: MessageSquare },
 ];
 
 type Result = { path: string; hits: NavigationHit[]; error?: string };
@@ -106,8 +107,11 @@ function SearchContents({ close }: { close: () => void }) {
   const companyName = useCompanyStore((s) => s.companyName);
   const [query, setQuery] = React.useState("");
   const [composing, setComposing] = React.useState(false);
-  const term = query.trim().toLowerCase();
-  const path = composing ? null : searchPath(query, companyID);
+  const rawQuery = query.trim();
+  const doMode = rawQuery.startsWith(">");
+  const doText = doMode ? rawQuery.slice(1).trim() : "";
+  const term = rawQuery.toLowerCase();
+  const path = composing || doMode ? null : searchPath(query, companyID);
   const { result, retry, clear } = useSearchResults(path);
 
   const navigate = (href: string) => {
@@ -129,10 +133,11 @@ function SearchContents({ close }: { close: () => void }) {
       return term.split(/\s+/).every((word) => words.includes(word));
     }),
   }));
-  const empty = !groups.some((group) => group.items.length) && !result?.hits.length;
+  const empty = !doMode && !groups.some((group) => group.items.length) && !result?.hits.length;
   const pending = !!path && !result;
   let status = t("↑↓ Navigate · Enter Open · Esc Close");
-  if (result?.error) status = result.error;
+  if (doMode) status = t("Enter a batch request and press Enter to plan it with AI");
+  else if (result?.error) status = result.error;
   else if (pending) status = t("Searching…");
   else if (term && !path && !composing) {
     status =
@@ -163,42 +168,67 @@ function SearchContents({ close }: { close: () => void }) {
           />
         </div>
         <CommandList className="max-h-[min(50dvh,24rem)]" aria-busy={pending}>
-          {groups.map(({ title, items }) =>
-            items.length ? (
-              <CommandGroup key={title} heading={title}>
-                {items.map((item) => (
-                  <CommandItem key={item.id} value={item.id} onSelect={() => navigate(item.url)}>
-                    <item.icon aria-hidden="true" className="text-muted-foreground" />
-                    <span className="truncate">{item.title}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ) : null,
+          {doMode && (
+            <CommandGroup heading={t("Batch actions")}>
+              <CommandItem
+                value="ai-plan"
+                disabled={!doText}
+                onSelect={() => {
+                  if (!doText) return;
+                  window.dispatchEvent(new CustomEvent("safeguard:ai-plan", { detail: { utterance: doText } }));
+                  close();
+                }}
+              >
+                <Sparkles aria-hidden="true" className="text-primary" />
+                <span className="min-w-0 flex-1 truncate">
+                  {doText ? t("Plan with AI: {text}", { text: doText }) : t("Type a request after >")}
+                </span>
+              </CommandItem>
+              {!doText && (
+                <p className="px-2 py-1.5 text-muted-foreground text-xs">
+                  {t("Example: > archive stale conversations with no findings")}
+                </p>
+              )}
+            </CommandGroup>
           )}
-          {sections.map(({ kind, title, icon: Icon }) => {
-            const hits = result?.hits.filter((hit) => hit.kind === kind);
-            if (!hits?.length) return null;
-            return (
-              <CommandGroup key={kind} heading={title}>
-                {hits.map((hit) => (
-                  <CommandItem
-                    key={hit.id}
-                    value={`${kind}-${hit.id}`}
-                    onSelect={() => {
-                      const href = hitHref(hit);
-                      if (href) navigate(href);
-                    }}
-                  >
-                    <Icon aria-hidden="true" className="text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{hit.label || title}</span>
-                    <span className="max-w-36 truncate text-muted-foreground text-xs tabular-nums">
-                      {hit.kind === "asset" && hit.asset_type && `${taskAssetTypeLabel(hit.asset_type)} · `}#{hit.id}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            );
-          })}
+          {!doMode &&
+            groups.map(({ title, items }) =>
+              items.length ? (
+                <CommandGroup key={title} heading={title}>
+                  {items.map((item) => (
+                    <CommandItem key={item.id} value={item.id} onSelect={() => navigate(item.url)}>
+                      <item.icon aria-hidden="true" className="text-muted-foreground" />
+                      <span className="truncate">{item.title}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ) : null,
+            )}
+          {!doMode &&
+            sections.map(({ kind, title, icon: Icon }) => {
+              const hits = result?.hits.filter((hit) => hit.kind === kind);
+              if (!hits?.length) return null;
+              return (
+                <CommandGroup key={kind} heading={title}>
+                  {hits.map((hit) => (
+                    <CommandItem
+                      key={hit.id}
+                      value={`${kind}-${hit.id}`}
+                      onSelect={() => {
+                        const href = hitHref(hit);
+                        if (href) navigate(href);
+                      }}
+                    >
+                      <Icon aria-hidden="true" className="text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{hit.label || title}</span>
+                      <span className="max-w-36 truncate text-muted-foreground text-xs tabular-nums">
+                        {hit.kind === "asset" && hit.asset_type && `${taskAssetTypeLabel(hit.asset_type)} · `}#{hit.id}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              );
+            })}
         </CommandList>
       </Command>
       <div className="flex min-h-10 items-center justify-between gap-3 border-t px-2 py-1.5 text-muted-foreground text-xs">

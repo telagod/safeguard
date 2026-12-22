@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 const maxBatchControlIDs = 100
@@ -318,6 +321,73 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		}
 	default:
 		return out, fmt.Errorf("action must be pause|resume|cancel")
+	}
+	return out, nil
+}
+
+// forceRecoverTask clears an unconfirmed stop barrier after an explicit
+// operator request. It first retries normal confirmation; only when no policy
+// revocation is pending and no delete/archive is active does it clear stale
+// teardown holds and the in-memory barrier. It never resumes unless resume is
+// true, and it logs the override for audit.
+func (s *Server) forceRecoverTask(t *Task, resume bool) (taskControlResult, error) {
+	var out taskControlResult
+	if t == nil {
+		return out, fmt.Errorf("task not found")
+	}
+	out.ID = t.ID
+	if s.engine.IsDeleting(t.ID) {
+		return out, fmt.Errorf("task is being deleted; recovery unavailable")
+	}
+	if !s.engine.StopUnconfirmed(t.ID) {
+		if resume {
+			return s.applyTaskControl(t, "resume")
+		}
+		state := t.lifecycleSnapshot()
+		out.Paused, out.Status = state.Paused, "paused"
+		return out, nil
+	}
+	if _, err := s.applyTaskControl(t, "pause"); err == nil {
+		if resume {
+			return s.applyTaskControl(t, "resume")
+		}
+		out.Paused, out.Status = true, "paused"
+		return out, nil
+	} else if !errors.Is(err, errStopUnconfirmed) {
+		return out, err
+	}
+	if tid, err := strconv.ParseUint(t.ID, 10, 64); err == nil {
+		defer s.engine.lockTaskStop(tid)()
+	}
+	if s.m.pg != nil {
+		tid, _ := strconv.ParseInt(t.ID, 10, 64)
+		if s.engine.sandboxMode == sandbox.ModeRequired {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pending, err := s.m.pg.PendingSandboxRevocations(ctx, tid)
+			cancel()
+			if err != nil {
+				return out, err
+			}
+			if len(pending) > 0 {
+				return out, fmt.Errorf("pending sandbox revocations must be confirmed before force recovery")
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		clearErr := s.m.pg.ClearSandboxTeardowns(ctx, tid)
+		cancel()
+		if clearErr != nil {
+			return out, clearErr
+		}
+	}
+	// Best-effort final kill. The operator explicitly chose recovery, so a
+	// runner that is still unavailable must not leave the task wedged forever.
+	_ = s.engine.killSandboxTask(t.ID)
+	s.engine.stopUnconfirmed.Delete(t.ID)
+	s.engine.paused.Store(t.ID, true)
+	log.Printf("[task] %s stop barrier force-cleared by operator", t.ID)
+	out.Paused, out.Status = true, "paused"
+	if resume {
+		return s.applyTaskControl(t, "resume")
 	}
 	return out, nil
 }

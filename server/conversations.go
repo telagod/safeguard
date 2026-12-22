@@ -63,18 +63,56 @@ func (s *Server) pgListConversations(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	cs, err := pg.ListConversations()
+	q := r.URL.Query()
+	filter := db.ConversationFilter{
+		Query:    strings.TrimSpace(q.Get("q")),
+		AgentKey: strings.TrimSpace(q.Get("agent")),
+		View:     strings.TrimSpace(q.Get("view")),
+		Outcome:  strings.TrimSpace(q.Get("outcome")),
+		Tag:      strings.TrimSpace(q.Get("tag")),
+		Linked:   strings.TrimSpace(q.Get("linked")),
+		Sort:     strings.TrimSpace(q.Get("sort")),
+		Cursor:   strings.TrimSpace(q.Get("cursor")),
+		Limit:    atoiDefault(q.Get("limit"), 50),
+	}
+	if filter.View == "" {
+		filter.View = "active"
+	}
+	if q.Get("all") == "1" {
+		filter.View = "all"
+		filter.Limit = 1000
+	}
+	s.chatMu.Lock()
+	for key, busy := range s.chatBusy {
+		if !busy || !strings.HasPrefix(key, "conv-") {
+			continue
+		}
+		if id, err := strconv.ParseInt(strings.TrimPrefix(key, "conv-"), 10, 64); err == nil && id > 0 {
+			filter.RunningIDs = append(filter.RunningIDs, id)
+		}
+	}
+	s.chatMu.Unlock()
+	page, err := pg.ListConversationsPage(filter)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	items := make([]conversationListItem, 0, len(cs))
+	items := make([]conversationListItem, 0, len(page.Items))
 	s.chatMu.Lock()
-	for _, c := range cs {
-		items = append(items, conversationListItem{Conversation: c, Running: s.chatBusy[s.convBusyKey(c.ID)]})
+	for _, c := range page.Items {
+		running := s.chatBusy[s.convBusyKey(c.ID)]
+		c.Running = running
+		items = append(items, conversationListItem{Conversation: c, Running: running})
 	}
 	s.chatMu.Unlock()
-	writeJSON(w, 200, map[string]any{"conversations": items})
+	page.Counts.Running = len(filter.RunningIDs)
+	writeJSON(w, 200, map[string]any{
+		"conversations": items,
+		"items":         items,
+		"next_cursor":   page.NextCursor,
+		"total":         page.Total,
+		"counts":        page.Counts,
+	})
 }
 
 func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
@@ -184,15 +222,26 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title      *string `json:"title"`
-		Pinned     *bool   `json:"pinned"`
-		TargetGate *bool   `json:"target_gate"`
+		Title            *string    `json:"title"`
+		Pinned           *bool      `json:"pinned"`
+		TargetGate       *bool      `json:"target_gate"`
+		Archived         *bool      `json:"archived"`
+		Tags             *[]string  `json:"tags"`
+		Outcome          *string    `json:"outcome"`
+		OutcomeSummary   *string    `json:"outcome_summary"`
+		OutcomeNextSteps *string    `json:"outcome_next_steps"`
+		BranchLabel      *string    `json:"branch_label"`
+		SnoozedUntil     *time.Time `json:"snoozed_until"`
+		TitleSource      *string    `json:"title_source"`
+		TaskID           *int64     `json:"task_id"`
 	}
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil {
-		writeErr(w, 400, "Provide at least title, pinned or target_gate")
+	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil && req.Archived == nil && req.Tags == nil &&
+		req.Outcome == nil && req.OutcomeSummary == nil && req.OutcomeNextSteps == nil && req.BranchLabel == nil &&
+		req.SnoozedUntil == nil && req.TitleSource == nil && req.TaskID == nil {
+		writeErr(w, 400, "Provide at least one field to update: title, pinned, target_gate, archived, tags, outcome, branch_label, snoozed_until, title_source, task_id")
 		return
 	}
 	if req.Title != nil {
@@ -207,7 +256,24 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
+	if req.Tags != nil {
+		clean := make([]string, 0, len(*req.Tags))
+		seen := map[string]bool{}
+		for _, tag := range *req.Tags {
+			tag = strings.TrimSpace(tag)
+			if tag == "" || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			clean = append(clean, tag)
+		}
+		req.Tags = &clean
+	}
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{
+		Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate, Archived: req.Archived,
+		Tags: req.Tags, Outcome: req.Outcome, OutcomeSummary: req.OutcomeSummary, OutcomeNextSteps: req.OutcomeNextSteps,
+		BranchLabel: req.BranchLabel, SnoozedUntil: req.SnoozedUntil, TitleSource: req.TitleSource, TaskID: req.TaskID,
+	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -670,6 +736,7 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
 	ctx = llmrec.WithDefaultWorker(ctx, c.AgentKey)
+	ctx = llmrec.WithConversationID(ctx, c.ID)
 	s.conversationWG.Add(1)
 	go func() {
 		defer s.conversationWG.Done()
@@ -688,6 +755,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// can scope writes to the originating task; no source task = no task context.
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
 	ctx = llmrec.WithDefaultWorker(ctx, c.AgentKey)
+	ctx = llmrec.WithConversationID(ctx, c.ID)
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
@@ -716,6 +784,16 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	// Only the first turn executes a historical retest. Follow-up conversation
 	// turns may explain the sealed result; the result tool refuses to overwrite it.
 	finishStatus, finishReason := "failed", "retest failed to start"
+	defer func() {
+		status := finishStatus
+		if ctx.Err() != nil {
+			status = "stopped"
+		}
+		if status == "" {
+			status = "completed"
+		}
+		_, _ = s.m.pg.Exec(`UPDATE conversations SET last_run_status=$2, last_run_error=$3 WHERE id=$1`, c.ID, status, finishReason)
+	}()
 	if c.AgentKey == db.FindingRetestAgentKey {
 		// Read without the run cancellation so an immediate stop still seals pending.
 		r, err := s.m.pg.FindingRetestForConversation(context.Background(), c.ID)

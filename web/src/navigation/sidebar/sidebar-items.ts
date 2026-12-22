@@ -11,6 +11,7 @@ import {
   FolderSync,
   Globe,
   LayoutDashboard,
+  ListChecks,
   type LucideIcon,
   MessageSquare,
   Network,
@@ -58,6 +59,7 @@ export const relatedItems: NavItem[] = [
   { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen, parent: "tasks" },
   { id: "briefings", title: t("Action Briefings"), url: "/function/briefings", icon: FileText, parent: "findings" },
   { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync, parent: "assets" },
+  { id: "operations", title: t("Operations"), url: "/function/operations", icon: ListChecks },
 ];
 
 export const auditItems: NavItem[] = [

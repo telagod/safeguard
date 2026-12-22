@@ -18,7 +18,7 @@ test("all original destinations remain available once in the palette", () => {
   );
   assert.equal(auditItems[0].url, "/function/traffic");
   assert.equal(settingsItems[0].url, "/system/settings");
-  assert.equal(sidebarItems.length, 24);
+  assert.equal(sidebarItems.length, 25);
   assert.deepEqual(
     new Set(sidebarItems.map(({ url }) => url)),
     new Set([
@@ -30,6 +30,7 @@ test("all original destinations remain available once in the palette", () => {
       "/function/assets",
       "/function/sync",
       "/function/workspace",
+      "/function/operations",
       "/function/traffic",
       "/function/browser",
       "/function/commands",

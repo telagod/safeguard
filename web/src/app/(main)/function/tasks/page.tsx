@@ -26,6 +26,7 @@ import {
   EyeIcon,
   FolderInputIcon,
   GripVerticalIcon,
+  ListChecksIcon,
   ListIcon,
   Loader2Icon,
   PaperclipIcon,
@@ -35,8 +36,10 @@ import {
   PinOffIcon,
   PlayIcon,
   PlusIcon,
+  RotateCcwIcon,
   SaveIcon,
   SearchIcon,
+  SparklesIcon,
   StarIcon,
   TableIcon,
   TagsIcon,
@@ -48,6 +51,13 @@ import {
 import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { AiPlanDialog } from "@/components/batch/ai-plan-dialog";
+import {
+  BatchPreviewDialog,
+  OperationsDrawer,
+  showOperationToast,
+  useOperationWatcher,
+} from "@/components/batch/operation-ui";
 import { ConcurrencySettingsDialog } from "@/components/dispatch-settings";
 import { PlaintextNotice } from "@/components/plaintext-notice";
 import { StatusBadge } from "@/components/status-badge";
@@ -141,6 +151,8 @@ import type {
   CoverageProfile,
   DeleteTaskOptions,
   DeleteTaskResult,
+  Operation,
+  OperationRequest,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -256,7 +268,7 @@ const UNCATEGORIZED_VALUE = "uncategorized";
 // (done/failed/timeout are terminal); only paused can be resumed. The inline buttons and the bulk controls share this check,
 // so the two sides can never disagree about one being clickable and the other not.
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running", "stop_unconfirmed"]);
-const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
+const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "stop_unconfirmed", "done", "failed", "timeout"]);
 
 function taskControlAction(task: Task): "pause" | "resume" | null {
   // Review flags can be absent from list rows. The server rechecks each request.
@@ -323,6 +335,12 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   const companyName = useCompanyStore((s) => s.companyName);
   const [bulkReview, setBulkReview] = React.useState<{ action: "pause" | "resume"; ids: string[] }>();
   const [lastControl, setLastControl] = React.useState<(ReturnType<typeof controlMessage> & { id: string })[]>([]);
+  const [selectionScope, setSelectionScope] = React.useState<{ matched: number } | null>(null);
+  const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [previewRequest, setPreviewRequest] = React.useState<OperationRequest | null>(null);
+  const [watchOpId, setWatchOpId] = React.useState<number | null>(null);
+  const [operationsOpen, setOperationsOpen] = React.useState(false);
+  const [aiPlanOpen, setAiPlanOpen] = React.useState(false);
   const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [layout, setLayout] = useQueryState("layout", "list", ["list", "table"]);
   const currentView = React.useRef(false);
@@ -456,6 +474,58 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   const tasksReady = Boolean(taskList.value && (tasks.length || taskList.value.tasks.length === 0));
   const reloadTasks = taskList.refresh;
   const load = React.useCallback(() => void reloadTasks(true), [reloadTasks]);
+
+  const onOperationDone = React.useCallback(
+    (op: Operation) => {
+      showOperationToast(op, () => void reloadTasks(true));
+      setWatchOpId(null);
+      dispatch({ type: "selection/cleared" });
+      setSelectionScope(null);
+      void reloadTasks(true);
+    },
+    [reloadTasks],
+  );
+  useOperationWatcher(watchOpId, onOperationDone);
+
+  const buildTaskFilter = React.useCallback((): Record<string, unknown> => {
+    const f: Record<string, unknown> = {};
+    if (query.trim()) f.query = query.trim();
+    if (statusFilter !== "all") f.status = statusFilter;
+    if (categoryFilter !== "all" && categoryFilter !== UNCATEGORIZED_VALUE) f.category_id = Number(categoryFilter);
+    if (companyId) f.company_id = companyId;
+    return f;
+  }, [query, statusFilter, categoryFilter, companyId]);
+
+  const selectAllMatching = React.useCallback(async () => {
+    try {
+      if (categoryFilter === UNCATEGORIZED_VALUE) {
+        // The backend task filter has no "uncategorized" predicate; select the
+        // filtered ids explicitly so bulk actions stay scoped to this page's set.
+        setSelectionScope(null);
+        dispatch({ type: "selection/set", ids: filtered.map((task) => task.id) });
+        return;
+      }
+      const r = await api.resolveSelection({ entity: "tasks", filter: buildTaskFilter() });
+      setSelectionScope({ matched: r.total });
+    } catch (e) {
+      toast.error(t("Could not resolve selection: {error}", { error: (e as Error).message }));
+    }
+  }, [buildTaskFilter, categoryFilter, filtered]);
+
+  const bulkOperation = React.useCallback(
+    (action: string, params?: Record<string, unknown>) => {
+      const scope: OperationRequest["scope"] = selectionScope
+        ? { mode: "filter", filter: buildTaskFilter() }
+        : { mode: "ids", ids: [...selectedIds] };
+      if (scope.mode === "ids" && (scope.ids?.length ?? 0) === 0) {
+        toast.error(t("Select at least one task"));
+        return;
+      }
+      setPreviewRequest({ entity: "tasks", action, scope, params });
+      setPreviewOpen(true);
+    },
+    [selectionScope, buildTaskFilter, selectedIds],
+  );
   React.useEffect(() => {
     if (!taskList.value) return;
     const { tasks, active } = taskList.value;
@@ -537,7 +607,7 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   // controlTask is the inline pause/resume: bulk goes through controlTasksBatch, a single row uses the single-task endpoint, saving the
   // "check first, then click bulk" detour.
   const controlTask = React.useCallback(
-    async (id: string, action: "pause" | "resume") => {
+    async (id: string, action: "pause" | "resume" | "recover") => {
       try {
         const result = await api.controlTask(id, action);
         const receipt = controlMessage(result);
@@ -549,7 +619,9 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
         toast.error(
           action === "pause"
             ? t("Pause failed: {error}", { error: (e as Error).message })
-            : t("Resume failed: {error}", { error: (e as Error).message }),
+            : action === "recover"
+              ? t("Recovery failed: {error}", { error: (e as Error).message })
+              : t("Resume failed: {error}", { error: (e as Error).message }),
         );
       } finally {
         // Refresh regardless of outcome: failures usually mean the state changed, and re-fetching restores the right button shape.
@@ -611,67 +683,33 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   // so they run serially to avoid overwhelming the backend at once; successes leave the selection, failures stay for retry.
   const deleteTasks = React.useCallback(
     async (ids: string[], options: DeleteTaskOptions, onProgress: (done: number) => void) => {
-      const total: DeleteCounts = {
-        assets_deleted: 0,
-        assets_detached: 0,
-        traffic_deleted: 0,
-        files_deleted: false,
-        findings_deleted: 0,
-        llm_records_deleted: 0,
-      };
-      const deleted: string[] = [];
-      const failed: { id: string; message: string }[] = [];
-      const warnings: string[] = [];
-
-      for (const id of ids) {
-        try {
-          const r = await api.deleteTask(id, options);
-          total.assets_deleted += r.assets_deleted;
-          total.assets_detached += r.assets_detached;
-          total.traffic_deleted += r.traffic_deleted;
-          total.files_deleted = total.files_deleted || r.files_deleted;
-          total.findings_deleted += r.findings_deleted;
-          total.llm_records_deleted += r.llm_records_deleted;
-          if (r.cleanup_warning) warnings.push(`#${id}: ${r.cleanup_warning}`);
-          deleted.push(id);
-        } catch (e) {
-          failed.push({ id, message: (e as Error).message });
-        }
-        onProgress(deleted.length + failed.length);
+      try {
+        const key =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const op = await api.createOperation({
+          entity: "tasks",
+          action: "delete",
+          scope: { mode: "ids", ids },
+          params: {
+            delete_assets: options.delete_assets,
+            delete_traffic: options.delete_traffic,
+            delete_files: options.delete_files,
+            delete_findings: options.delete_findings,
+            delete_llm_records: options.delete_llm_records,
+          },
+          idempotency_key: key,
+        });
+        onProgress(ids.length);
+        setWatchOpId(op.id);
+        dispatch({ type: "tasksDeselected", ids });
+      } catch (e) {
+        toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
+        throw e;
       }
-
-      if (deleted.length > 0) {
-        dispatch({ type: "tasksDeselected", ids: deleted });
-        const details = deleteDetails(total);
-        const summary =
-          details.length > 0
-            ? t("Deleted {count} tasks ({details})", { count: deleted.length, details: details.join(", ") })
-            : t("Deleted {count} tasks", { count: deleted.length });
-        if (warnings.length > 0) {
-          toast.warning(
-            t("{summary}; some external data cleanup did not finish: {warning}", {
-              summary,
-              warning: warnings.join("; "),
-            }),
-          );
-        } else {
-          toast.success(summary);
-        }
-      }
-      if (failed.length > 0) {
-        const head = failed
-          .slice(0, 3)
-          .map((f) => `#${f.id} (${f.message})`)
-          .join("; ");
-        toast.error(
-          failed.length > 3
-            ? t("{count} tasks failed to delete: {details} and more", { count: failed.length, details: head })
-            : t("{count} tasks failed to delete: {details}", { count: failed.length, details: head }),
-        );
-      }
-      load();
     },
-    [load],
+    [],
   );
 
   const selectedTasks = React.useMemo(() => tasks.filter((task) => selectedIds.has(task.id)), [tasks, selectedIds]);
@@ -687,28 +725,6 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
     () => selectedTasks.filter((task) => ARCHIVABLE_STATUSES.has(task.status) && !task.queued).map((task) => task.id),
     [selectedTasks],
   );
-
-  const archiveSelectedTasks = React.useCallback(async () => {
-    if (archivableTaskIDs.length === 0) return;
-    const result = await api.archiveTasks(archivableTaskIDs);
-    const succeeded = result.items.filter((item) => item.ok);
-    const failed = result.items.filter((item) => !item.ok);
-    if (succeeded.length > 0) toast.success(t("Queued {count} tasks for archiving", { count: succeeded.length }));
-    if (failed.length > 0) {
-      toast.error(
-        t("{count} tasks could not be archived: {details}", {
-          count: failed.length,
-          details: failed
-            .slice(0, 3)
-            .map((item) => `#${item.id} (${item.error || t("state changed")})`)
-            .join("; "),
-        }),
-      );
-    }
-    dispatch({ type: "selection/cleared" });
-    if (succeeded.length > 0 && currentView.current) setActiveTab("archived");
-    load();
-  }, [archivableTaskIDs, load, setActiveTab]);
 
   const controlSelectedTasks = React.useCallback(
     async (action: "pause" | "resume", ids: string[]) => {
@@ -748,6 +764,10 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   // The backend writes the whole batch's category changes in one transaction, so the only failures can be tasks deleted after being checked.
   const moveSelectedTasksCategory = React.useCallback(
     async (categoryID?: number) => {
+      if (selectionScope) {
+        bulkOperation("category", { category_id: categoryID ?? null });
+        return;
+      }
       const ids = [...selectedIds];
       if (ids.length === 0 || movingCategory) return;
       if (ids.length > 100) {
@@ -782,7 +802,7 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
         dispatch({ type: "request/finished", key: "moveCategory" });
       }
     },
-    [movingCategory, refreshCategoriesAndTasks, selectedIds],
+    [bulkOperation, movingCategory, refreshCategoriesAndTasks, selectedIds, selectionScope],
   );
 
   const renderedRows = paginated.map((task) => (
@@ -959,274 +979,305 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
   }
 
   return (
-    <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="font-semibold text-xl tracking-tight">{t("Tasks")}</h1>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-            {activeTab === "current" ? (
-              <>
-                <span className="truncate">
-                  {companyId ? companyName || t("Company #{id}", { id: companyId }) : t("All companies")}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className={cn(taskList.error && "text-destructive")}>{snapshotLabel(taskList)}</span>
-                {taskList.error && (
-                  <Button size="xs" variant="outline" disabled={taskList.refreshing} onClick={load}>
-                    {t("Retry")}
-                  </Button>
-                )}
-              </>
-            ) : (
-              t("All companies")
-            )}
-          </div>
-        </div>
-        {activeTab === "current" && (
-          <CreateTaskSheet
-            companyId={companyId}
-            tasks={tasks}
-            categories={categories}
-            onCreated={refreshCategoriesAndTasks}
-            onCategoriesChanged={refreshCategoriesAndTasks}
-          />
-        )}
-      </div>
-      {activeTab === "current" && lastControl.length > 0 && (
-        <div role="status" className="mx-4 max-h-32 overflow-y-auto text-sm lg:mx-6">
-          {t("Last receipt")}
-          {lastControl.map(({ id, text, warning }) => (
-            <p key={id} className="flex flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
-              {text}
-              {warning && (
-                <Link
-                  className="underline underline-offset-2"
-                  href={`/function/tasks/detail?id=${encodeURIComponent(id)}&tab=overview`}
-                  prefetch={false}
-                >
-                  {t("View task details")} #{id}
-                </Link>
-              )}
-            </p>
-          ))}
-        </div>
-      )}
-      <AlertDialog
-        open={!!bulkReview}
-        onOpenChange={(open) => {
-          if (!open) setBulkReview(undefined);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{bulkReview?.action === "pause" ? t("Pause") : t("Resume")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("Check each scope before confirming. Execution is tracked separately.")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <TaskScopeList tasks={selectedTasks.filter((task) => bulkReview?.ids.includes(task.id))} />
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={
-                !bulkReview ||
-                !!taskList.error ||
-                !bulkReview.ids.every((id) =>
-                  selectedTasks.some((task) => task.id === id && taskControlAction(task) === bulkReview.action),
-                )
-              }
-              onClick={() => {
-                if (bulkReview) void controlSelectedTasks(bulkReview.action, bulkReview.ids);
-              }}
-            >
-              {bulkReview?.action === "pause" ? t("Pause") : t("Resume")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <TabsList aria-label={t("Tasks")}>
-          <TabsTrigger value="current">{t("Current tasks")}</TabsTrigger>
-          <TabsTrigger value="archived">{t("Archived")}</TabsTrigger>
-        </TabsList>
-        {activeTab === "current" && (
-          <div className="flex gap-1">
-            <Button
-              size="sm"
-              variant={layout === "list" ? "secondary" : "ghost"}
-              aria-pressed={layout === "list"}
-              aria-label={t("List")}
-              title={t("List")}
-              onClick={() => setLayout("list")}
-            >
-              <ListIcon />
-              <span className="hidden sm:inline">{t("List")}</span>
-            </Button>
-            <Button
-              size="sm"
-              variant={layout === "table" ? "secondary" : "ghost"}
-              aria-pressed={layout === "table"}
-              aria-label={t("Table")}
-              title={t("Table")}
-              onClick={() => setLayout("table")}
-            >
-              <TableIcon />
-              <span className="hidden sm:inline">{t("Table")}</span>
-            </Button>
-          </div>
-        )}
-      </div>
-      <TabsContent value="current">
-        <Card>
-          <CardContent className="flex flex-col gap-4 px-0">
-            <div className="flex flex-wrap items-center gap-2 px-4">
-              <div className="relative w-full sm:min-w-48 sm:max-w-sm sm:flex-1">
-                <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  aria-label={t("Search description / goal / ID")}
-                  placeholder={t("Search description / goal / ID")}
-                  value={query}
-                  onChange={(e) => dispatch({ type: "filtersChanged", patch: { query: e.target.value } })}
-                  className="pr-8 pl-8"
-                />
-                {query && (
-                  <button
-                    type="button"
-                    onClick={() => dispatch({ type: "filtersChanged", patch: { query: "" } })}
-                    aria-label={t("Clear search")}
-                    className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  >
-                    <XIcon className="size-4" />
-                  </button>
-                )}
-              </div>
-              <Select
-                value={statusFilter}
-                onValueChange={(v) => dispatch({ type: "filtersChanged", patch: { status: v as TaskStatus | "all" } })}
-              >
-                <SelectTrigger className="w-36">
-                  <SelectValue placeholder={t("Status")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">{t("All statuses")}</SelectItem>
-                    {STATUS_OPTIONS.map((s) => (
-                      <SelectItem key={s.value} value={s.value}>
-                        {s.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <Select
-                value={categoryFilter}
-                onValueChange={(category) => dispatch({ type: "filtersChanged", patch: { category } })}
-              >
-                <SelectTrigger className="w-40">
-                  <SelectValue placeholder={t("Task category")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">{t("All categories")}</SelectItem>
-                    <SelectItem value={UNCATEGORIZED_VALUE}>{t("Uncategorized")}</SelectItem>
-                    {categories.map((category) => (
-                      <SelectItem key={category.id} value={String(category.id)}>
-                        {category.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              {tasksReady && (
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
-                </span>
-              )}
-              {selectedIds.size > 0 && !taskList.error && (
+    <>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="font-semibold text-xl tracking-tight">{t("Tasks")}</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+              {activeTab === "current" ? (
                 <>
-                  <span className="text-xs tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
-                  <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selection/cleared" })}>
-                    {t("Clear selection")}
-                  </Button>
-                  {pausableTaskIDs.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={batchControlling !== null}
-                      onClick={() => setBulkReview({ action: "pause", ids: pausableTaskIDs })}
-                    >
-                      {batchControlling === "pause" ? (
-                        <Spinner data-icon="inline-start" />
-                      ) : (
-                        <PauseIcon data-icon="inline-start" />
-                      )}
-                      {t("Pause {count}", { count: pausableTaskIDs.length })}
+                  <span className="truncate">
+                    {companyId ? companyName || t("Company #{id}", { id: companyId }) : t("All companies")}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className={cn(taskList.error && "text-destructive")}>{snapshotLabel(taskList)}</span>
+                  {taskList.error && (
+                    <Button size="xs" variant="outline" disabled={taskList.refreshing} onClick={load}>
+                      {t("Retry")}
                     </Button>
                   )}
-                  {resumableTaskIDs.length > 0 && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={batchControlling !== null}
-                      onClick={() => setBulkReview({ action: "resume", ids: resumableTaskIDs })}
-                    >
-                      {batchControlling === "resume" ? (
-                        <Spinner data-icon="inline-start" />
-                      ) : (
-                        <PlayIcon data-icon="inline-start" />
-                      )}
-                      {t("Resume {count}", { count: resumableTaskIDs.length })}
-                    </Button>
-                  )}
-                  {archivableTaskIDs.length > 0 && (
-                    <ArchiveConfirmDialog
-                      tasks={selectedTasks.filter((task) => archivableTaskIDs.includes(task.id))}
-                      count={archivableTaskIDs.length}
-                      onConfirm={archiveSelectedTasks}
-                      trigger={
-                        <Button size="sm" variant="outline">
-                          <ArchiveIcon data-icon="inline-start" />
-                          {t("Archive {count}", { count: archivableTaskIDs.length })}
-                        </Button>
-                      }
-                    />
-                  )}
-                  <MoveTasksCategoryDialog
-                    tasks={selectedTasks}
-                    categories={categories}
-                    count={selectedIds.size}
-                    moving={movingCategory}
-                    onMove={moveSelectedTasksCategory}
-                  />
-                  <BulkDeleteTasksDialog tasks={selectedTasks} onDelete={deleteTasks} />
                 </>
+              ) : (
+                t("All companies")
               )}
-              <ConcurrencySettingsDialog />
-              <CategoryManagementSheet
-                categories={categories}
-                tasks={tasks}
-                onChanged={refreshCategoriesAndTasks}
-                onTaskMoved={applyTaskCategoryMove}
-              />
             </div>
+          </div>
+          {activeTab === "current" && (
+            <CreateTaskSheet
+              companyId={companyId}
+              tasks={tasks}
+              categories={categories}
+              onCreated={refreshCategoriesAndTasks}
+              onCategoriesChanged={refreshCategoriesAndTasks}
+            />
+          )}
+        </div>
+        {activeTab === "current" && lastControl.length > 0 && (
+          <div role="status" className="mx-4 max-h-32 overflow-y-auto text-sm lg:mx-6">
+            {t("Last receipt")}
+            {lastControl.map(({ id, text, warning }) => (
+              <p key={id} className="flex flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
+                {text}
+                {warning && (
+                  <Link
+                    className="underline underline-offset-2"
+                    href={`/function/tasks/detail?id=${encodeURIComponent(id)}&tab=overview`}
+                    prefetch={false}
+                  >
+                    {t("View task details")} #{id}
+                  </Link>
+                )}
+              </p>
+            ))}
+          </div>
+        )}
+        <AlertDialog
+          open={!!bulkReview}
+          onOpenChange={(open) => {
+            if (!open) setBulkReview(undefined);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{bulkReview?.action === "pause" ? t("Pause") : t("Resume")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("Check each scope before confirming. Execution is tracked separately.")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <TaskScopeList tasks={selectedTasks.filter((task) => bulkReview?.ids.includes(task.id))} />
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={
+                  !bulkReview ||
+                  !!taskList.error ||
+                  !bulkReview.ids.every((id) =>
+                    selectedTasks.some((task) => task.id === id && taskControlAction(task) === bulkReview.action),
+                  )
+                }
+                onClick={() => {
+                  if (bulkReview) void controlSelectedTasks(bulkReview.action, bulkReview.ids);
+                }}
+              >
+                {bulkReview?.action === "pause" ? t("Pause") : t("Resume")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList aria-label={t("Tasks")}>
+            <TabsTrigger value="current">{t("Current tasks")}</TabsTrigger>
+            <TabsTrigger value="archived">{t("Archived")}</TabsTrigger>
+          </TabsList>
+          {activeTab === "current" && (
+            <div className="flex gap-1">
+              <Button
+                size="sm"
+                variant={layout === "list" ? "secondary" : "ghost"}
+                aria-pressed={layout === "list"}
+                aria-label={t("List")}
+                title={t("List")}
+                onClick={() => setLayout("list")}
+              >
+                <ListIcon />
+                <span className="hidden sm:inline">{t("List")}</span>
+              </Button>
+              <Button
+                size="sm"
+                variant={layout === "table" ? "secondary" : "ghost"}
+                aria-pressed={layout === "table"}
+                aria-label={t("Table")}
+                title={t("Table")}
+                onClick={() => setLayout("table")}
+              >
+                <TableIcon />
+                <span className="hidden sm:inline">{t("Table")}</span>
+              </Button>
+            </div>
+          )}
+        </div>
+        <TabsContent value="current">
+          <Card>
+            <CardContent className="flex flex-col gap-4 px-0">
+              <div className="flex flex-wrap items-center gap-2 px-4">
+                <div className="relative w-full sm:min-w-48 sm:max-w-sm sm:flex-1">
+                  <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    aria-label={t("Search description / goal / ID")}
+                    placeholder={t("Search description / goal / ID")}
+                    value={query}
+                    onChange={(e) => dispatch({ type: "filtersChanged", patch: { query: e.target.value } })}
+                    className="pr-8 pl-8"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => dispatch({ type: "filtersChanged", patch: { query: "" } })}
+                      aria-label={t("Clear search")}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <XIcon className="size-4" />
+                    </button>
+                  )}
+                </div>
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) =>
+                    dispatch({ type: "filtersChanged", patch: { status: v as TaskStatus | "all" } })
+                  }
+                >
+                  <SelectTrigger className="w-36">
+                    <SelectValue placeholder={t("Status")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="all">{t("All statuses")}</SelectItem>
+                      {STATUS_OPTIONS.map((s) => (
+                        <SelectItem key={s.value} value={s.value}>
+                          {s.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={categoryFilter}
+                  onValueChange={(category) => dispatch({ type: "filtersChanged", patch: { category } })}
+                >
+                  <SelectTrigger className="w-40">
+                    <SelectValue placeholder={t("Task category")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value="all">{t("All categories")}</SelectItem>
+                      <SelectItem value={UNCATEGORIZED_VALUE}>{t("Uncategorized")}</SelectItem>
+                      {categories.map((category) => (
+                        <SelectItem key={category.id} value={String(category.id)}>
+                          {category.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {tasksReady && (
+                  <span className="text-muted-foreground text-xs tabular-nums">
+                    {t("{shown}/{total} tasks", { shown: filtered.length, total: tasks.length })}
+                  </span>
+                )}
+                {(selectedIds.size > 0 || selectionScope) && !taskList.error && (
+                  <>
+                    <span className="text-xs tabular-nums">
+                      {selectionScope
+                        ? t("{count} matching selected", { count: selectionScope.matched })
+                        : t("{count} selected", { count: selectedIds.size })}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setSelectionScope(null);
+                        dispatch({ type: "selection/cleared" });
+                      }}
+                    >
+                      {t("Clear selection")}
+                    </Button>
+                    {!selectionScope &&
+                      selectedIds.size === pageIds.length &&
+                      pageIds.length > 0 &&
+                      filtered.length > pageIds.length && (
+                        <Button size="sm" variant="secondary" onClick={() => void selectAllMatching()}>
+                          {t("Select all {count} matching", { count: filtered.length })}
+                        </Button>
+                      )}
+                    {pausableTaskIDs.length > 0 && (
+                      <Button size="sm" variant="outline" onClick={() => bulkOperation("pause")}>
+                        <PauseIcon data-icon="inline-start" />
+                        {t("Pause {count}", { count: pausableTaskIDs.length })}
+                      </Button>
+                    )}
+                    {resumableTaskIDs.length > 0 && (
+                      <Button size="sm" variant="outline" onClick={() => bulkOperation("resume")}>
+                        <PlayIcon data-icon="inline-start" />
+                        {t("Resume {count}", { count: resumableTaskIDs.length })}
+                      </Button>
+                    )}
+                    {archivableTaskIDs.length > 0 && (
+                      <Button size="sm" variant="outline" onClick={() => bulkOperation("archive")}>
+                        <ArchiveIcon data-icon="inline-start" />
+                        {t("Archive {count}", { count: archivableTaskIDs.length })}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => bulkOperation("pin")}>
+                      <PinIcon data-icon="inline-start" />
+                      {t("Pin")}
+                    </Button>
+                    <MoveTasksCategoryDialog
+                      tasks={selectionScope ? filtered : selectedTasks}
+                      categories={categories}
+                      count={selectionScope?.matched ?? selectedIds.size}
+                      moving={movingCategory}
+                      onMove={moveSelectedTasksCategory}
+                    />
+                    <BulkDeleteTasksDialog tasks={selectionScope ? filtered : selectedTasks} onDelete={deleteTasks} />
+                  </>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => setOperationsOpen(true)}>
+                  <ListChecksIcon data-icon="inline-start" />
+                  {t("Operations")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setAiPlanOpen(true)}>
+                  <SparklesIcon data-icon="inline-start" />
+                  {t("Ask AI to batch")}
+                </Button>
+                <ConcurrencySettingsDialog />
+                <CategoryManagementSheet
+                  categories={categories}
+                  tasks={tasks}
+                  onChanged={refreshCategoriesAndTasks}
+                  onTaskMoved={applyTaskCategoryMove}
+                />
+              </div>
 
-            {renderTaskList()}
-            {tasksReady && (
-              <TablePagination
-                page={page}
-                pageSize={pageSize}
-                total={filtered.length}
-                onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-                onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
-              />
-            )}
-          </CardContent>
-        </Card>
-      </TabsContent>
-      <TabsContent value="archived">
-        <TaskArchivesPanel onChanged={load} />
-      </TabsContent>
-    </Tabs>
+              {renderTaskList()}
+              {tasksReady && (
+                <TablePagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={filtered.length}
+                  onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+                  onPageSizeChange={(nextPageSize) => dispatch({ type: "pagination/sizeChanged", size: nextPageSize })}
+                />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="archived">
+          <TaskArchivesPanel onChanged={load} />
+        </TabsContent>
+      </Tabs>
+      <BatchPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        request={previewRequest}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionScope(null);
+          dispatch({ type: "selection/cleared" });
+        }}
+      />
+      <OperationsDrawer open={operationsOpen} onOpenChange={setOperationsOpen} onChanged={load} />
+      <AiPlanDialog
+        open={aiPlanOpen}
+        onOpenChange={setAiPlanOpen}
+        context={{ page: "tasks", company_id: companyId ?? undefined }}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionScope(null);
+          dispatch({ type: "selection/cleared" });
+        }}
+      />
+    </>
   );
 }
 
@@ -1305,7 +1356,7 @@ const TaskRow = React.memo(function TaskRow({
   compact: boolean;
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
-  onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onControl: (id: string, action: "pause" | "resume" | "recover") => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
@@ -1314,6 +1365,7 @@ const TaskRow = React.memo(function TaskRow({
 }) {
   const secondaryActions = (
     <>
+      <TaskForceRecoverAction task={task} onControl={onControl} labeled={compact} />
       <TaskPinAction task={task} onTogglePinned={onTogglePinned} labeled={compact} />
       <TaskArchiveAction task={task} onArchive={onArchive} labeled={compact} />
       <DeleteTaskDialog task={task} onDelete={onDelete} labeled={compact} />
@@ -1636,6 +1688,63 @@ function taskPinIcon(pinning: boolean, pinned: boolean) {
   if (pinning) return <Spinner />;
   if (pinned) return <PinOffIcon />;
   return <PinIcon />;
+}
+
+function TaskForceRecoverAction({
+  task,
+  onControl,
+  labeled,
+}: {
+  task: Task;
+  onControl: (id: string, action: "pause" | "resume" | "recover") => Promise<void>;
+  labeled?: boolean;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [pending, setPending] = React.useState(false);
+  if (task.status !== "stop_unconfirmed") return null;
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
+      <AlertDialogTrigger asChild>
+        <Button
+          size={labeled ? "sm" : "icon"}
+          variant={labeled ? "ghost" : "outline"}
+          className={labeled ? "w-full justify-start" : undefined}
+          aria-label={t("Force recover task #{id}", { id: task.id })}
+          title={t("Force recover")}
+        >
+          <RotateCcwIcon />
+          {labeled && t("Force recover")}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("Force recover task #{id}?", { id: task.id })}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t(
+              "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.",
+            )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={pending}>{t("Cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            disabled={pending}
+            onClick={(event) => {
+              event.preventDefault();
+              setPending(true);
+              void onControl(task.id, "recover").finally(() => {
+                setPending(false);
+                setOpen(false);
+              });
+            }}
+          >
+            {pending && <Spinner data-icon="inline-start" />}
+            {t("Force recover")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 }
 
 function TaskPinAction({

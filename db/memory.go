@@ -13,32 +13,34 @@ import (
 // nil means a generic memory visible to every task; a non-nil CompanyID limits
 // it to tasks approved for that company.
 type TaskMemory struct {
-	ID              int64     `json:"id"`
-	CompanyID       *int64    `json:"company_id,omitempty"`
-	Category        string    `json:"category"`
-	Title           string    `json:"title"`
-	Content         string    `json:"content"`
-	SourceTaskID    *int64    `json:"source_task_id,omitempty"`
-	SourceFindingID *int64    `json:"source_finding_id,omitempty"`
-	EvidenceRefs    []string  `json:"evidence_refs"`
-	Confidence      string    `json:"confidence"`
-	Status          string    `json:"status"`
-	CreatedBy       string    `json:"created_by,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                   int64     `json:"id"`
+	CompanyID            *int64    `json:"company_id,omitempty"`
+	Category             string    `json:"category"`
+	Title                string    `json:"title"`
+	Content              string    `json:"content"`
+	SourceTaskID         *int64    `json:"source_task_id,omitempty"`
+	SourceFindingID      *int64    `json:"source_finding_id,omitempty"`
+	SourceConversationID *int64    `json:"source_conversation_id,omitempty"`
+	EvidenceRefs         []string  `json:"evidence_refs"`
+	Confidence           string    `json:"confidence"`
+	Status               string    `json:"status"`
+	CreatedBy            string    `json:"created_by,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // TaskMemoryInput is the write shape for UpsertTaskMemory.
 type TaskMemoryInput struct {
-	CompanyID       *int64
-	Category        string
-	Title           string
-	Content         string
-	SourceTaskID    *int64
-	SourceFindingID *int64
-	EvidenceRefs    []string
-	Confidence      string
-	CreatedBy       string
+	CompanyID            *int64
+	Category             string
+	Title                string
+	Content              string
+	SourceTaskID         *int64
+	SourceFindingID      *int64
+	SourceConversationID *int64
+	EvidenceRefs         []string
+	Confidence           string
+	CreatedBy            string
 }
 
 var validTaskMemoryCategories = map[string]bool{
@@ -60,14 +62,14 @@ func normalizeTaskMemoryConfidence(v string) string {
 	return "observed"
 }
 
-const taskMemoryCols = `id, company_id, category, title, content, source_task_id, source_finding_id, evidence_refs, confidence, status, created_by, created_at, updated_at`
+const taskMemoryCols = `id, company_id, category, title, content, source_task_id, source_finding_id, source_conversation_id, evidence_refs, confidence, status, created_by, created_at, updated_at`
 
 func scanTaskMemory(sc interface{ Scan(...any) error }) (*TaskMemory, error) {
 	var m TaskMemory
 	var refsRaw string
 	if err := sc.Scan(
 		&m.ID, &m.CompanyID, &m.Category, &m.Title, &m.Content,
-		&m.SourceTaskID, &m.SourceFindingID, &refsRaw, &m.Confidence,
+		&m.SourceTaskID, &m.SourceFindingID, &m.SourceConversationID, &refsRaw, &m.Confidence,
 		&m.Status, &m.CreatedBy, &m.CreatedAt, &m.UpdatedAt,
 	); err != nil {
 		return nil, err
@@ -114,21 +116,22 @@ func (d *DB) UpsertTaskMemory(in TaskMemoryInput) (*TaskMemory, error) {
 	}
 	row := d.QueryRow(`
 INSERT INTO task_memories
-  (company_id, category, title, content, source_task_id, source_finding_id,
+  (company_id, category, title, content, source_task_id, source_finding_id, source_conversation_id,
    evidence_refs, confidence, status, created_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'active',$9)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,'active',$10)
 ON CONFLICT (company_id, title) DO UPDATE SET
   category = EXCLUDED.category,
   content = EXCLUDED.content,
   source_task_id = COALESCE(EXCLUDED.source_task_id, task_memories.source_task_id),
   source_finding_id = COALESCE(EXCLUDED.source_finding_id, task_memories.source_finding_id),
+  source_conversation_id = COALESCE(EXCLUDED.source_conversation_id, task_memories.source_conversation_id),
   evidence_refs = EXCLUDED.evidence_refs,
   confidence = EXCLUDED.confidence,
   status = 'active',
   created_by = EXCLUDED.created_by,
   updated_at = now()
 RETURNING `+taskMemoryCols,
-		in.CompanyID, category, title, content, in.SourceTaskID, in.SourceFindingID,
+		in.CompanyID, category, title, content, in.SourceTaskID, in.SourceFindingID, in.SourceConversationID,
 		string(refsJSON), confidence, createdBy)
 	return scanTaskMemory(row)
 }

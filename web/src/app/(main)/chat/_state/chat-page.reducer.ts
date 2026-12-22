@@ -8,7 +8,14 @@ import {
 } from "@/lib/reducers/request";
 import { isSelectionAction, type SelectionAction, selectionReducer } from "@/lib/reducers/selection";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
+import type {
+  Agent,
+  ChatAttachment,
+  Conversation,
+  ConversationCounts,
+  ConversationView,
+  LLMProfile,
+} from "@/lib/types";
 
 export const CONVERSATION_LIST_PAGE = 100;
 
@@ -24,6 +31,10 @@ export type ChatCatalog = {
 export type ChatSidebar = {
   /** null = all agents. */
   agentFilter: string | null;
+  /** Inbox view: active, archived, trash, pinned, unread, needs_attention, running, all. */
+  view: ConversationView;
+  /** Server-side title/preview search query. */
+  query: string;
   visibleCount: number;
   /**
    * Agent groups the user collapsed. Persisted to localStorage by the page and hydrated
@@ -40,6 +51,8 @@ export type ChatRename = {
 export type ChatPageState = {
   catalog: ChatCatalog;
   list: ListState<Conversation>;
+  nextCursor: string;
+  counts: ConversationCounts | null;
   sidebar: ChatSidebar;
   rename: ChatRename;
   selectionMode: boolean;
@@ -61,8 +74,14 @@ export type ChatPageAction =
   // The selected conversation lives in the URL (?c=); these keep the list in step with it.
   | { type: "conversationStarted"; conversation: Conversation; pending?: PendingHandoff }
   | { type: "conversationDeleted"; id: number }
+  | { type: "conversationPatched"; conversation: Conversation }
+  | { type: "listMetaChanged"; nextCursor?: string; counts?: ConversationCounts | null; total?: number }
+  | { type: "listAppended"; items: Conversation[]; nextCursor: string }
+  | { type: "listDeltaApplied"; items: Conversation[] }
   // sidebar
   | { type: "agentFilterChanged"; agentFilter: string | null }
+  | { type: "viewChanged"; view: ConversationView }
+  | { type: "queryChanged"; query: string }
   | { type: "moreConversationsShown" }
   | { type: "agentGroupToggled"; key: string }
   | { type: "collapsedAgentsRestored"; keys: string[] }
@@ -79,7 +98,15 @@ export function initChatPageState(): ChatPageState {
   return {
     catalog: { agents: [], profiles: [] },
     list: createList(),
-    sidebar: { agentFilter: null, visibleCount: CONVERSATION_LIST_PAGE, collapsedAgents: new Set() },
+    nextCursor: "",
+    counts: null,
+    sidebar: {
+      agentFilter: null,
+      view: "active",
+      query: "",
+      visibleCount: CONVERSATION_LIST_PAGE,
+      collapsedAgents: new Set(),
+    },
     rename: { id: null, text: "" },
     selectionMode: false,
     selection: new Set(),
@@ -104,6 +131,7 @@ function withoutIds(selection: Set<number>, ids: Iterable<number>): Set<number> 
 function changeAgentFilter(state: ChatPageState, agentFilter: string | null): ChatPageState {
   return {
     ...state,
+    nextCursor: "",
     sidebar: { ...state.sidebar, agentFilter, visibleCount: CONVERSATION_LIST_PAGE },
     selection: state.selection.size === 0 ? state.selection : new Set(),
     bulkDeleteOpen: false,
@@ -128,7 +156,17 @@ function conversationsEqual(a: Conversation[], b: Conversation[]): boolean {
       x.updated_at !== y.updated_at ||
       Boolean(x.running) !== Boolean(y.running) ||
       (x.finding_id ?? null) !== (y.finding_id ?? null) ||
-      (x.finding_context_key ?? "") !== (y.finding_context_key ?? "")
+      (x.finding_context_key ?? "") !== (y.finding_context_key ?? "") ||
+      (x.last_activity_at ?? null) !== (y.last_activity_at ?? null) ||
+      (x.last_message_preview ?? "") !== (y.last_message_preview ?? "") ||
+      (x.last_read_activity_id ?? 0) !== (y.last_read_activity_id ?? 0) ||
+      (x.outcome ?? "") !== (y.outcome ?? "") ||
+      (x.archived_at ?? null) !== (y.archived_at ?? null) ||
+      (x.deleted_at ?? null) !== (y.deleted_at ?? null) ||
+      (x.cost_micros ?? 0) !== (y.cost_micros ?? 0) ||
+      (x.task_id ?? null) !== (y.task_id ?? null) ||
+      (x.branch_label ?? "") !== (y.branch_label ?? "") ||
+      (x.outcome_tags ?? []).join(",") !== (y.outcome_tags ?? []).join(",")
     ) {
       return false;
     }
@@ -172,9 +210,61 @@ export function chatPageReducer(state: ChatPageState, action: ChatPageAction): C
     }
     case "conversationDeleted":
       return setSlice(state, "selection", withoutIds(state.selection, [action.id]));
+    case "conversationPatched": {
+      const c = action.conversation;
+      const exists = state.list.items.some((item) => item.id === c.id);
+      if (!exists) return state;
+      return {
+        ...state,
+        list: { ...state.list, items: state.list.items.map((item) => (item.id === c.id ? c : item)) },
+      };
+    }
+    case "listMetaChanged":
+      return {
+        ...state,
+        nextCursor: action.nextCursor ?? state.nextCursor,
+        counts: action.counts ?? state.counts,
+        list: action.total !== undefined ? { ...state.list, total: action.total } : state.list,
+      };
+    case "listAppended": {
+      const seen = new Set(state.list.items.map((item) => item.id));
+      const fresh = action.items.filter((item) => !seen.has(item.id));
+      return {
+        ...state,
+        nextCursor: action.nextCursor,
+        list: fresh.length ? { ...state.list, items: [...state.list.items, ...fresh] } : state.list,
+      };
+    }
+    case "listDeltaApplied": {
+      if (action.items.length === 0) return state;
+      const byID = new Map(action.items.map((item) => [item.id, item]));
+      let changed = false;
+      const items = state.list.items.map((item) => {
+        const next = byID.get(item.id);
+        if (!next) return item;
+        changed = true;
+        return { ...item, ...next };
+      });
+      return changed ? { ...state, list: { ...state.list, items } } : state;
+    }
 
     case "agentFilterChanged":
       return changeAgentFilter(state, action.agentFilter);
+    case "viewChanged":
+      if (action.view === state.sidebar.view) return state;
+      return {
+        ...state,
+        nextCursor: "",
+        selection: state.selection.size === 0 ? state.selection : new Set(),
+        sidebar: { ...state.sidebar, view: action.view, visibleCount: CONVERSATION_LIST_PAGE },
+      };
+    case "queryChanged":
+      if (action.query === state.sidebar.query) return state;
+      return {
+        ...state,
+        nextCursor: "",
+        sidebar: { ...state.sidebar, query: action.query, visibleCount: CONVERSATION_LIST_PAGE },
+      };
     case "moreConversationsShown":
       return {
         ...state,

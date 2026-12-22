@@ -32,6 +32,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -374,8 +380,19 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
 }
 
 type Decide = (row: InterceptDetail, decision: "allowed" | "denied") => Promise<void>;
+type DecideSimilar = (row: InterceptDetail, decision: "allowed" | "denied") => Promise<void>;
 
-function DecisionActions({ row, busy, decide }: { row: InterceptDetail; busy: boolean; decide: Decide }) {
+function DecisionActions({
+  row,
+  busy,
+  decide,
+  decideSimilar,
+}: {
+  row: InterceptDetail;
+  busy: boolean;
+  decide: Decide;
+  decideSimilar?: DecideSimilar;
+}) {
   if (row.status !== "pending") return null;
   return (
     <div className="flex flex-wrap gap-2">
@@ -387,6 +404,24 @@ function DecisionActions({ row, busy, decide }: { row: InterceptDetail; busy: bo
         <XIcon data-icon="inline-start" />
         {t("Deny")}
       </Button>
+      {decideSimilar && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="sm" variant="outline" disabled={busy}>
+              <CopyIcon data-icon="inline-start" />
+              {t("Apply to similar")}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={() => void decideSimilar(row, "allowed")}>
+              <CheckIcon /> {t("Allow all similar")}
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" onSelect={() => void decideSimilar(row, "denied")}>
+              <XIcon /> {t("Deny all similar")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 }
@@ -462,6 +497,7 @@ export function ApprovalDetail({
   row,
   busy,
   decide,
+  decideSimilar,
   revision,
   readOnly = false,
   defaultExpanded = false,
@@ -470,6 +506,7 @@ export function ApprovalDetail({
   row: InterceptApprovalRow;
   busy: boolean;
   decide: Decide;
+  decideSimilar?: DecideSimilar;
   revision: number;
   readOnly?: boolean;
   defaultExpanded?: boolean;
@@ -601,7 +638,7 @@ export function ApprovalDetail({
           {!readOnly && current.status === "pending" && detail && (
             <>
               {!canDecide && <span role="alert">{t("Request changed. Review it again.")}</span>}
-              <DecisionActions row={detail} busy={busy || !canDecide} decide={decide} />
+              <DecisionActions row={detail} busy={busy || !canDecide} decide={decide} decideSimilar={decideSimilar} />
               {detail.always_allow_prefix && <AlwaysAllowAction detail={detail} disabled={busy || !canDecide} />}
             </>
           )}
@@ -778,6 +815,7 @@ function ApprovalTable({
   rows,
   busy,
   decide,
+  decideSimilar,
   revision,
   label,
   selection,
@@ -786,6 +824,7 @@ function ApprovalTable({
   rows: InterceptApprovalRow[];
   busy: boolean;
   decide: Decide;
+  decideSimilar?: DecideSimilar;
   revision: number;
   label: string;
   selection?: Selection;
@@ -893,7 +932,13 @@ function ApprovalTable({
             </div>
             {open && (
               <section id={panelID} aria-label={t("Approval details #{id}", { id: row.id })}>
-                <ApprovalDetail row={row} busy={busy} decide={decide} revision={revision} />
+                <ApprovalDetail
+                  row={row}
+                  busy={busy}
+                  decide={decide}
+                  decideSimilar={decideSimilar}
+                  revision={revision}
+                />
               </section>
             )}
           </article>
@@ -1069,6 +1114,26 @@ export function ApprovalRecords({
     }
   };
   const decide: Decide = (row, decision) => save([row], decision, true);
+  const decideSimilar: DecideSimilar = async (row, decision) => {
+    const signature = (r: { tool_name?: string; tool_input?: Record<string, unknown>; targets?: unknown }) =>
+      `${r.tool_name ?? ""}|${JSON.stringify(r.tool_input ?? {})}|${JSON.stringify(r.targets ?? [])}`;
+    const key = signature(row);
+    const similar = pending.filter((p) => p.id !== row.id && signature(p) === key);
+    if (similar.length === 0) {
+      toast.info(t("No similar pending requests."));
+      return;
+    }
+    const details = await readApprovals(
+      similar.map((p) => p.id),
+      readDetail,
+    );
+    const list = Array.from(details.values());
+    if (list.length !== similar.length) {
+      toast.error(t("Some similar requests changed. Review them again."));
+      return;
+    }
+    await save(list, decision, false);
+  };
   const groups = new Map<string, InterceptDetail[]>();
   for (const item of review) {
     const label = [approvalOrigin(item), approvalLifetime(item), approvalDeadline(item)].join(" · ");
@@ -1158,6 +1223,7 @@ export function ApprovalRecords({
             rows={pending}
             busy={deciding || !!pendingError}
             decide={decide}
+            decideSimilar={decideSimilar}
             revision={revision}
             label={t("Pending approvals")}
             selection={selection}

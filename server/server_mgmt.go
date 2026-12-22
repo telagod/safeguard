@@ -235,20 +235,18 @@ func (s *Server) abortTaskDelete(taskID string) {
 	s.engine.AbortDelete(taskID, keepPaused || s.engine.StopUnconfirmed(taskID))
 }
 
-func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
-	id, ok := canonicalTaskID(r.PathValue("id"))
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "invalid task id")
-		return
-	}
-	var opts DeleteTaskOptions
-	if err := decode(w, r, &opts); err != nil && err != io.EOF {
-		writeErr(w, 400, "invalid JSON: "+err.Error())
-		return
-	}
+type taskDeleteHTTPError struct {
+	status int
+	msg    string
+}
+
+func (e *taskDeleteHTTPError) Error() string { return e.msg }
+
+// deleteTaskCore performs the full fenced task deletion. It is shared by the
+// single-task HTTP handler and the batch operations worker.
+func (s *Server) deleteTaskCore(ctx context.Context, id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
 	if !s.beginTaskDelete(id) {
-		writeErr(w, http.StatusConflict, "task is being deleted")
-		return
+		return DeleteTaskResult{}, &taskDeleteHTTPError{status: http.StatusConflict, msg: "task is being deleted"}
 	}
 	deleted := false
 	defer func() {
@@ -257,16 +255,14 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	release, err := s.fenceTaskTeardown(r.Context(), id)
+	release, err := s.fenceTaskTeardown(ctx, id)
 	if err != nil {
 		log.Printf("[sandbox] task %s could not fence deletion: %v", id, err)
-		writeErr(w, http.StatusServiceUnavailable, "could not stop sandbox dispatch. Task data retained, retry deletion")
-		return
+		return DeleteTaskResult{}, &taskDeleteHTTPError{status: http.StatusServiceUnavailable, msg: "could not stop sandbox dispatch. Task data retained, retry deletion"}
 	}
 	if release == nil {
 		// Idempotent delete of an absent task must not contact the runner.
-		writeJSON(w, http.StatusOK, DeleteTaskResult{Deleted: id})
-		return
+		return DeleteTaskResult{Deleted: id}, nil
 	}
 	defer func() {
 		if !deleted {
@@ -277,18 +273,16 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	// Main-agent runs use a separate context from planner/workers. Cancel it, then
 	// wait until both execution domains have returned before removing transcripts.
 	s.cancelTaskChat(id, agent.AbortTaskDeleted)
-	drainCtx, cancelDrain := context.WithTimeout(r.Context(), taskDeleteDrainTimeout)
+	drainCtx, cancelDrain := context.WithTimeout(ctx, taskDeleteDrainTimeout)
 	defer cancelDrain()
 	if err := s.waitTaskQuiescent(drainCtx, id); err != nil {
-		writeErr(w, http.StatusConflict, "task still has running agents; deletion cancelled")
-		return
+		return DeleteTaskResult{}, &taskDeleteHTTPError{status: http.StatusConflict, msg: "task still has running agents; deletion cancelled"}
 	}
 
 	if err := s.drainTaskSideQuestions(drainCtx, id); err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
+		return DeleteTaskResult{}, &taskDeleteHTTPError{status: http.StatusConflict, msg: err.Error()}
 	}
-	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
+	if err := s.releaseTaskSandbox(ctx, id); err != nil {
 		log.Printf("[sandbox] task %s cleanup unconfirmed: %v", id, err)
 		if t, ok := s.m.Task(id); ok {
 			s.engine.stopUnconfirmed.Store(id, true)
@@ -298,8 +292,7 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup unconfirmed. Task data retained, retry deletion")
-		return
+		return DeleteTaskResult{}, &taskDeleteHTTPError{status: http.StatusServiceUnavailable, msg: "sandbox cleanup unconfirmed. Task data retained, retry deletion"}
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
@@ -312,11 +305,10 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 			delete(s.taskAgents, id)
 			s.taskAgentMu.Unlock()
 			deleted = true
-			writeCommittedTaskDelete(w, result, err)
-			return
+			result.CleanupWarning = err.Error()
+			return result, nil
 		}
-		writeErr(w, 500, err.Error())
-		return
+		return DeleteTaskResult{}, err
 	}
 	// Manager has removed the task from the registry, so no new API operation can
 	// resolve it. Now stop and join every task-owned Engine goroutine and clear its
@@ -326,6 +318,30 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 	delete(s.taskAgents, id)
 	s.taskAgentMu.Unlock()
 	deleted = true
+	return result, nil
+}
+
+func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
+	id, ok := canonicalTaskID(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "invalid task id")
+		return
+	}
+	var opts DeleteTaskOptions
+	if err := decode(w, r, &opts); err != nil && err != io.EOF {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	result, err := s.deleteTaskCore(r.Context(), id, opts)
+	if err != nil {
+		var httpErr *taskDeleteHTTPError
+		if errors.As(err, &httpErr) {
+			writeErr(w, httpErr.status, httpErr.msg)
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
 	writeJSON(w, 200, result)
 }
 

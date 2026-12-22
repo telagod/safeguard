@@ -684,11 +684,13 @@ const UserRow = React.memo(function UserRow({
   intent,
   getDetail,
   onRollback,
+  onBranch,
 }: {
   step: Activity;
   intent?: boolean;
   getDetail: (seq: number) => Promise<string>;
   onRollback?: (seq: number) => void;
+  onBranch?: (seq: number) => void;
 }) {
   const Icon = intent ? CrosshairIcon : UserIcon;
   // Optimistic echoes and display-always history rows carry their detail inline.
@@ -755,6 +757,17 @@ const UserRow = React.memo(function UserRow({
             >
               <RotateCcwIcon className="size-2.5" />
               {t("Rollback")}
+            </button>
+          )}
+          {onBranch && !intent && step.seq > 0 && (
+            <button
+              type="button"
+              onClick={() => onBranch(step.seq)}
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground/70 transition-colors hover:text-foreground"
+              title={t("Branch a new conversation from this turn")}
+            >
+              <MessageSquare className="size-2.5" />
+              {t("Branch")}
             </button>
           )}
           <ActivityTime ts={step.ts} />
@@ -825,6 +838,7 @@ function ExecView({
   fetchDetail,
   focusedSeq,
   onRollback,
+  onBranch,
 }: {
   activity: Activity[];
   taskId?: string;
@@ -832,6 +846,7 @@ function ExecView({
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
   onRollback?: (seq: number) => void;
+  onBranch?: (seq: number) => void;
 }) {
   const showWorker = React.useMemo(() => new Set(activity.map((a) => a.worker)).size > 1, [activity]);
   const grouped = React.useMemo(() => groupSteps(activity, !!chat), [activity, chat]);
@@ -852,7 +867,14 @@ function ExecView({
       );
     if (g.type === "user")
       return (
-        <UserRow key={`u${g.key}`} step={g.step} intent={g.intent} getDetail={getDetail} onRollback={onRollback} />
+        <UserRow
+          key={`u${g.key}`}
+          step={g.step}
+          intent={g.intent}
+          getDetail={getDetail}
+          onRollback={onRollback}
+          onBranch={onBranch}
+        />
       );
     if (g.type === "answer") return <AnswerBlock key={`a${g.key}`} step={g.step} getDetail={getDetail} />;
     if (g.type === "tool")
@@ -884,6 +906,7 @@ export const Transcript = React.memo(function Transcript({
   fetchDetail,
   focusedSeq,
   onRollback,
+  onBranch,
 }: {
   activity: Activity[];
   live?: boolean;
@@ -892,6 +915,7 @@ export const Transcript = React.memo(function Transcript({
   fetchDetail?: (seq: number) => Promise<string>;
   focusedSeq?: number;
   onRollback?: (seq: number) => void;
+  onBranch?: (seq: number) => void;
 }) {
   const transcriptRef = React.useRef<HTMLDivElement>(null);
   const [focusPadding, setFocusPadding] = React.useState(0);
@@ -921,6 +945,7 @@ export const Transcript = React.memo(function Transcript({
         fetchDetail={fetchDetail}
         focusedSeq={focusedSeq}
         onRollback={onRollback}
+        onBranch={onBranch}
       />
       {live && (
         <div className="flex items-center gap-2 pt-1 pl-2 text-muted-foreground text-xs">

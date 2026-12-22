@@ -344,6 +344,7 @@ function TaskDetailInner({ id }: { id: string }) {
   const interceptPendingCount = pendingSummary?.total ?? 0;
   const archiving = state.requests.archive.pending;
   const [archiveOpen, setArchiveOpen] = React.useState(false);
+  const [forceOpen, setForceOpen] = React.useState(false);
   const mounted = React.useRef(false);
   React.useEffect(() => {
     mounted.current = true;
@@ -359,12 +360,12 @@ function TaskDetailInner({ id }: { id: string }) {
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
   }, []);
 
-  async function control(action: "pause" | "resume" | "resume_planning") {
+  async function control(action: "pause" | "resume" | "resume_planning" | "recover") {
     if (
       !task ||
       unavailable ||
-      (unconfirmed && action !== "pause") ||
-      reviewBlocksControl(task, action) ||
+      (unconfirmed && action !== "pause" && action !== "recover") ||
+      (action !== "recover" && reviewBlocksControl(task, action)) ||
       ["done", "failed", "timeout"].includes(task.status)
     )
       return;
@@ -401,7 +402,7 @@ function TaskDetailInner({ id }: { id: string }) {
   }
 
   async function archiveTask() {
-    if (!task || archiving || unavailable || unconfirmed) return;
+    if (!task || archiving || unavailable) return;
     dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
@@ -441,7 +442,7 @@ function TaskDetailInner({ id }: { id: string }) {
 
   const terminal = ["done", "failed", "timeout"].includes(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
-  const canArchive = !unavailable && !unconfirmed && archiveLifecycleEligible && !task.archive_blocked_by_task_id;
+  const canArchive = !unavailable && archiveLifecycleEligible && !task.archive_blocked_by_task_id;
   let archiveDisabledReason = task.queued
     ? t("Queued tasks must be paused first")
     : t("Running tasks must be paused first");
@@ -545,16 +546,29 @@ function TaskDetailInner({ id }: { id: string }) {
             </Button>
             <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
             {!terminal && (
-              <Button
-                size="sm"
-                variant={controlVariant}
-                onClick={() => void control(primaryControl)}
-                disabled={unavailable || controlNeedsReview}
-                aria-describedby={controlNeedsReview ? "task-review-guidance" : undefined}
-              >
-                {controlling ? <Spinner data-icon="inline-start" /> : controlIcon}
-                {controlLabel}
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant={controlVariant}
+                  onClick={() => void control(primaryControl)}
+                  disabled={unavailable || controlNeedsReview}
+                  aria-describedby={controlNeedsReview ? "task-review-guidance" : undefined}
+                >
+                  {controlling ? <Spinner data-icon="inline-start" /> : controlIcon}
+                  {controlLabel}
+                </Button>
+                {unconfirmed && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setForceOpen(true)}
+                    disabled={unavailable}
+                    title={t("Force recover")}
+                  >
+                    {t("Force recover")}
+                  </Button>
+                )}
+              </>
             )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -691,6 +705,31 @@ function TaskDetailInner({ id }: { id: string }) {
             <AlertDialogCancel disabled={archiving}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={() => void archiveTask()} disabled={archiving || !canArchive}>
               {t("Confirm archive")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={forceOpen} onOpenChange={(next) => !controlling && setForceOpen(next)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("Force recover task #{id}?", { id: task.id })}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t(
+                "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.",
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={controlling}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={controlling}
+              onClick={(event) => {
+                event.preventDefault();
+                setForceOpen(false);
+                void control("recover");
+              }}
+            >
+              {t("Force recover")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

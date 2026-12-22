@@ -12,6 +12,7 @@ import {
   CircleXIcon,
   ClockIcon,
   CoinsIcon,
+  DownloadIcon,
   FolderOpenIcon,
   HistoryIcon,
   Loader2Icon,
@@ -20,9 +21,11 @@ import {
   PanelLeftOpenIcon,
   PaperclipIcon,
   PauseIcon,
+  PlayIcon,
   PlusIcon,
   RadioIcon,
   RotateCwIcon,
+  SearchIcon,
   ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
@@ -51,6 +54,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -77,6 +81,7 @@ import type {
   SessionStatus,
   TaskLLMResolution,
   TaskNode,
+  TaskSessionSearchHit,
   TokenTotal,
 } from "@/lib/types";
 import { cn, mapOccurrences } from "@/lib/utils";
@@ -550,6 +555,73 @@ export function SessionsTab({
   const retainedSession = locatedSession?.taskId === taskId ? locatedSession.session : undefined;
   const activeId = focusSession?.id ?? selectedSessionId;
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const [sessionQuery, setSessionQuery] = React.useState("");
+  const [sessionHits, setSessionHits] = React.useState<TaskSessionSearchHit[]>([]);
+  const [sessionSearching, setSessionSearching] = React.useState(false);
+  const [bulkWorkerBusy, setBulkWorkerBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    const q = sessionQuery.trim();
+    if (!q) {
+      setSessionHits([]);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      setSessionSearching(true);
+      api
+        .searchTaskSessions(taskId, { q, limit: 20 })
+        .then((r) => {
+          if (live) setSessionHits(r.items);
+        })
+        .catch(() => {
+          if (live) setSessionHits([]);
+        })
+        .finally(() => {
+          if (live) setSessionSearching(false);
+        });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [sessionQuery, taskId]);
+
+  async function bulkWorkerControl(action: "pause" | "resume" | "rerun") {
+    if (bulkWorkerBusy) return;
+    const ids = workerSessions
+      .filter((s) => {
+        if (s.inherited || !s.intent_id) return false;
+        if (action === "pause") return s.status === "running";
+        if (action === "resume") return s.status === "paused";
+        return s.status === "blocked" || s.status === "exhausted" || s.status === "stopped";
+      })
+      .map((s) => Number(s.intent_id));
+    if (ids.length === 0) {
+      toast.info(t("No matching worker sessions."));
+      return;
+    }
+    setBulkWorkerBusy(true);
+    try {
+      const r = await api.batchIntentControl(taskId, {
+        action,
+        intent_ids: ids,
+        reason: action === "rerun" ? "" : "batch worker action",
+        mode: "soft",
+      });
+      for (const item of r.items) {
+        if (item.ok) patchIntentState(String(item.id), item.state);
+      }
+      const ok = r.items.filter((item) => item.ok).length;
+      const failed = r.items.length - ok;
+      if (ok > 0) toast.success(t("{count} worker sessions updated", { count: ok }));
+      if (failed > 0) toast.error(t("{count} worker sessions failed", { count: failed }));
+    } catch (e) {
+      toast.error(t("Worker operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setBulkWorkerBusy(false);
+    }
+  }
 
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -572,7 +644,7 @@ export function SessionsTab({
     if (creatingMain) return;
     dispatch({ type: "request/started", key: "createMain" });
     try {
-      const r = await api.newMainSession(taskId);
+      const r = await api.newMainSession(taskId, true);
       // Also seeds an empty, loaded state so the new (empty) session renders immediately.
       dispatch({
         type: "mainSessionCreated",
@@ -581,6 +653,12 @@ export function SessionsTab({
         key: mainSessionKey(r.seq),
         id: mainSessionId(r.seq),
       });
+      if (r.handoff?.summary) {
+        toast.success(t("Handoff brief created"), { description: r.handoff.summary.slice(0, 160) });
+        if (r.handoff.suggested_prompt) {
+          dispatch({ type: "inputChanged", input: r.handoff.suggested_prompt });
+        }
+      }
     } catch (e) {
       toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
     } finally {
@@ -1505,6 +1583,51 @@ export function SessionsTab({
   const sessionListBody = (
     <ScrollArea type="auto" className="[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 flex-1">
       <div className="flex w-full flex-col gap-3 p-2">
+        <div className="space-y-1">
+          <div className="relative">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={sessionQuery}
+              onChange={(e) => setSessionQuery(e.target.value)}
+              placeholder={t("Search sessions")}
+              className="h-8 pl-7 text-xs"
+              aria-label={t("Search sessions")}
+            />
+          </div>
+          {sessionQuery.trim() && (
+            <div className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-1">
+              {sessionSearching && (
+                <div className="flex items-center gap-1.5 px-1 py-1 text-muted-foreground text-xs">
+                  <Loader2Icon className="size-3 animate-spin" /> {t("Searching…")}
+                </div>
+              )}
+              {!sessionSearching && sessionHits.length === 0 && (
+                <p className="px-1 py-1 text-muted-foreground text-xs">{t("No matching activity.")}</p>
+              )}
+              {sessionHits.map((hit) => (
+                <button
+                  key={hit.id}
+                  type="button"
+                  onClick={() => {
+                    if (sessions.some((s) => s.id === hit.session_key)) {
+                      closeApprovalFocus();
+                      dispatch({ type: "sessionSelected", id: hit.session_key });
+                    } else {
+                      toast.info(t("Open the session to view this match."));
+                    }
+                  }}
+                  className="block w-full rounded px-1.5 py-1 text-left text-xs hover:bg-accent/60"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                    <span>{hit.session_key}</span>
+                    <span>{hit.kind}</span>
+                  </div>
+                  <p className="line-clamp-2">{hit.snippet || hit.summary}</p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         {(["mainagent", "planner", "system", "worker"] as const).map((role) => {
           const items = grouped[role];
           if (!items.length) return null;
@@ -1530,6 +1653,37 @@ export function SessionsTab({
                     )}
                     {t("New")}
                   </button>
+                )}
+                {role === "worker" && (
+                  <div className="ml-auto flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={bulkWorkerBusy}
+                      onClick={() => void bulkWorkerControl("pause")}
+                      title={t("Pause running workers")}
+                      className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                    >
+                      <PauseIcon className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkWorkerBusy}
+                      onClick={() => void bulkWorkerControl("resume")}
+                      title={t("Resume paused workers")}
+                      className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                    >
+                      <PlayIcon className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkWorkerBusy}
+                      onClick={() => void bulkWorkerControl("rerun")}
+                      title={t("Rerun blocked workers")}
+                      className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
+                    >
+                      <RotateCwIcon className="size-3" />
+                    </button>
+                  </div>
                 )}
               </div>
               {items.map((s) => {
@@ -1851,6 +2005,32 @@ export function SessionsTab({
                 <span className="font-medium text-muted-foreground text-xs">{t("Sessions")}</span>
                 <div className="flex items-center gap-1.5">
                   {sseStatusBadge}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void api
+                        .downloadTaskSessions(taskId, { format: "md", session: activeId })
+                        .catch((e) => toast.error(t("Download failed: {error}", { error: (e as Error).message })));
+                    }}
+                    title={t("Export current session")}
+                    aria-label={t("Export current session")}
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <DownloadIcon className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void api
+                        .downloadTaskSessions(taskId, { format: "json", session: "all" })
+                        .catch((e) => toast.error(t("Download failed: {error}", { error: (e as Error).message })));
+                    }}
+                    title={t("Export all sessions (JSON)")}
+                    aria-label={t("Export all sessions (JSON)")}
+                    className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <DownloadIcon className="size-3.5" />
+                  </button>
                   <Button
                     type="button"
                     variant="ghost"

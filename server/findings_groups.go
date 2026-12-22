@@ -28,12 +28,17 @@ func findingPaginationParam(raw string, fallback, upperBound int) int {
 // findingFilterFromQuery builds the shared findings filter from a request's
 // query string. The list / grouping / asset tree / export all share one parsing path; new filter options only change here.
 func findingFilterFromQuery(q url.Values) db.FindingFilter {
+	status := normFilter(q.Get("status"))
+	verification := normFilter(q.Get("verification_status"))
+	funnel := normFilter(q.Get("funnel_verdict"))
+	includeNoise := q.Get("include_noise") == "1" || q.Get("include_noise") == "true" || q.Get("view") == "noise"
+	noiseStatus := status == "false_positive" || status == "ignored" || status == "duplicate" || status == "fixed" || status == "resolved"
 	return db.FindingFilter{
 		Severity:           normFilter(q.Get("severity")),
-		Status:             normFilter(q.Get("status")),
+		Status:             status,
 		ReportState:        normFilter(q.Get("report_state")),
-		VerificationStatus: normFilter(q.Get("verification_status")),
-		FunnelVerdict:      normFilter(q.Get("funnel_verdict")),
+		VerificationStatus: verification,
+		FunnelVerdict:      funnel,
 		ValueTier:          strings.ToUpper(normFilter(q.Get("value_tier"))),
 		VulnClass:          normFilter(q.Get("vulnclass")),
 		FindingCategory:    normFilter(q.Get("finding_category")),
@@ -44,6 +49,11 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		AssetScope: strings.TrimSpace(q.Get("asset_scope")),
 		// company is the sidebar switcher; it also narrows the asset tree.
 		Company: strings.TrimSpace(q.Get("company")),
+		// False positives and findings that lost value stay out of the default
+		// Findings view; explicit noise filters or include_noise=1 reveal them.
+		ExcludeNoise: !includeNoise && !noiseStatus && verification != "false_positive" && funnel != "rejected",
+		// The dismissed view also surfaces trashed findings so they can be restored.
+		IncludeDeleted: includeNoise,
 	}
 }
 

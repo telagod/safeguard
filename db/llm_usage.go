@@ -16,17 +16,18 @@ import (
 // only the dimensions needed to slice token spend (model / profile / task / agent),
 // never any prompt or response content.
 type LLMUsage struct {
-	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
-	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
-	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	Model         string `json:"model"`
-	ProfileName   string `json:"profile_name"`
-	LatencyMs     int    `json:"latency_ms"`
-	InputTokens   int    `json:"input_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
-	CacheRead     int    `json:"cache_read"`
-	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
+	TaskID         string `json:"task_id"`         // task registry id (matches llm_records.task_id)
+	ExplorationID  int64  `json:"exploration_id"`  // exploration id parsed from the session (0 = unknown/non-task)
+	ConversationID int64  `json:"conversation_id"` // chat thread id when the call belongs to a conversation
+	Worker         string `json:"worker"`          // agent lane: worker / planner / mainagent / goals
+	Model          string `json:"model"`
+	ProfileName    string `json:"profile_name"`
+	LatencyMs      int    `json:"latency_ms"`
+	InputTokens    int    `json:"input_tokens"`
+	OutputTokens   int    `json:"output_tokens"`
+	CacheRead      int    `json:"cache_read"`
+	CacheWrite     int    `json:"cache_write"`
+	Status         string `json:"status"` // ok | error
 	// Nil means pricing was not active. An explicit zero is a priced
 	// receipt and must not be revalued after a profile change.
 	CostMicros *int64 `json:"-"`
@@ -168,10 +169,14 @@ func (d *DB) InsertLLMUsage(u *LLMUsage) error {
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID
 	}
+	var convID any
+	if u.ConversationID > 0 {
+		convID = u.ConversationID
+	}
 	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, cost_micros)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12)`,
-		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
+INSERT INTO llm_usage(task_id, exploration_id, conversation_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, cost_micros)
+VALUES (NULLIF($1,''),$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10,$11,$12,$13)`,
+		u.TaskID, expID, convID, u.Worker, u.Model, u.ProfileName,
 		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status, u.CostMicros)
 	return err
 }

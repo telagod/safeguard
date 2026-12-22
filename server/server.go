@@ -149,6 +149,11 @@ type Server struct {
 	// Includes retest sandbox cleanup before shutdown.
 	conversationWG sync.WaitGroup
 
+	// Batch operations: per-operation cancel funcs and the worker wait group.
+	opMu     sync.Mutex
+	opCancel map[int64]context.CancelFunc
+	opWG     sync.WaitGroup
+
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's policy: serial → limit 1 (+ optional
 	// merge); parallel → limit = trigger_max_parallel (0=∞), no merge. triggerActive
@@ -254,6 +259,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
+		opCancel:   map[int64]context.CancelFunc{},
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.lootVerify = newLootVerifyQueue(s)
 	s.briefingCurator = newBriefingCuratorQueue(s)
@@ -446,7 +452,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if s.sandboxMode == sandbox.ModeRequired && m.pg != nil && s.ctx.Err() == nil {
 		go s.watchPolicyRevocations()
 	}
+	if m.pg != nil && s.ctx.Err() == nil && s.ownsDispatch() {
+		go s.watchUnconfirmedStops()
+	}
 	s.startTaskArchiveWorker()
+	s.startOperationWorker()
 	s.startDNSLogWatcher()
 	// Admit background work only after credential scrubbing, admission
 	// initialization and restoration. A cancelled startup must not run recovery.
@@ -986,6 +996,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/task-templates/{id}", perm.Authenticated, s.pgDeleteTaskTemplate)
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
+	s.handle(mux, "GET /api/tasks/{id}/conversations", perm.Authenticated, s.pgTaskConversations)
 	s.handle(mux, "GET /api/tasks/{id}/attack-paths", perm.Authenticated, s.taskAttackPaths)
 	s.handle(mux, "GET /api/tasks/{id}/blackboard", perm.Authenticated, s.taskBlackboardHandler)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
@@ -1052,6 +1063,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "POST /api/tasks/{id}/intents/control/batch", perm.Authenticated, s.batchIntentControl)
+	s.handle(mux, "GET /api/tasks/{id}/sessions/search", perm.Authenticated, s.taskSessionsSearch)
+	s.handle(mux, "GET /api/tasks/{id}/sessions/export", perm.Authenticated, s.taskSessionsExport)
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
@@ -1211,6 +1225,16 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/conversations", perm.Authenticated, s.pgListConversations)
 	s.handle(mux, "POST /api/conversations", perm.Authenticated, s.pgCreateConversation)
 	s.handle(mux, "POST /api/conversations/delete/batch", perm.Authenticated, s.pgDeleteConversationsBatch)
+	s.handle(mux, "GET /api/conversations/changes", perm.Authenticated, s.pgConversationChanges)
+	s.handle(mux, "GET /api/conversations/running", perm.Authenticated, s.pgConversationRunning)
+	s.handle(mux, "POST /api/conversations/read", perm.Authenticated, s.pgMarkConversationRead)
+	s.handle(mux, "POST /api/conversations/batch", perm.Authenticated, s.pgConversationBatch)
+	s.handle(mux, "GET /api/conversations/search", perm.Authenticated, s.pgConversationSearch)
+	s.handle(mux, "POST /api/conversations/ask", perm.Authenticated, s.pgConversationAsk)
+	s.handle(mux, "GET /api/conversations/resume-queue", perm.Authenticated, s.pgConversationResumeQueue)
+	s.handle(mux, "POST /api/conversations/triage/propose", perm.Authenticated, s.pgConversationTriagePropose)
+	s.handle(mux, "GET /api/conversations/triage/runs/{id}", perm.Authenticated, s.pgConversationTriageGet)
+	s.handle(mux, "POST /api/conversations/triage/runs/{id}/apply", perm.Authenticated, s.pgConversationTriageApply)
 	s.handle(mux, "PATCH /api/conversations/{id}", perm.Authenticated, s.pgRenameConversation)
 	s.handle(mux, "PATCH /api/conversations/{id}/profile", perm.Authenticated, s.pgUpdateConversation)
 	s.handle(mux, "DELETE /api/conversations/{id}", perm.Authenticated, s.pgDeleteConversation)
@@ -1219,9 +1243,31 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/conversations/{id}/stop", perm.Authenticated, s.pgStopConversation)
 	s.handle(mux, "POST /api/conversations/{id}/rollback", perm.Authenticated, s.pgRollbackConversation)
 	s.handle(mux, "POST /api/conversations/{id}/retry", perm.Authenticated, s.pgRetryConversation)
+	s.handle(mux, "POST /api/conversations/{id}/fork", perm.Authenticated, s.pgForkConversation)
+	s.handle(mux, "GET /api/conversations/{id}/branches", perm.Authenticated, s.pgConversationBranches)
+	s.handle(mux, "POST /api/conversations/{id}/recap", perm.Authenticated, s.pgConversationRecap)
+	s.handle(mux, "POST /api/conversations/{id}/snooze", perm.Authenticated, s.pgConversationSnooze)
+	s.handle(mux, "GET /api/conversations/{id}/export", perm.Authenticated, s.pgConversationExport)
+	s.handle(mux, "POST /api/conversations/{id}/task-draft", perm.Authenticated, s.pgConversationTaskDraft)
+	s.handle(mux, "POST /api/conversations/{id}/promote", perm.Authenticated, s.pgConversationPromote)
 	s.handle(mux, "GET /api/conversations/{id}/messages/{seq}", perm.Authenticated, s.pgConversationMsgDetail)
 	s.handle(mux, "GET /api/conversations/{id}/destination-pins", perm.Authenticated, s.convListTargetPins)
 	s.handle(mux, "POST /api/conversations/{id}/destination-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
+
+	// durable batch operations, previews, undo and AI plans
+	s.handle(mux, "GET /api/operations/actions", perm.Authenticated, s.operationsActions)
+	s.handle(mux, "POST /api/operations/preview", perm.Authenticated, s.operationsPreview)
+	s.handle(mux, "POST /api/operations", perm.Authenticated, s.operationsCreate)
+	s.handle(mux, "GET /api/operations", perm.Authenticated, s.operationsList)
+	s.handle(mux, "POST /api/operations/plan", perm.Authenticated, s.operationsPlan)
+	s.handle(mux, "POST /api/operations/execute", perm.Authenticated, s.operationsExecute)
+	s.handle(mux, "GET /api/operations/{id}", perm.Authenticated, s.operationGet)
+	s.handle(mux, "GET /api/operations/{id}/items", perm.Authenticated, s.operationItems)
+	s.handle(mux, "POST /api/operations/{id}/retry-failed", perm.Authenticated, s.operationRetryFailed)
+	s.handle(mux, "POST /api/operations/{id}/cancel", perm.Authenticated, s.operationCancel)
+	s.handle(mux, "POST /api/operations/{id}/undo", perm.Authenticated, s.operationUndo)
+	s.handle(mux, "GET /api/operations/{id}/export", perm.Authenticated, s.operationExport)
+	s.handle(mux, "POST /api/selection/resolve", perm.Authenticated, s.selectionResolve)
 
 	s.handle(mux, "GET /api/agents", perm.Authenticated, s.pgListAgents)
 	s.handle(mux, "POST /api/agents", perm.Authenticated, s.pgCreateAgent)
@@ -1659,16 +1705,26 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Action string `json:"action"`
+		Force  bool   `json:"force"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
-		writeErr(w, 400, "action must be pause|resume|resume_planning")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" && req.Action != "recover" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning|recover")
 		return
 	}
-	result, err := s.applyTaskControl(t, req.Action)
+	var result taskControlResult
+	var err error
+	switch {
+	case req.Action == "recover":
+		result, err = s.forceRecoverTask(t, false)
+	case req.Action == "resume" && req.Force:
+		result, err = s.forceRecoverTask(t, true)
+	default:
+		result, err = s.applyTaskControl(t, req.Action)
+	}
 	if err != nil {
 		if result.Status == "stop_unconfirmed" {
 			writeJSON(w, http.StatusConflict, map[string]any{"id": result.ID, "status": result.Status, "paused": true, "error": err.Error(), "stop_error": err.Error()})
@@ -2199,6 +2255,8 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// SourceConversationID links the task back to the chat thread it was promoted from.
+	SourceConversationID *int64 `json:"source_conversation_id,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2323,6 +2381,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	if req.SourceConversationID != nil && *req.SourceConversationID > 0 {
+		if tid, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
+			_ = s.m.pg.LinkConversationTask(*req.SourceConversationID, tid)
+		}
+	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)
@@ -3382,16 +3445,16 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad finding id")
 		return
 	}
-	n, err := s.m.pg.DeleteFinding(id)
+	ids, err := s.m.pg.SoftDeleteFindings([]int64{id}, s.approver(r), time.Now().Add(findingTrashRetain))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if n == 0 {
+	if len(ids) == 0 {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
+	writeJSON(w, 200, map[string]any{"deleted": true, "id": id, "trashed": true})
 }
 
 func (s *Server) intents(w http.ResponseWriter, r *http.Request) {
@@ -5135,12 +5198,31 @@ func (s *Server) newMainSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "task is being deleted; cannot create a new session")
 		return
 	}
+	handoff := r.URL.Query().Get("handoff") == "1" || r.URL.Query().Get("handoff") == "true"
+	var summary, suggested string
+	prevSeg := 0
+	if handoff {
+		prevSeg, _ = t.Store.CurrentMainSeg()
+		summary, suggested = s.buildMainSessionHandoff(r.Context(), t, prevSeg)
+	}
 	m, err := t.Store.NewMainSession()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"seq": m.Seq, "created_at": rfc3339(m.CreatedAt), "current": m.Seq})
+	if summary != "" {
+		seg := m.Seq
+		_, _ = t.Store.AppendActivity(db.Activity{
+			Worker: "mainagent", Kind: "text",
+			Summary: "Handoff from session #" + strconv.Itoa(prevSeg),
+			Detail:  summary, MainSeg: &seg,
+		})
+	}
+	resp := map[string]any{"seq": m.Seq, "created_at": rfc3339(m.CreatedAt), "current": m.Seq}
+	if handoff {
+		resp["handoff"] = map[string]any{"from_segment": prevSeg, "summary": summary, "suggested_prompt": suggested}
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {

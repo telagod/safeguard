@@ -795,6 +795,8 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+  // Include false positives and findings that lost value (hidden by default).
+  includeNoise?: boolean;
 }
 
 // ---- Findings by asset (asset view) ----
@@ -982,6 +984,266 @@ export interface Conversation {
   updated_at: string;
   finding_id?: number;
   finding_context_key?: string;
+  // Inbox / lifecycle / triage fields (migration 0066).
+  last_activity_at?: string | null;
+  last_activity_id?: number;
+  last_activity_kind?: string;
+  last_activity_error?: boolean;
+  last_message_preview?: string;
+  last_read_activity_id?: number;
+  turn_count?: number;
+  error_count?: number;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
+  total_cache_read_tokens?: number;
+  total_cache_write_tokens?: number;
+  cost_micros?: number;
+  outcome?: string;
+  outcome_summary?: string;
+  outcome_next_steps?: string;
+  outcome_tags?: string[];
+  outcome_analyzed_at?: string | null;
+  archived_at?: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string;
+  purge_after?: string | null;
+  snoozed_until?: string | null;
+  parent_conversation_id?: number | null;
+  branch_from_activity_id?: number | null;
+  branch_label?: string;
+  branch_root_id?: number | null;
+  task_id?: number | null;
+  merged_into_id?: number | null;
+  title_source?: string;
+  last_run_status?: string;
+  last_run_error?: string;
+}
+
+export type ConversationView =
+  | "active"
+  | "continue"
+  | "archived"
+  | "trash"
+  | "pinned"
+  | "unread"
+  | "needs_attention"
+  | "running"
+  | "all";
+
+export interface ConversationCounts {
+  all: number;
+  active: number;
+  archived: number;
+  trash: number;
+  running: number;
+  unread: number;
+  needs_attention: number;
+  by_agent: Record<string, number>;
+  outcomes: Record<string, number>;
+}
+
+export interface ConversationPageResponse {
+  conversations: Conversation[];
+  items: Conversation[];
+  next_cursor: string;
+  total: number;
+  counts: ConversationCounts;
+}
+
+export interface ConversationSearchHit {
+  conversation_id: number;
+  title: string;
+  agent_key: string;
+  activity_id: number;
+  kind: string;
+  snippet: string;
+  created_at: string;
+}
+
+export interface ConversationAskResponse {
+  answer: string;
+  citations: { conversation_id: number; activity_id: number; title: string; snippet: string }[];
+  used_count: number;
+  fallback?: boolean;
+}
+
+export interface ConversationRecap {
+  conversation_id: number;
+  activity_cursor: number;
+  summary: string;
+  next_step: string;
+  suggested_prompt: string;
+  open_questions: string;
+  model: string;
+  created_at: string;
+}
+
+export interface ConversationResumeItem {
+  conversation: Conversation;
+  reason: string;
+  recap?: ConversationRecap;
+}
+
+export interface ConversationTriageRun {
+  id: number;
+  status: "running" | "completed" | "failed";
+  model: string;
+  llm_profile_id?: number | null;
+  filter: Record<string, unknown>;
+  total: number;
+  processed: number;
+  error?: string;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export interface ConversationTriageItem {
+  id: number;
+  run_id: number;
+  conversation_id: number;
+  action: "archive" | "rename" | "pin" | "unpin" | "tag" | "keep";
+  payload: { title?: string; tags?: string[] };
+  reason: string;
+  confidence: string;
+  accepted: boolean;
+  applied_at?: string | null;
+  created_at: string;
+}
+
+export interface ConversationTaskDraft {
+  name: string;
+  description: string;
+  goal: string;
+  scope_hints: string[];
+  company_ids: number[];
+  notes: string;
+}
+
+// ---- Batch operations ----
+export interface OperationScope {
+  mode: "ids" | "filter";
+  ids?: string[];
+  filter?: Record<string, unknown>;
+  excluded?: string[];
+}
+
+export interface OperationRequest {
+  entity: string;
+  action: string;
+  scope: OperationScope;
+  params?: Record<string, unknown>;
+  idempotency_key?: string;
+  dry_run?: boolean;
+}
+
+export interface OperationSkip {
+  id: string;
+  label: string;
+  reason: string;
+}
+
+export interface OperationSample {
+  id: string;
+  label: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+export interface OperationPreview {
+  entity: string;
+  action: string;
+  label: string;
+  matched: number;
+  eligible: number;
+  skipped: OperationSkip[];
+  impact: Record<string, unknown>;
+  sample: OperationSample[];
+  warnings: string[];
+  risk: string;
+  reversible: boolean;
+  destructive: boolean;
+  scope_hash: string;
+  sampled?: boolean;
+}
+
+export interface Operation {
+  id: number;
+  actor: string;
+  entity: string;
+  action: string;
+  scope: Record<string, unknown>;
+  params: Record<string, unknown>;
+  idempotency_key?: string;
+  status: "queued" | "running" | "completed" | "partial" | "failed" | "cancelled" | "undone";
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  undoable: boolean;
+  undo_deadline?: string | null;
+  undone_at?: string | null;
+  error?: string;
+  summary: Record<string, unknown>;
+  created_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface OperationItem {
+  id: number;
+  operation_id: number;
+  entity_id: string;
+  entity_label: string;
+  status: "pending" | "succeeded" | "failed" | "skipped" | "undone";
+  error?: string;
+  before?: unknown;
+  after?: unknown;
+  receipt?: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OperationPlan {
+  id: number;
+  actor: string;
+  utterance: string;
+  entity: string;
+  action: string;
+  filter: Record<string, unknown>;
+  params: Record<string, unknown>;
+  explanation: string;
+  risk: string;
+  estimated_count: number;
+  token: string;
+  expires_at: string;
+  used_at?: string | null;
+  created_at: string;
+}
+
+export interface OperationPlanResponse {
+  plan: OperationPlan;
+  preview: OperationPreview;
+  token: string;
+  model: string;
+  entity: string;
+  action: string;
+  explanation: string;
+  risk: string;
+}
+
+export interface TaskSessionSearchHit {
+  session_key: string;
+  id: number;
+  node_id?: number | null;
+  worker: string;
+  kind: string;
+  tool: string;
+  is_error: boolean;
+  summary: string;
+  snippet: string;
+  main_seg?: number | null;
+  created_at: string;
 }
 
 export interface StartFindingChatResponse {

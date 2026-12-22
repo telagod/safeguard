@@ -110,9 +110,9 @@ type BriefingCardSummary struct {
 }
 
 type BriefingCardResponse struct {
-	Summary BriefingCardSummary            `json:"summary"`
-	Cards   []BriefingCard                 `json:"cards"`
-	Queue   *BriefingCurationQueueStatus   `json:"queue,omitempty"`
+	Summary BriefingCardSummary          `json:"summary"`
+	Cards   []BriefingCard               `json:"cards"`
+	Queue   *BriefingCurationQueueStatus `json:"queue,omitempty"`
 }
 
 // BriefingCurationCandidate is one finding plus the evidence the AI curator

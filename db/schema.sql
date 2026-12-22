@@ -1124,8 +1124,57 @@ CREATE TABLE IF NOT EXISTS conversations (
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 -- Approval gate for asset endpoints, opt-in per conversation (a chat has no task). false (default) = no gate.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
+-- Inbox/lifecycle/triage columns (mirrors migration 0066).
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_activity_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_activity_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_activity_error BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_message_preview TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_read_activity_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS turn_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS error_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS total_input_tokens BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS total_output_tokens BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS total_cache_read_tokens BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS total_cache_write_tokens BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS cost_micros BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome_next_steps TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome_tags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome_analyzed_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS outcome_cursor BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS purge_after TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS snoozed_until TIMESTAMPTZ;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS parent_conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS branch_from_activity_id BIGINT;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS branch_label TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS branch_root_id BIGINT;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS merged_into_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_run_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_run_error TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_live ON conversations(last_activity_at DESC, id DESC)
+    WHERE deleted_at IS NULL AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_archived ON conversations(archived_at DESC, id DESC)
+    WHERE deleted_at IS NULL AND archived_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_trash ON conversations(deleted_at DESC, id DESC)
+    WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_agent_live ON conversations(agent_key, last_activity_at DESC, id DESC)
+    WHERE deleted_at IS NULL AND archived_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_outcome ON conversations(outcome) WHERE outcome <> '';
+CREATE INDEX IF NOT EXISTS idx_conversations_task ON conversations(task_id, updated_at DESC) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_conversation_id, created_at)
+    WHERE parent_conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_conversations_tags ON conversations USING GIN(outcome_tags);
+CREATE INDEX IF NOT EXISTS idx_conversations_purge ON conversations(purge_after)
+    WHERE deleted_at IS NOT NULL AND purge_after IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
 CREATE TRIGGER trg_conversations_upd BEFORE UPDATE ON conversations
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1149,6 +1198,64 @@ CREATE TABLE IF NOT EXISTS conversation_activities (
 CREATE INDEX IF NOT EXISTS idx_conv_act ON conversation_activities(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_conv_act_tool_call ON conversation_activities(conversation_id, tool_use_id, id)
   WHERE kind IN ('tool_use', 'tool_result');
+
+-- Message-level search index (mirrors migration 0066).
+CREATE TABLE IF NOT EXISTS conversation_search (
+    activity_id     BIGINT PRIMARY KEY REFERENCES conversation_activities(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL DEFAULT '',
+    summary         TEXT NOT NULL DEFAULT '',
+    detail_text     TEXT NOT NULL DEFAULT '',
+    search          tsvector GENERATED ALWAYS AS (
+        to_tsvector('simple', coalesce(summary, '') || ' ' || coalesce(detail_text, ''))
+    ) STORED
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_search_conv ON conversation_search(conversation_id, activity_id);
+CREATE INDEX IF NOT EXISTS idx_conversation_search_fts ON conversation_search USING GIN(search);
+
+CREATE OR REPLACE FUNCTION sync_conversation_activity_stats() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE conversations SET
+        last_activity_at = GREATEST(COALESCE(last_activity_at, NEW.created_at), NEW.created_at),
+        last_activity_id = NEW.id,
+        last_activity_kind = COALESCE(NEW.kind, ''),
+        last_activity_error = COALESCE(NEW.is_error, false),
+        last_message_preview = CASE
+            WHEN NEW.kind IN ('user', 'text', 'result') AND COALESCE(NEW.summary, '') <> '' THEN left(NEW.summary, 240)
+            ELSE last_message_preview
+        END,
+        turn_count = turn_count + CASE WHEN NEW.kind = 'user' THEN 1 ELSE 0 END,
+        error_count = error_count + CASE WHEN NEW.is_error THEN 1 ELSE 0 END,
+        total_input_tokens = total_input_tokens + CASE WHEN NEW.kind = 'result' THEN COALESCE(NEW.input_tokens, 0) ELSE 0 END,
+        total_output_tokens = total_output_tokens + CASE WHEN NEW.kind = 'result' THEN COALESCE(NEW.output_tokens, 0) ELSE 0 END,
+        total_cache_read_tokens = total_cache_read_tokens + CASE WHEN NEW.kind = 'result' THEN COALESCE(NEW.cache_read_tokens, 0) ELSE 0 END,
+        total_cache_write_tokens = total_cache_write_tokens + CASE WHEN NEW.kind = 'result' THEN COALESCE(NEW.cache_write_tokens, 0) ELSE 0 END
+    WHERE id = NEW.conversation_id;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_conversation_activity_stats ON conversation_activities;
+CREATE TRIGGER trg_conversation_activity_stats AFTER INSERT ON conversation_activities
+    FOR EACH ROW EXECUTE FUNCTION sync_conversation_activity_stats();
+
+CREATE OR REPLACE FUNCTION sync_conversation_search() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.kind IN ('user', 'text', 'result', 'tool_result', 'intent') THEN
+        INSERT INTO conversation_search(activity_id, conversation_id, kind, summary, detail_text)
+        VALUES (NEW.id, NEW.conversation_id, COALESCE(NEW.kind, ''), COALESCE(NEW.summary, ''), left(COALESCE(NEW.detail, ''), 8000))
+        ON CONFLICT (activity_id) DO UPDATE SET
+            kind = EXCLUDED.kind,
+            summary = EXCLUDED.summary,
+            detail_text = EXCLUDED.detail_text;
+    ELSE
+        DELETE FROM conversation_search WHERE activity_id = NEW.id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS trg_conversation_search ON conversation_activities;
+CREATE TRIGGER trg_conversation_search AFTER INSERT OR UPDATE OF kind, summary, detail ON conversation_activities
+    FOR EACH ROW EXECUTE FUNCTION sync_conversation_search();
 
 -- =====================================================================
 -- J. Agent triggers
@@ -2133,3 +2240,118 @@ CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
 -- The per-actor ledger index is installed by migration 0041. Never recreate its older key here.
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_frontier_task_cell_uidx ON coverage_frontier(task_id, surface, risk_area, actor, vector);
+
+-- =====================================================================
+-- Operations, AI plans, recaps and triage (mirrors migration 0067)
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS batch_operations (
+    id               BIGSERIAL PRIMARY KEY,
+    actor            TEXT NOT NULL DEFAULT '',
+    entity           TEXT NOT NULL,
+    action           TEXT NOT NULL,
+    scope            JSONB NOT NULL DEFAULT '{}'::jsonb,
+    params           JSONB NOT NULL DEFAULT '{}'::jsonb,
+    idempotency_key  TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'queued',
+    total            INTEGER NOT NULL DEFAULT 0,
+    done             INTEGER NOT NULL DEFAULT 0,
+    succeeded        INTEGER NOT NULL DEFAULT 0,
+    failed           INTEGER NOT NULL DEFAULT 0,
+    skipped          INTEGER NOT NULL DEFAULT 0,
+    undoable         BOOLEAN NOT NULL DEFAULT false,
+    undo_deadline    TIMESTAMPTZ,
+    undone_at        TIMESTAMPTZ,
+    error            TEXT NOT NULL DEFAULT '',
+    summary          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at       TIMESTAMPTZ,
+    completed_at     TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_batch_operations_idem
+    ON batch_operations(actor, idempotency_key)
+    WHERE idempotency_key <> '';
+CREATE INDEX IF NOT EXISTS idx_batch_operations_recent ON batch_operations(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_batch_operations_status ON batch_operations(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS batch_operation_items (
+    id            BIGSERIAL PRIMARY KEY,
+    operation_id  BIGINT NOT NULL REFERENCES batch_operations(id) ON DELETE CASCADE,
+    entity_id     TEXT NOT NULL,
+    entity_label  TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'pending',
+    error         TEXT NOT NULL DEFAULT '',
+    before        JSONB,
+    after         JSONB,
+    receipt       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_batch_operation_items_op ON batch_operation_items(operation_id, status, id);
+DROP TRIGGER IF EXISTS trg_batch_operation_items_upd ON batch_operation_items;
+CREATE TRIGGER trg_batch_operation_items_upd BEFORE UPDATE ON batch_operation_items
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE TABLE IF NOT EXISTS batch_plans (
+    id              BIGSERIAL PRIMARY KEY,
+    actor           TEXT NOT NULL DEFAULT '',
+    utterance       TEXT NOT NULL DEFAULT '',
+    entity          TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    filter          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    params          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    explanation     TEXT NOT NULL DEFAULT '',
+    risk            TEXT NOT NULL DEFAULT 'low',
+    estimated_count INTEGER NOT NULL DEFAULT 0,
+    token           TEXT NOT NULL UNIQUE,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    used_at         TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS conversation_recaps (
+    conversation_id  BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    activity_cursor  BIGINT NOT NULL DEFAULT 0,
+    summary          TEXT NOT NULL DEFAULT '',
+    next_step        TEXT NOT NULL DEFAULT '',
+    suggested_prompt TEXT NOT NULL DEFAULT '',
+    open_questions   TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS conversation_triage_runs (
+    id             BIGSERIAL PRIMARY KEY,
+    status         TEXT NOT NULL DEFAULT 'running',
+    model          TEXT NOT NULL DEFAULT '',
+    llm_profile_id BIGINT,
+    filter         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    total          INTEGER NOT NULL DEFAULT 0,
+    processed      INTEGER NOT NULL DEFAULT 0,
+    error          TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at   TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS conversation_triage_items (
+    id              BIGSERIAL PRIMARY KEY,
+    run_id          BIGINT NOT NULL REFERENCES conversation_triage_runs(id) ON DELETE CASCADE,
+    conversation_id BIGINT NOT NULL,
+    action          TEXT NOT NULL,
+    payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
+    reason          TEXT NOT NULL DEFAULT '',
+    confidence      TEXT NOT NULL DEFAULT '',
+    accepted        BOOLEAN NOT NULL DEFAULT true,
+    applied_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_triage_items_run ON conversation_triage_items(run_id, id);
+
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS deleted_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS purge_after TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_findings_deleted ON findings(deleted_at DESC, id DESC)
+    WHERE deleted_at IS NOT NULL;
+
+ALTER TABLE task_memories ADD COLUMN IF NOT EXISTS source_conversation_id BIGINT;
+CREATE INDEX IF NOT EXISTS idx_task_memories_source_conversation ON task_memories(source_conversation_id)
+    WHERE source_conversation_id IS NOT NULL;

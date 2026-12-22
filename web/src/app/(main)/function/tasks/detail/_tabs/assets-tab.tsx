@@ -18,6 +18,12 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import {
+  BatchPreviewDialog,
+  OperationsDrawer,
+  showOperationToast,
+  useOperationWatcher,
+} from "@/components/batch/operation-ui";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -32,6 +38,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
@@ -45,7 +52,7 @@ import { formatBytes } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
-import type { Asset, NewAssetType } from "@/lib/types";
+import type { Asset, NewAssetType, Operation, OperationRequest } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { assetsTabReducer, initialAssetsTabState } from "../_state/assets-tab.reducer";
@@ -157,6 +164,7 @@ function AssetCard({
   page,
   size,
   total,
+  selection,
 }: {
   children: React.ReactNode;
   cols: string[];
@@ -166,6 +174,12 @@ function AssetCard({
   page: number;
   size: number;
   total: number;
+  selection?: {
+    selected: Set<number>;
+    pageIds: number[];
+    onToggle: (id: number, checked: boolean) => void;
+    onToggleAll: (checked: boolean) => void;
+  };
 }) {
   const rows = React.Children.toArray(children);
   const pageCount = Math.max(1, Math.ceil(total / size));
@@ -175,7 +189,7 @@ function AssetCard({
   if (!loaded) {
     tableRows = (
       <TableRow>
-        <TableCell colSpan={cols.length} className="py-14 text-center">
+        <TableCell colSpan={cols.length + (selection ? 1 : 0)} className="py-14 text-center">
           <Spinner className="mx-auto" />
         </TableCell>
       </TableRow>
@@ -185,7 +199,10 @@ function AssetCard({
   } else {
     tableRows = (
       <TableRow>
-        <TableCell colSpan={cols.length} className="py-10 text-center text-muted-foreground text-sm">
+        <TableCell
+          colSpan={cols.length + (selection ? 1 : 0)}
+          className="py-10 text-center text-muted-foreground text-sm"
+        >
           {t("No test assets in this category yet")}
         </TableCell>
       </TableRow>
@@ -197,6 +214,17 @@ function AssetCard({
         <Table>
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow>
+              {selection && (
+                <TableHead className="w-8">
+                  <Checkbox
+                    checked={
+                      selection.pageIds.length > 0 && selection.pageIds.every((id) => selection.selected.has(id))
+                    }
+                    onCheckedChange={(checked) => selection.onToggleAll(checked === true)}
+                    aria-label={t("Select all on this page")}
+                  />
+                </TableHead>
+              )}
               {cols.map((column) => (
                 <TableHead key={column}>{column}</TableHead>
               ))}
@@ -355,6 +383,79 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const removing = state.requests.remove.pending;
   const assetsRequestRef = React.useRef(0);
   const dslMode = query.trim() !== "";
+  const [selectedIds, setSelectedIds] = React.useState<Set<number>>(new Set());
+  const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [previewRequest, setPreviewRequest] = React.useState<OperationRequest | null>(null);
+  const [watchOpId, setWatchOpId] = React.useState<number | null>(null);
+  const [operationsOpen, setOperationsOpen] = React.useState(false);
+  const pageIds = React.useMemo(() => rows.map((asset) => asset.id), [rows]);
+  const toggleAsset = React.useCallback((id: number, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const toggleAllAssets = React.useCallback(
+    (checked: boolean) => {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of pageIds) {
+          if (checked) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    },
+    [pageIds],
+  );
+  const selection = { selected: selectedIds, pageIds, onToggle: toggleAsset, onToggleAll: toggleAllAssets };
+  const bulkAssetOperation = React.useCallback(
+    (entity: string, action: string, params?: Record<string, unknown>) => {
+      if (selectedIds.size === 0) {
+        toast.error(t("Select at least one asset"));
+        return;
+      }
+      setPreviewRequest({
+        entity,
+        action,
+        scope: { mode: "ids", ids: [...selectedIds].map(String) },
+        params,
+      });
+      setPreviewOpen(true);
+    },
+    [selectedIds],
+  );
+  const exportSelectedAssets = React.useCallback(() => {
+    const selected = rows.filter((asset) => selectedIds.has(asset.id));
+    const header = ["id", "type", "label", "url", "domain", "ip", "port", "source"];
+    const csvEscape = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = [header.join(",")];
+    for (const asset of selected) {
+      lines.push(
+        [
+          asset.id,
+          asset.type,
+          assetLabel(asset),
+          asset.url ?? "",
+          asset.domain ?? "",
+          asset.ip ?? "",
+          asset.port ?? "",
+          asset.task_source ?? "",
+        ]
+          .map(csvEscape)
+          .join(","),
+      );
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `task-${taskId}-assets.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [rows, selectedIds, taskId]);
 
   // Switching type tabs resets the search (DSL fields differ per type; matches
   // the global asset view), and query / tab / page-size changes restart server
@@ -410,6 +511,16 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   const refresh = React.useCallback(() => {
     dispatch({ type: "refreshRequested" });
   }, []);
+  const onOperationDone = React.useCallback(
+    (op: Operation) => {
+      showOperationToast(op, refresh);
+      setWatchOpId(null);
+      setSelectedIds(new Set());
+      refresh();
+    },
+    [refresh],
+  );
+  useOperationWatcher(watchOpId, onOperationDone);
 
   const remove = async () => {
     if (!removeTarget) return;
@@ -426,6 +537,16 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     }
   };
 
+  const selectCell = (asset: Asset) => (
+    <TableCell className="w-8">
+      <Checkbox
+        checked={selectedIds.has(asset.id)}
+        onCheckedChange={(checked) => toggleAsset(asset.id, checked === true)}
+        aria-label={t("Select asset {label}", { label: assetLabel(asset) })}
+      />
+    </TableCell>
+  );
+
   const removeButton = (asset: Asset) => (
     <Button
       variant="ghost"
@@ -439,6 +560,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   );
 
   const commonCardProps = {
+    selection,
     loaded,
     onPage: (next: number) => dispatch({ type: "pagination/pageChanged", page: next }),
     onSize: (next: number) => dispatch({ type: "pagination/sizeChanged", size: next }),
@@ -467,11 +589,47 @@ export function AssetsTab({ taskId }: { taskId: string }) {
             {t("This task is linked to {count} assets in total", { count: totalAll })}
           </p>
         </div>
-        <Button size="sm" onClick={() => dispatch({ type: "dialogsChanged", patch: { addOpen: true } })}>
-          <PlusIcon data-icon="inline-start" />
-          {t("Add test assets")}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={() => setOperationsOpen(true)}>
+            {t("Operations")}
+          </Button>
+          <Button size="sm" onClick={() => dispatch({ type: "dialogsChanged", patch: { addOpen: true } })}>
+            <PlusIcon data-icon="inline-start" />
+            {t("Add test assets")}
+          </Button>
+        </div>
       </div>
+
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2">
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {t("{count} selected", { count: selectedIds.size })}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => bulkAssetOperation("task_assets", "detach", { task_id: Number(taskId) })}
+          >
+            {t("Detach from task")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => bulkAssetOperation("assets", "triage", { triage_status: "done" })}
+          >
+            {t("Mark triaged")}
+          </Button>
+          <Button size="sm" variant="outline" onClick={exportSelectedAssets}>
+            {t("Export CSV")}
+          </Button>
+          <Button size="sm" variant="destructive" onClick={() => bulkAssetOperation("assets", "delete")}>
+            {t("Delete assets")}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+            {t("Clear selection")}
+          </Button>
+        </div>
+      )}
 
       <Tabs
         value={tab}
@@ -496,6 +654,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           <AssetCard cols={[t("Domain"), t("ICP record"), t("Source"), t("Actions")]} {...commonCardProps}>
             {rows.map((asset) => (
               <TableRow key={asset.id}>
+                {selectCell(asset)}
                 <TableCell className="font-medium font-mono text-xs">{asset.domain}</TableCell>
                 <TableCell className="text-xs">{asset.icp || "—"}</TableCell>
                 <TableCell>
@@ -514,6 +673,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
+                {selectCell(asset)}
                 <TableCell className="font-medium font-mono text-xs">{asset.ip}</TableCell>
                 <TableCell className="font-mono text-xs">{asset.c_segment || "—"}</TableCell>
                 <TableCell>
@@ -543,6 +703,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
+                {selectCell(asset)}
                 <TableCell className="font-medium font-mono text-xs">{asset.domain}</TableCell>
                 <TableCell className="font-mono text-xs">{asset.root_domain || "—"}</TableCell>
                 <TableCell className="text-xs">{asset.record_type || "—"}</TableCell>
@@ -565,6 +726,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
+                {selectCell(asset)}
                 <TableCell className="max-w-48 truncate font-medium text-xs">{asset.app_name || "—"}</TableCell>
                 <TableCell className="max-w-xs truncate font-mono text-xs" title={asset.url}>
                   {asset.url || "—"}
@@ -604,6 +766,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
                 : asset.service_name || [asset.ip || asset.domain, asset.port].filter(Boolean).join(":");
               return (
                 <TableRow key={asset.id}>
+                  {selectCell(asset)}
                   <TableCell className="max-w-xs truncate font-mono text-xs" title={address}>
                     {address || "—"}
                   </TableCell>
@@ -660,6 +823,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           <AssetCard cols={[t("Method"), t("Full URL"), t("Params"), t("Source"), t("Actions")]} {...commonCardProps}>
             {rows.map((asset) => (
               <TableRow key={asset.id}>
+                {selectCell(asset)}
                 <TableCell className="w-16">
                   <MethodBadge method={asset.method || ""} />
                 </TableCell>
@@ -724,6 +888,16 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <BatchPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        request={previewRequest}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectedIds(new Set());
+        }}
+      />
+      <OperationsDrawer open={operationsOpen} onOpenChange={setOperationsOpen} onChanged={refresh} />
     </div>
   );
 }

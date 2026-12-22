@@ -19,25 +19,29 @@ export function ListSection({
   href,
   read,
   children,
+  className,
+  bodyClassName,
 }: {
   title: string;
   href: string;
   read: Snapshot<unknown>;
   children: ReactNode;
+  className?: string;
+  bodyClassName?: string;
 }) {
   return (
-    <section className="min-w-0 rounded-lg border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-4 py-3">
-        <h2 className="font-semibold text-sm">
+    <section className={cn("flex min-h-0 min-w-0 flex-col rounded-lg border bg-card", className)}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b px-3 py-1.5">
+        <h2 className="font-semibold text-xs">
           <Link prefetch={false} href={href} className="inline-flex items-center gap-1 hover:underline">
-            {title} <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {title} <ArrowUpRight className="size-3 text-muted-foreground" aria-hidden="true" />
           </Link>
         </h2>
-        <span className={cn("text-muted-foreground text-xs", read.error && "text-destructive")}>
+        <span className={cn("text-[11px] text-muted-foreground", read.error && "text-destructive")}>
           {snapshotLabel(read)}
         </span>
       </div>
-      <div className="divide-y empty:hidden">{children}</div>
+      <div className={cn("min-h-0 divide-y overflow-y-auto empty:hidden", bodyClassName)}>{children}</div>
     </section>
   );
 }
@@ -52,7 +56,7 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
       <Link
         prefetch={false}
         href={`${href}&tab=overview`}
-        className="flex min-w-0 items-center gap-2 px-4 py-2.5 text-sm hover:bg-muted/50"
+        className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs hover:bg-muted/50"
       >
         {status}
         {needsReview ? (
@@ -68,14 +72,14 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
     );
   }
   return (
-    <Link prefetch={false} href={href} className="block min-w-0 px-4 py-3 hover:bg-muted/50">
+    <Link prefetch={false} href={href} className="block min-w-0 px-3 py-1.5 hover:bg-muted/50">
       <div className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-medium text-sm" title={task.description}>
           {name}
         </span>
         {status}
       </div>
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
         <span className="max-w-32 truncate font-mono" title={task.id}>
           #{task.id}
         </span>
@@ -109,11 +113,11 @@ export function FindingRow({ finding: item }: { finding: FindingPreview }) {
   const title = item.name?.trim() ? item.name : item.vulnclass;
   const href = `/function/findings/detail?id=${encodeURIComponent(item.finding_id)}`;
   return (
-    <Link prefetch={false} href={href} className="flex min-w-0 items-start gap-2.5 px-4 py-2.5 hover:bg-muted/50">
+    <Link prefetch={false} href={href} className="flex min-w-0 items-start gap-2 px-3 py-1.5 hover:bg-muted/50">
       <StatusBadge domain="severity" value={item.severity} className="shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="max-w-full truncate font-medium text-sm" title={title}>
+          <span className="max-w-full truncate font-medium text-xs" title={title}>
             {title}
           </span>
           <span
@@ -123,7 +127,7 @@ export function FindingRow({ finding: item }: { finding: FindingPreview }) {
             {item.task_description}
           </span>
         </div>
-        <p className="mt-0.5 truncate text-muted-foreground text-xs" title={item.summary}>
+        <p className="mt-0.5 truncate text-[11px] text-muted-foreground" title={item.summary}>
           {item.summary}
         </p>
       </div>

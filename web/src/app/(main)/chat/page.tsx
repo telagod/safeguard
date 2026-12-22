@@ -5,12 +5,17 @@ import * as React from "react";
 import Link from "next/link";
 
 import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   ArrowUpIcon,
   ArrowUpRightIcon,
   BarChart3Icon,
   Bot,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
+  DownloadIcon,
+  GitBranchIcon,
   KeyRoundIcon,
   ListChecksIcon,
   Loader2Icon,
@@ -25,9 +30,12 @@ import {
   PinOffIcon,
   PlusIcon,
   RotateCcwIcon,
+  SearchIcon,
   ShieldAlertIcon,
+  SparklesIcon,
   Square,
   SquarePenIcon,
+  TagIcon,
   Trash2Icon,
   XIcon,
   ZapIcon,
@@ -35,6 +43,14 @@ import {
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
+import { AiPlanDialog } from "@/components/batch/ai-plan-dialog";
+import {
+  BatchPreviewDialog,
+  OperationStatusBadge,
+  OperationsDrawer,
+  showOperationToast,
+  useOperationWatcher,
+} from "@/components/batch/operation-ui";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
@@ -55,6 +71,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -62,12 +86,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -82,7 +108,24 @@ import { lootLivenessBadge, normalizeLootTier } from "@/lib/loot-meta";
 import { lootProviderMeta } from "@/lib/loot-providers";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
-import type { Activity, Agent, ChatAttachment, Conversation, Finding, LLMProfile, LootFunnelItem } from "@/lib/types";
+import type {
+  Activity,
+  Agent,
+  ChatAttachment,
+  Conversation,
+  ConversationCounts,
+  ConversationResumeItem,
+  ConversationSearchHit,
+  ConversationTaskDraft,
+  ConversationTriageItem,
+  ConversationTriageRun,
+  ConversationView,
+  Finding,
+  LLMProfile,
+  LootFunnelItem,
+  Operation,
+  OperationRequest,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { chatPageReducer, conversationIsPinned, initChatPageState } from "./_state/chat-page.reducer";
@@ -197,6 +240,36 @@ function ChatTranscriptSkeleton() {
       <Skeleton className="h-16 w-11/12 rounded-xl" />
     </div>
   );
+}
+
+function formatRelTime(ts?: string | null): string {
+  if (!ts) return "—";
+  const at = Date.parse(ts);
+  if (!Number.isFinite(at)) return "—";
+  const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000));
+  if (seconds < 60) return t("{n}s ago", { n: seconds });
+  if (seconds < 3600) return t("{n}m ago", { n: Math.floor(seconds / 60) });
+  if (seconds < 86400) return t("{n}h ago", { n: Math.floor(seconds / 3600) });
+  return t("{n}d ago", { n: Math.floor(seconds / 86400) });
+}
+
+function formatCostMicros(micros?: number): string {
+  if (!micros || micros <= 0) return "";
+  const dollars = micros / 1_000_000;
+  if (dollars < 0.01) return `$${dollars.toFixed(4)}`;
+  return `$${dollars.toFixed(2)}`;
+}
+
+const OUTCOME_META: Record<string, { label: string; className: string }> = {
+  found_issue: { label: "Found issue", className: "border-emerald-500/40 text-emerald-700 dark:text-emerald-300" },
+  needs_followup: { label: "Needs follow-up", className: "border-amber-500/40 text-amber-700 dark:text-amber-300" },
+  dead_end: { label: "Dead end", className: "border-muted-foreground/30 text-muted-foreground" },
+  info: { label: "Info", className: "border-sky-500/40 text-sky-700 dark:text-sky-300" },
+};
+
+function outcomeLabel(outcome?: string): string {
+  if (!outcome) return "";
+  return OUTCOME_META[outcome]?.label ? t(OUTCOME_META[outcome].label) : outcome;
 }
 
 // AgentGroup is one collapsible section of the left rail: all unpinned
@@ -746,11 +819,15 @@ function ChatView({
   agents,
   profiles,
   initial,
+  prefill,
   headerLeft,
   headerQuickNew,
   onTitleMaybeChanged,
   onConvUpdated,
   onConversationStarted,
+  onOpenCompare,
+  onOpenPromote,
+  onPrefillConsumed,
 }: {
   conv: Conversation;
   agents: Agent[];
@@ -758,11 +835,15 @@ function ChatView({
   // pending text + already-uploaded attachments handed off from a draft that
   // created this conversation via the paperclip (consumed once, on mount).
   initial?: { input?: string; attachments?: ChatAttachment[] };
+  prefill?: string;
   headerLeft?: React.ReactNode;
   headerQuickNew?: React.ReactNode;
   onTitleMaybeChanged: () => void;
   onConvUpdated: () => void;
   onConversationStarted?: (nextConv: Conversation) => void;
+  onOpenCompare?: () => void;
+  onOpenPromote?: () => void;
+  onPrefillConsumed?: () => void;
 }) {
   const approvalFocus: ReturnType<typeof useApprovalFocus> = useApprovalFocus({ conversationId: conv.id });
   const initialCacheRef = React.useRef<CachedConvHistory | undefined>(undefined);
@@ -801,6 +882,21 @@ function ChatView({
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+  const readMarkedRef = React.useRef<string>("");
+  React.useEffect(() => {
+    if (!prefill) return;
+    dispatch({ type: "composerChanged", patch: { input: prefill } });
+    onPrefillConsumed?.();
+  }, [prefill, onPrefillConsumed]);
+  React.useEffect(() => {
+    if (!historyLoaded) return;
+    const last = conv.last_activity_id ?? 0;
+    const key = `${conv.id}:${last}`;
+    if (last > (conv.last_read_activity_id ?? 0) && readMarkedRef.current !== key) {
+      readMarkedRef.current = key;
+      void api.markConversationRead(conv.id, last).catch(() => undefined);
+    }
+  }, [conv.id, conv.last_activity_id, conv.last_read_activity_id, historyLoaded]);
   const [linkedFinding, setLinkedFinding] = React.useState<Finding | null>(null);
   const [linkedFindingFailed, setLinkedFindingFailed] = React.useState(false);
   const [linkedLootItems, setLinkedLootItems] = React.useState<LootFunnelItem[]>([]);
@@ -1196,6 +1292,29 @@ function ChatView({
     }
   }
 
+  async function branchFrom(seq: number) {
+    if (turnActionBusy) return;
+    setTurnActionBusy(true);
+    try {
+      const branch = await api.forkConversation(conv.id, { activity_id: seq });
+      toast.success(t("Branched into a new conversation"));
+      onConversationStarted?.(branch);
+    } catch (e) {
+      toast.error(t("Branch failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setTurnActionBusy(false);
+    }
+  }
+
+  async function saveMemory() {
+    try {
+      await api.promoteConversation(conv.id, { kind: "memory" });
+      toast.success(t("Saved to memory"));
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
   const loadingHistory = !historyLoaded && messages.length === 0;
   const emptyHistory = historyLoaded && messages.length === 0 && !running;
 
@@ -1218,6 +1337,17 @@ function ChatView({
                   </Badge>
                 )}
                 {running && <LiveBadge />}
+                {conv.branch_label && (
+                  <Badge variant="outline" className="shrink-0 gap-1 px-1.5 py-0 text-[10px]">
+                    <GitBranchIcon className="size-2.5" />
+                    {conv.branch_label}
+                  </Badge>
+                )}
+                {conv.task_id && (
+                  <Badge variant="outline" className="shrink-0 px-1.5 py-0 font-mono text-[10px]">
+                    Task #{conv.task_id}
+                  </Badge>
+                )}
               </div>
               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                 <span className="shrink-0 truncate font-medium text-foreground/75">
@@ -1253,6 +1383,57 @@ function ChatView({
                 <RotateCcwIcon className="size-3.5" />
               </Button>
             )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  title={t("Conversation actions")}
+                  aria-label={t("Conversation actions")}
+                >
+                  <MoreHorizontalIcon className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => onOpenPromote?.()}>
+                    <SparklesIcon />
+                    {t("Create task from chat")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void saveMemory()}>
+                    <Bot />
+                    {t("Save to memory")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onOpenCompare?.()}>
+                    <GitBranchIcon />
+                    {t("Compare branches")}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void api
+                        .downloadConversation(conv.id, "md")
+                        .catch((e) => toast.error(t("Download failed: {error}", { error: (e as Error).message })));
+                    }}
+                  >
+                    <DownloadIcon />
+                    {t("Export Markdown")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void api
+                        .downloadConversation(conv.id, "json")
+                        .catch((e) => toast.error(t("Download failed: {error}", { error: (e as Error).message })));
+                    }}
+                  >
+                    <DownloadIcon />
+                    {t("Export JSON")}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <SideQuestionButton side={side} />
             {headerQuickNew}
           </div>
@@ -1456,6 +1637,7 @@ function ChatView({
                     fetchDetail={fetchDetail}
                     focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
                     onRollback={!running && !turnActionBusy ? rollbackTo : undefined}
+                    onBranch={!running && !turnActionBusy ? branchFrom : undefined}
                   />
                 </>
               )}
@@ -1513,6 +1695,12 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename,
   onCancelRename,
   onTogglePinned,
+  onArchive,
+  onTrash,
+  onRestore,
+  onPurge,
+  onSnooze,
+  onExport,
   onDelete,
   selectionMode,
   selectedForDelete,
@@ -1530,6 +1718,12 @@ const ConversationItem = React.memo(function ConversationItem({
   onCommitRename: (id: number, title: string) => void;
   onCancelRename: () => void;
   onTogglePinned: (conversation: Conversation) => void;
+  onArchive: (conversation: Conversation) => void;
+  onTrash: (conversation: Conversation) => void;
+  onRestore: (conversation: Conversation) => void;
+  onPurge: (conversation: Conversation) => void;
+  onSnooze: (conversation: Conversation) => void;
+  onExport: (conversation: Conversation) => void;
   onDelete: (id: number) => void;
   selectionMode: boolean;
   selectedForDelete: boolean;
@@ -1539,6 +1733,11 @@ const ConversationItem = React.memo(function ConversationItem({
   const renameInputRef = React.useRef<HTMLInputElement>(null);
   const cancelRenameRef = React.useRef(false);
   const pinned = conversationIsPinned(conv);
+  const trashed = Boolean(conv.deleted_at);
+  const archived = Boolean(conv.archived_at);
+  const unread = !trashed && !conv.running && (conv.last_read_activity_id ?? 0) < (conv.last_activity_id ?? 0);
+  const outcome = OUTCOME_META[conv.outcome ?? ""];
+  const cost = formatCostMicros(conv.cost_micros);
 
   React.useEffect(() => {
     if (!renaming) return;
@@ -1552,6 +1751,7 @@ const ConversationItem = React.memo(function ConversationItem({
       className={cn(
         "group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors",
         active ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
+        trashed && "opacity-75",
       )}
     >
       {selectionMode && (
@@ -1586,19 +1786,40 @@ const ConversationItem = React.memo(function ConversationItem({
           onClick={() => onSelect(conv.id)}
           onDoubleClick={() => onStartRename(conv)}
           title={t("Double-click to rename")}
-          className="min-w-0 flex-1 rounded-md px-2 py-2 text-left"
+          className="min-w-0 flex-1 rounded-md px-2 py-1.5 text-left"
         >
           <div className="flex min-w-0 items-center gap-1.5">
             {pinned && <PinIcon className="size-3 shrink-0 text-primary" aria-label={t("Pinned")} />}
-            <div className="truncate text-sm">{conv.title || t("New conversation")}</div>
+            {unread && <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+            <div className={cn("truncate text-sm", unread && "font-semibold")}>
+              {conv.title || t("New conversation")}
+            </div>
             {conv.running ? (
               <Badge variant="secondary" className="shrink-0 gap-1" title={t("Agent is running")}>
                 <Spinner className="size-3" aria-hidden="true" />
                 {t("Running")}
               </Badge>
             ) : null}
+            {outcome && (
+              <Badge variant="outline" className={cn("shrink-0 px-1 py-0 text-[9px]", outcome.className)}>
+                {outcomeLabel(conv.outcome)}
+              </Badge>
+            )}
+            {archived && (
+              <Badge variant="outline" className="shrink-0 px-1 py-0 text-[9px] text-muted-foreground">
+                {t("Archived")}
+              </Badge>
+            )}
+            {trashed && (
+              <Badge variant="outline" className="shrink-0 px-1 py-0 text-[9px] text-destructive">
+                {t("Trash")}
+              </Badge>
+            )}
           </div>
-          <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+          {conv.last_message_preview && (
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{conv.last_message_preview}</p>
+          )}
+          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
             {conv.finding_id && (
               <Badge
                 variant="outline"
@@ -1608,6 +1829,21 @@ const ConversationItem = React.memo(function ConversationItem({
                 <ShieldAlertIcon className="size-2.5" />#{conv.finding_id}
               </Badge>
             )}
+            {conv.task_id && (
+              <Badge
+                variant="outline"
+                className="h-4 shrink-0 gap-0.5 px-1 py-0 font-mono text-[9px]"
+                title={t("Linked to task #{id}", { id: conv.task_id })}
+              >
+                #{conv.task_id}
+              </Badge>
+            )}
+            {conv.branch_label && (
+              <Badge variant="outline" className="h-4 shrink-0 gap-0.5 px-1 py-0 text-[9px]">
+                <GitBranchIcon className="size-2.5" />
+                {conv.branch_label}
+              </Badge>
+            )}
             {showAgent && (
               <>
                 <Bot className="size-3 shrink-0" />
@@ -1615,16 +1851,21 @@ const ConversationItem = React.memo(function ConversationItem({
                 <span className="shrink-0">·</span>
               </>
             )}
-            <span className="shrink-0">
-              {new Date(conv.created_at).toLocaleDateString(intlLocale, {
-                month: "numeric",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+            <span className="shrink-0" title={conv.last_activity_at ?? conv.updated_at}>
+              {formatRelTime(conv.last_activity_at ?? conv.updated_at)}
             </span>
+            {cost && <span className="shrink-0 tabular-nums">{cost}</span>}
             <span className="shrink-0 opacity-60">#{conv.id}</span>
           </div>
+          {(conv.outcome_tags?.length ?? 0) > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {conv.outcome_tags!.slice(0, 4).map((tag) => (
+                <Badge key={tag} variant="secondary" className="px-1 py-0 text-[9px] font-normal">
+                  {tag}
+                </Badge>
+              ))}
+            </div>
+          )}
         </button>
       )}
       <DropdownMenu>
@@ -1639,36 +1880,85 @@ const ConversationItem = React.memo(function ConversationItem({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={() => onStartRename(conv)}>
-              <PencilIcon />
-              {t("Rename")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onTogglePinned(conv)}>
-              {pinned ? <PinOffIcon /> : <PinIcon />}
-              {pinned ? t("Unpin") : t("Pin")}
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
-              <Trash2Icon />
-              {t("Delete")}
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
+          {trashed ? (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => onRestore(conv)}>
+                  <ArchiveRestoreIcon />
+                  {t("Restore")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onExport(conv)}>
+                  <DownloadIcon />
+                  {t("Export Markdown")}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
+                  <Trash2Icon />
+                  {t("Delete forever")}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          ) : (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => onStartRename(conv)}>
+                  <PencilIcon />
+                  {t("Rename")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onTogglePinned(conv)}>
+                  {pinned ? <PinOffIcon /> : <PinIcon />}
+                  {pinned ? t("Unpin") : t("Pin")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onArchive(conv)}>
+                  {archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
+                  {archived ? t("Unarchive") : t("Archive")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onSnooze(conv)}>
+                  <ClockIcon />
+                  {t("Snooze 1 day")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onExport(conv)}>
+                  <DownloadIcon />
+                  {t("Export Markdown")}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
+                  <Trash2Icon />
+                  {t("Move to Trash")}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('Delete conversation "{title}"?', { title: conv.title || t("New conversation") })}
+              {trashed
+                ? t('Delete conversation "{title}" permanently?', { title: conv.title || t("New conversation") })
+                : t('Move conversation "{title}" to Trash?', { title: conv.title || t("New conversation") })}
             </AlertDialogTitle>
-            <AlertDialogDescription>{t("This action cannot be undone.")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {trashed
+                ? t("This permanently deletes the conversation and its messages. It cannot be undone.")
+                : t("You can restore it from Trash for 30 days.")}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => onDelete(conv.id)}>{t("Delete")}</AlertDialogAction>
+            <AlertDialogAction
+              onClick={() => {
+                if (trashed) onPurge(conv);
+                else onTrash(conv);
+              }}
+            >
+              {trashed ? t("Delete forever") : t("Move to Trash")}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -1741,10 +2031,23 @@ function ConversationRail({
   conversationHeaderChecked,
   conversationCountLabel,
   bulkDeleting,
+  view,
+  query,
+  counts,
+  nextCursor,
+  selectionFilter,
+  deepSearchOpen,
+  searchHits,
+  searchLoading,
+  askResult,
+  askLoading,
+  resumeItems,
+  resumeLoading,
   onNewConversation,
   onChangeAgentFilter,
+  onChangeView,
+  onChangeQuery,
   onToggleAllConversations,
-  onOpenBulkDelete,
   onEnterSelectionMode,
   onExitSelectionMode,
   onSelectConversation,
@@ -1753,10 +2056,32 @@ function ConversationRail({
   onCommitRename,
   onCancelRename,
   onTogglePinned,
+  onArchive,
+  onTrash,
+  onRestore,
+  onPurge,
+  onSnooze,
+  onExport,
   onDelete,
   onToggleSelectedForDelete,
   onToggleAgentCollapsed,
   onShowMore,
+  onBulkAction,
+  onOpenTriage,
+  onOpenOperations,
+  onOpenAiPlan,
+  onSelectAllMatching,
+  onClearSelection,
+  onToggleDeepSearch,
+  onAskQuestion,
+  onResume,
+  onRecap,
+  onSnoozeResume,
+  onArchiveResume,
+  savedViews,
+  onSaveView,
+  onApplySavedView,
+  onDeleteSavedView,
 }: {
   inDrawer?: boolean;
   onCloseDrawer?: () => void;
@@ -1778,10 +2103,26 @@ function ConversationRail({
   conversationHeaderChecked: boolean | "indeterminate";
   conversationCountLabel: string;
   bulkDeleting: boolean;
+  view: ConversationView;
+  query: string;
+  counts: ConversationCounts | null;
+  nextCursor: string;
+  selectionFilter: { matched: number } | null;
+  deepSearchOpen: boolean;
+  searchHits: ConversationSearchHit[];
+  searchLoading: boolean;
+  askResult: {
+    answer: string;
+    citations: { conversation_id: number; activity_id: number; title: string; snippet: string }[];
+  } | null;
+  askLoading: boolean;
+  resumeItems: ConversationResumeItem[];
+  resumeLoading: boolean;
   onNewConversation: () => void;
   onChangeAgentFilter: (key: string | null) => void;
+  onChangeView: (view: ConversationView) => void;
+  onChangeQuery: (query: string) => void;
   onToggleAllConversations: (checked: boolean) => void;
-  onOpenBulkDelete: () => void;
   onEnterSelectionMode: () => void;
   onExitSelectionMode: () => void;
   onSelectConversation: (id: number) => void;
@@ -1790,11 +2131,42 @@ function ConversationRail({
   onCommitRename: (id: number, title: string) => void;
   onCancelRename: () => void;
   onTogglePinned: (conversation: Conversation) => void;
+  onArchive: (conversation: Conversation) => void;
+  onTrash: (conversation: Conversation) => void;
+  onRestore: (conversation: Conversation) => void;
+  onPurge: (conversation: Conversation) => void;
+  onSnooze: (conversation: Conversation) => void;
+  onExport: (conversation: Conversation) => void;
   onDelete: (id: number) => void;
   onToggleSelectedForDelete: (id: number, checked: boolean) => void;
   onToggleAgentCollapsed: (key: string) => void;
   onShowMore: () => void;
+  onBulkAction: (action: string) => void;
+  onOpenTriage: () => void;
+  onOpenOperations: () => void;
+  onOpenAiPlan: () => void;
+  onSelectAllMatching: () => void;
+  onClearSelection: () => void;
+  onToggleDeepSearch: () => void;
+  onAskQuestion: () => void;
+  onResume: (item: ConversationResumeItem) => void;
+  onRecap: (item: ConversationResumeItem) => void;
+  onSnoozeResume: (item: ConversationResumeItem) => void;
+  onArchiveResume: (item: ConversationResumeItem) => void;
+  savedViews: { name: string; view: ConversationView; agent: string | null; query: string }[];
+  onSaveView: () => void;
+  onApplySavedView: (view: { name: string; view: ConversationView; agent: string | null; query: string }) => void;
+  onDeleteSavedView: (name: string) => void;
 }) {
+  const matchingTotal = agentFilter ? (counts?.by_agent?.[agentFilter] ?? convsCount) : (counts?.all ?? convsCount);
+  const viewChips: { view: ConversationView; label: string; count?: number }[] = [
+    { view: "active", label: t("Active"), count: counts?.active },
+    { view: "continue", label: t("Continue"), count: counts?.needs_attention },
+    { view: "needs_attention", label: t("Needs attention"), count: counts?.needs_attention },
+    { view: "unread", label: t("Unread"), count: counts?.unread },
+    { view: "archived", label: t("Archived"), count: counts?.archived },
+    { view: "trash", label: t("Trash"), count: counts?.trash },
+  ];
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {inDrawer && (
@@ -1813,52 +2185,232 @@ function ConversationRail({
         </div>
       )}
       <div className="flex shrink-0 flex-col gap-2 border-b p-2.5">
-        <Button size="sm" className="w-full" onClick={onNewConversation}>
-          <PlusIcon /> {t("New conversation")}
-        </Button>
-        <Select
-          value={agentFilter === null ? "all" : `agent:${agentFilter}`}
-          onValueChange={(value) => onChangeAgentFilter(value === "all" ? null : value.slice(6))}
-          disabled={bulkDeleting}
-        >
-          <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("Filter conversations by agent")}>
-            <Bot />
-            <SelectValue placeholder={t("All agents")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              <SelectItem value="all">{t("All agents")}</SelectItem>
-              {agentFilterOptions.map((agent) => (
-                <SelectItem key={agent.key} value={`agent:${agent.key}`}>
-                  {agent.name} ({agent.count})
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" className="min-w-0 flex-1" onClick={onNewConversation}>
+            <PlusIcon /> {t("New conversation")}
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={onOpenTriage}
+            title={t("Tidy up with AI")}
+            aria-label={t("Tidy up with AI")}
+          >
+            <SparklesIcon className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={onOpenOperations}
+            title={t("Operations")}
+            aria-label={t("Operations")}
+          >
+            <ListChecksIcon className="size-3.5" />
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(e) => onChangeQuery(e.target.value)}
+              placeholder={t("Search conversations")}
+              className="h-8 pl-7 text-xs"
+              aria-label={t("Search conversations")}
+            />
+          </div>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant={deepSearchOpen ? "secondary" : "ghost"}
+            onClick={onToggleDeepSearch}
+            disabled={!query.trim()}
+            title={t("Search messages")}
+            aria-label={t("Search messages")}
+          >
+            <SearchIcon className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            onClick={onAskQuestion}
+            disabled={!query.trim() || askLoading}
+            title={t("Ask across conversations")}
+            aria-label={t("Ask across conversations")}
+          >
+            {askLoading ? <Loader2Icon className="size-3.5 animate-spin" /> : <SparklesIcon className="size-3.5" />}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap gap-1">
+          {viewChips.map((chip) => (
+            <button
+              key={chip.view}
+              type="button"
+              onClick={() => onChangeView(chip.view)}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                view === chip.view
+                  ? "border-primary/50 bg-primary/10 font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-muted",
+              )}
+            >
+              {chip.label}
+              {chip.count !== undefined && chip.count > 0 && (
+                <span className="tabular-nums opacity-70">{chip.count}</span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {(savedViews.length > 0 || view !== "active" || query.trim() || agentFilter) && (
+          <div className="flex flex-wrap items-center gap-1">
+            {savedViews.map((sv) => (
+              <span
+                key={sv.name}
+                className="inline-flex items-center gap-0.5 rounded-full border border-dashed px-2 py-0.5 text-[10px] text-muted-foreground"
+              >
+                <button type="button" onClick={() => onApplySavedView(sv)} className="hover:text-foreground">
+                  {sv.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteSavedView(sv.name)}
+                  aria-label={t("Remove saved view {name}", { name: sv.name })}
+                  className="hover:text-destructive"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={onSaveView}
+              className="rounded-full border px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {t("Save view")}
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          <Select
+            value={agentFilter === null ? "all" : `agent:${agentFilter}`}
+            onValueChange={(value) => onChangeAgentFilter(value === "all" ? null : value.slice(6))}
+            disabled={bulkDeleting}
+          >
+            <SelectTrigger size="sm" className="min-w-0 flex-1" aria-label={t("Filter conversations by agent")}>
+              <Bot />
+              <SelectValue placeholder={t("All agents")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem value="all">{t("All agents")}</SelectItem>
+                {agentFilterOptions.map((agent) => (
+                  <SelectItem key={agent.key} value={`agent:${agent.key}`}>
+                    {agent.name} ({agent.count})
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            onClick={onOpenAiPlan}
+            title={t("Ask AI to batch")}
+            aria-label={t("Ask AI to batch")}
+          >
+            <ZapIcon className="size-3.5" />
+          </Button>
+        </div>
+
         {convsCount > 0 &&
           (selectionMode ? (
-            <div className="flex items-center gap-2 px-1">
-              <Checkbox
-                checked={conversationHeaderChecked}
-                onCheckedChange={(checked) => onToggleAllConversations(checked === true)}
-                aria-label={t("Select all conversations matching the current filter")}
-                disabled={filteredConversations.length === 0 || bulkDeleting}
-              />
-              <span className="min-w-0 flex-1 text-muted-foreground text-xs tabular-nums">
-                {selectedConversationCount > 0
-                  ? t("{count} selected", { count: selectedConversationCount })
-                  : conversationCountLabel}
-              </span>
-              {selectedConversationCount > 0 && (
-                <Button size="sm" variant="destructive" disabled={bulkDeleting} onClick={onOpenBulkDelete}>
-                  <Trash2Icon data-icon="inline-start" />
-                  {t("Delete")}
+            <div className="space-y-1.5 rounded-md border bg-muted/30 p-1.5">
+              <div className="flex items-center gap-2 px-1">
+                <Checkbox
+                  checked={conversationHeaderChecked}
+                  onCheckedChange={(checked) => onToggleAllConversations(checked === true)}
+                  aria-label={t("Select all conversations matching the current filter")}
+                  disabled={filteredConversations.length === 0 || bulkDeleting}
+                />
+                <span className="min-w-0 flex-1 text-muted-foreground text-xs tabular-nums">
+                  {selectionFilter
+                    ? t("{count} matching selected", { count: selectionFilter.matched })
+                    : selectedConversationCount > 0
+                      ? t("{count} selected", { count: selectedConversationCount })
+                      : conversationCountLabel}
+                </span>
+                <Button size="xs" variant="ghost" onClick={onExitSelectionMode}>
+                  {t("Done")}
+                </Button>
+              </div>
+              {!selectionFilter &&
+                selectedConversationCount > 0 &&
+                filteredConversations.length > 0 &&
+                selectedConversationCount === filteredConversations.length &&
+                matchingTotal > filteredConversations.length && (
+                  <Button size="xs" variant="secondary" className="w-full" onClick={onSelectAllMatching}>
+                    {t("Select all {count} matching", { count: matchingTotal })}
+                  </Button>
+                )}
+              {selectionFilter && (
+                <Button size="xs" variant="ghost" className="w-full" onClick={onClearSelection}>
+                  {t("Clear selection")}
                 </Button>
               )}
-              <Button size="sm" variant="ghost" onClick={onExitSelectionMode}>
-                {t("Done")}
-              </Button>
+              <div className="flex flex-wrap gap-1">
+                {view === "trash" ? (
+                  <>
+                    <Button size="xs" variant="outline" disabled={bulkDeleting} onClick={() => onBulkAction("restore")}>
+                      <ArchiveRestoreIcon /> {t("Restore")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      disabled={bulkDeleting}
+                      onClick={() => onBulkAction("purge")}
+                    >
+                      <Trash2Icon /> {t("Delete forever")}
+                    </Button>
+                  </>
+                ) : view === "archived" ? (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={bulkDeleting}
+                      onClick={() => onBulkAction("unarchive")}
+                    >
+                      <ArchiveRestoreIcon /> {t("Unarchive")}
+                    </Button>
+                    <Button size="xs" variant="outline" disabled={bulkDeleting} onClick={() => onBulkAction("trash")}>
+                      <Trash2Icon /> {t("Trash")}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button size="xs" variant="outline" disabled={bulkDeleting} onClick={() => onBulkAction("archive")}>
+                      <ArchiveIcon /> {t("Archive")}
+                    </Button>
+                    <Button size="xs" variant="outline" disabled={bulkDeleting} onClick={() => onBulkAction("pin")}>
+                      <PinIcon /> {t("Pin")}
+                    </Button>
+                    <Button size="xs" variant="outline" disabled={bulkDeleting} onClick={() => onBulkAction("trash")}>
+                      <Trash2Icon /> {t("Trash")}
+                    </Button>
+                  </>
+                )}
+                <Button size="xs" variant="ghost" disabled={bulkDeleting} onClick={onOpenAiPlan}>
+                  <SparklesIcon /> {t("AI plan")}
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2 px-1">
@@ -1878,76 +2430,196 @@ function ConversationRail({
             </div>
           ))}
       </div>
+
+      {deepSearchOpen && (
+        <div className="max-h-56 shrink-0 overflow-y-auto border-b px-2 py-1.5">
+          <div className="mb-1 flex items-center justify-between px-1 text-[11px] text-muted-foreground">
+            <span>{t("Message search")}</span>
+            {searchLoading && <Spinner className="size-3" />}
+          </div>
+          {!searchLoading && searchHits.length === 0 && (
+            <p className="px-1 py-2 text-muted-foreground text-xs">{t("No matching messages.")}</p>
+          )}
+          {searchHits.map((hit) => (
+            <button
+              key={`${hit.conversation_id}-${hit.activity_id}`}
+              type="button"
+              onClick={() => onSelectConversation(hit.conversation_id)}
+              className="mb-1 block w-full rounded-md border px-2 py-1.5 text-left hover:bg-muted/60"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-medium">{hit.title || t("New conversation")}</span>
+                <span className="shrink-0 text-muted-foreground">{formatRelTime(hit.created_at)}</span>
+              </div>
+              <p className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{hit.snippet}</p>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {askResult && (
+        <div className="max-h-64 shrink-0 overflow-y-auto border-b bg-muted/20 px-3 py-2 text-xs">
+          <div className="mb-1 flex items-center gap-1 font-medium">
+            <SparklesIcon className="size-3 text-primary" /> {t("Answer from conversations")}
+          </div>
+          <p className="whitespace-pre-wrap leading-relaxed">{askResult.answer}</p>
+          {askResult.citations.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {askResult.citations.map((c) => (
+                <button
+                  key={`${c.conversation_id}-${c.activity_id}`}
+                  type="button"
+                  onClick={() => onSelectConversation(c.conversation_id)}
+                  className="rounded-full border px-2 py-0.5 text-[10px] hover:bg-muted"
+                  title={c.snippet}
+                >
+                  #{c.conversation_id} · {c.title || t("Conversation")}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <ScrollArea
-        key={agentFilter === null ? "all" : `agent:${agentFilter}`}
+        key={`${agentFilter ?? "all"}:${view}:${query}`}
         type="auto"
         className="[&_[data-slot=scroll-area-viewport]>div]:block! min-h-0 min-w-0 flex-1"
       >
         <div className="flex min-w-0 flex-col gap-0.5 p-2">
-          {filteredConversations.length === 0 && (
-            <p className="px-2 py-6 text-center text-muted-foreground text-xs">
-              {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
-            </p>
-          )}
-          {pinnedConversations.map((c) => (
-            <ConversationItem
-              key={c.id}
-              conv={c}
-              agent={agentByKey.get(c.agent_key)}
-              active={selectedId === c.id}
-              renaming={renamingId === c.id}
-              renameText={renamingId === c.id ? renameText : ""}
-              onSelect={onSelectConversation}
-              onStartRename={onStartRename}
-              onRenameText={onRenameText}
-              onCommitRename={onCommitRename}
-              onCancelRename={onCancelRename}
-              onTogglePinned={onTogglePinned}
-              onDelete={onDelete}
-              selectionMode={selectionMode}
-              selectedForDelete={selectedConversationIds.has(c.id)}
-              onSelectedForDeleteChange={onToggleSelectedForDelete}
-            />
-          ))}
-          {agentGroups.map((group) => {
-            const collapsed = collapsedAgents.has(group.key);
-            return (
-              <React.Fragment key={group.key}>
-                <AgentGroupHeader
-                  group={group}
-                  collapsed={collapsed}
-                  hasActive={group.conversations.some((c) => c.id === selectedId)}
-                  onToggle={onToggleAgentCollapsed}
+          {view === "continue" ? (
+            <div className="space-y-1.5">
+              {resumeLoading && (
+                <div className="flex items-center gap-2 px-2 py-4 text-muted-foreground text-xs">
+                  <Spinner /> {t("Loading…")}
+                </div>
+              )}
+              {!resumeLoading && resumeItems.length === 0 && (
+                <p className="px-2 py-6 text-center text-muted-foreground text-xs">
+                  {t("No unfinished conversations.")}
+                </p>
+              )}
+              {resumeItems.map((item) => (
+                <div key={item.conversation.id} className="rounded-md border p-2 text-xs">
+                  <button type="button" onClick={() => onResume(item)} className="block w-full text-left">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">{item.conversation.title || t("New conversation")}</span>
+                      <Badge variant="outline" className="shrink-0 text-[9px]">
+                        {item.reason}
+                      </Badge>
+                    </div>
+                    {item.recap ? (
+                      <>
+                        <p className="mt-1 line-clamp-3 text-muted-foreground">{item.recap.summary}</p>
+                        {item.recap.next_step && <p className="mt-1 text-foreground/80">→ {item.recap.next_step}</p>}
+                      </>
+                    ) : (
+                      <p className="mt-1 line-clamp-2 text-muted-foreground">
+                        {item.conversation.last_message_preview || t("No recap yet.")}
+                      </p>
+                    )}
+                  </button>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    <Button size="xs" variant="outline" onClick={() => onResume(item)}>
+                      {t("Resume")}
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => onRecap(item)}>
+                      {t("Recap")}
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => onSnoozeResume(item)}>
+                      {t("Snooze 1 day")}
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => onArchiveResume(item)}>
+                      {t("Archive")}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              {filteredConversations.length === 0 && (
+                <p className="px-2 py-6 text-center text-muted-foreground text-xs">
+                  {query.trim()
+                    ? t("No matching conversations.")
+                    : agentFilter === null
+                      ? t("No conversations yet")
+                      : t("No conversations for this agent")}
+                </p>
+              )}
+              {pinnedConversations.map((c) => (
+                <ConversationItem
+                  key={c.id}
+                  conv={c}
+                  agent={agentByKey.get(c.agent_key)}
+                  active={selectedId === c.id}
+                  renaming={renamingId === c.id}
+                  renameText={renamingId === c.id ? renameText : ""}
+                  onSelect={onSelectConversation}
+                  onStartRename={onStartRename}
+                  onRenameText={onRenameText}
+                  onCommitRename={onCommitRename}
+                  onCancelRename={onCancelRename}
+                  onTogglePinned={onTogglePinned}
+                  onArchive={onArchive}
+                  onTrash={onTrash}
+                  onRestore={onRestore}
+                  onPurge={onPurge}
+                  onSnooze={onSnooze}
+                  onExport={onExport}
+                  onDelete={onDelete}
+                  selectionMode={selectionMode}
+                  selectedForDelete={selectedConversationIds.has(c.id)}
+                  onSelectedForDeleteChange={onToggleSelectedForDelete}
                 />
-                {!collapsed &&
-                  group.conversations.map((c) => (
-                    <ConversationItem
-                      key={c.id}
-                      conv={c}
-                      agent={agentByKey.get(c.agent_key)}
-                      showAgent={false}
-                      active={selectedId === c.id}
-                      renaming={renamingId === c.id}
-                      renameText={renamingId === c.id ? renameText : ""}
-                      onSelect={onSelectConversation}
-                      onStartRename={onStartRename}
-                      onRenameText={onRenameText}
-                      onCommitRename={onCommitRename}
-                      onCancelRename={onCancelRename}
-                      onTogglePinned={onTogglePinned}
-                      onDelete={onDelete}
-                      selectionMode={selectionMode}
-                      selectedForDelete={selectedConversationIds.has(c.id)}
-                      onSelectedForDeleteChange={onToggleSelectedForDelete}
+              ))}
+              {agentGroups.map((group) => {
+                const collapsed = collapsedAgents.has(group.key);
+                return (
+                  <React.Fragment key={group.key}>
+                    <AgentGroupHeader
+                      group={group}
+                      collapsed={collapsed}
+                      hasActive={group.conversations.some((c) => c.id === selectedId)}
+                      onToggle={onToggleAgentCollapsed}
                     />
-                  ))}
-              </React.Fragment>
-            );
-          })}
-          {visibleConversationCount < filteredConversations.length && (
-            <Button type="button" variant="ghost" size="sm" className="mt-1 w-full" onClick={onShowMore}>
-              {t("Load more")}
-            </Button>
+                    {!collapsed &&
+                      group.conversations.map((c) => (
+                        <ConversationItem
+                          key={c.id}
+                          conv={c}
+                          agent={agentByKey.get(c.agent_key)}
+                          showAgent={false}
+                          active={selectedId === c.id}
+                          renaming={renamingId === c.id}
+                          renameText={renamingId === c.id ? renameText : ""}
+                          onSelect={onSelectConversation}
+                          onStartRename={onStartRename}
+                          onRenameText={onRenameText}
+                          onCommitRename={onCommitRename}
+                          onCancelRename={onCancelRename}
+                          onTogglePinned={onTogglePinned}
+                          onArchive={onArchive}
+                          onTrash={onTrash}
+                          onRestore={onRestore}
+                          onPurge={onPurge}
+                          onSnooze={onSnooze}
+                          onExport={onExport}
+                          onDelete={onDelete}
+                          selectionMode={selectionMode}
+                          selectedForDelete={selectedConversationIds.has(c.id)}
+                          onSelectedForDeleteChange={onToggleSelectedForDelete}
+                        />
+                      ))}
+                  </React.Fragment>
+                );
+              })}
+              {nextCursor && (
+                <Button type="button" variant="ghost" size="sm" className="mt-1 w-full" onClick={onShowMore}>
+                  {t("Load more")}
+                </Button>
+              )}
+            </>
           )}
         </div>
       </ScrollArea>
@@ -1959,6 +2631,8 @@ export default function ChatPage() {
   const [state, dispatch] = React.useReducer(chatPageReducer, undefined, initChatPageState);
   const { agents, profiles } = state.catalog;
   const { items: convs, loaded: convsLoaded } = state.list;
+  const { agentFilter, view, query, collapsedAgents } = state.sidebar;
+  const { nextCursor, counts } = state;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1969,18 +2643,58 @@ export default function ChatPage() {
   }, []);
   const [approvalID] = useQueryState("approval", "");
   const sourceRequested = Boolean(approvalID);
-  const { agentFilter, visibleCount: visibleConversationCount, collapsedAgents } = state.sidebar;
   const { id: renamingId, text: renameText } = state.rename;
-  // selectionMode gates the multi-select UI: off by default (clean list, no
-  // checkboxes); the header "Select" button turns it on, "Done" turns it off and
-  // clears the selection.
-  const { selectionMode, selection: selectedConversationIds, bulkDeleteOpen, pendingByConv } = state;
+  const { selectionMode, selection: selectedConversationIds, pendingByConv } = state;
   const bulkDeleting = state.requests.bulkDelete.pending;
   const [railCollapsed, setRailCollapsed] = React.useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = React.useState(false);
 
+  // Inbox feature state.
+  const [selectionFilter, setSelectionFilter] = React.useState<{ matched: number } | null>(null);
+  const [deepSearchOpen, setDeepSearchOpen] = React.useState(false);
+  const [searchHits, setSearchHits] = React.useState<ConversationSearchHit[]>([]);
+  const [searchLoading, setSearchLoading] = React.useState(false);
+  const [askResult, setAskResult] = React.useState<{
+    answer: string;
+    citations: { conversation_id: number; activity_id: number; title: string; snippet: string }[];
+  } | null>(null);
+  const [askLoading, setAskLoading] = React.useState(false);
+  const [resumeItems, setResumeItems] = React.useState<ConversationResumeItem[]>([]);
+  const [resumeLoading, setResumeLoading] = React.useState(false);
+  const [triageOpen, setTriageOpen] = React.useState(false);
+  const [triageRun, setTriageRun] = React.useState<ConversationTriageRun | null>(null);
+  const [triageItems, setTriageItems] = React.useState<ConversationTriageItem[]>([]);
+  const [triageSelected, setTriageSelected] = React.useState<Set<number>>(new Set());
+  const [triageBusy, setTriageBusy] = React.useState(false);
+  const [operationsOpen, setOperationsOpen] = React.useState(false);
+  const [aiPlanOpen, setAiPlanOpen] = React.useState(false);
+  const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [previewRequest, setPreviewRequest] = React.useState<OperationRequest | null>(null);
+  const [watchOpId, setWatchOpId] = React.useState<number | null>(null);
+  const [compareOpen, setCompareOpen] = React.useState(false);
+  const [branches, setBranches] = React.useState<Conversation[]>([]);
+  const [promoteOpen, setPromoteOpen] = React.useState(false);
+  const [promoteDraft, setPromoteDraft] = React.useState<ConversationTaskDraft | null>(null);
+  const [promoteBusy, setPromoteBusy] = React.useState(false);
+  const [prefillByConv, setPrefillByConv] = React.useState<Record<number, string>>({});
+  const [savedViews, setSavedViews] = React.useState<
+    { name: string; view: ConversationView; agent: string | null; query: string }[]
+  >([]);
+  const sinceRef = React.useRef(new Date().toISOString());
+  const convsRef = React.useRef<Conversation[]>([]);
+  convsRef.current = convs;
+
   React.useEffect(() => {
     if (getLocalStorageValue(RAIL_COLLAPSED_KEY) === "1") setRailCollapsed(true);
+    const raw = getLocalStorageValue("safeguard.chat.saved-views");
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setSavedViews(parsed);
+      } catch {
+        /* ignore malformed saved views */
+      }
+    }
   }, []);
 
   React.useEffect(() => {
@@ -2007,25 +2721,84 @@ export default function ChatPage() {
     [setSelectedId],
   );
 
+  const buildFilter = React.useCallback((): Record<string, unknown> => {
+    const f: Record<string, unknown> = { view: view === "continue" ? "active" : view };
+    if (query.trim()) f.q = query.trim();
+    if (agentFilter) f.agent = agentFilter;
+    return f;
+  }, [view, query, agentFilter]);
+
   const conversationListSeq = React.useRef(0);
-  const reloadConvs = React.useCallback(async () => {
-    const seq = ++conversationListSeq.current;
-    try {
-      const items = await api.conversations();
-      if (seq === conversationListSeq.current) {
-        dispatch({ type: "list/loaded", items });
+  const loadConvs = React.useCallback(
+    async (reset = true) => {
+      const seq = ++conversationListSeq.current;
+      try {
+        if (view === "continue") {
+          const [items, countsPage] = await Promise.all([
+            api.conversationResumeQueue(),
+            api.conversationsPage({ view: "active", limit: 1 }),
+          ]);
+          if (seq !== conversationListSeq.current) return;
+          setResumeItems(items);
+          dispatch({ type: "list/loaded", items: items.map((i) => i.conversation) });
+          dispatch({
+            type: "listMetaChanged",
+            counts: countsPage.counts,
+            total: countsPage.total,
+            nextCursor: "",
+          });
+          dispatch({ type: "list/loadFinished" });
+          return;
+        }
+        const page = await api.conversationsPage({
+          q: query.trim() || undefined,
+          agent: agentFilter ?? undefined,
+          view,
+          limit: 50,
+          cursor: reset ? undefined : nextCursor || undefined,
+        });
+        if (seq !== conversationListSeq.current) return;
+        if (reset) {
+          dispatch({ type: "list/loaded", items: page.items });
+          dispatch({
+            type: "listMetaChanged",
+            nextCursor: page.next_cursor,
+            counts: page.counts,
+            total: page.total,
+          });
+          sinceRef.current = new Date().toISOString();
+          if (view === "active" && !query.trim() && !agentFilter) cachedConversations = page.items;
+        } else {
+          dispatch({ type: "listAppended", items: page.items, nextCursor: page.next_cursor });
+        }
         dispatch({ type: "list/loadFinished" });
+      } catch {
+        if (seq === conversationListSeq.current) dispatch({ type: "list/loadFinished" });
       }
+    },
+    [view, query, agentFilter, nextCursor],
+  );
+  const loadConvsRef = React.useRef(loadConvs);
+  loadConvsRef.current = loadConvs;
+
+  const loadResume = React.useCallback(async () => {
+    setResumeLoading(true);
+    try {
+      setResumeItems(await api.conversationResumeQueue());
     } catch {
-      // Preserve the selected transcript and list on a transient poll failure.
+      /* transient */
+    } finally {
+      setResumeLoading(false);
     }
   }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: initial mount only; filter changes reload via the effect below.
   React.useEffect(() => {
     const token = syncChatCacheToken();
     if (cachedCatalog) {
       dispatch({ type: "catalogChanged", patch: cachedCatalog });
     }
-    if (cachedConversations) {
+    if (cachedConversations && view === "active" && !query.trim() && !agentFilter) {
       dispatch({ type: "list/loaded", items: cachedConversations });
       dispatch({ type: "list/loadFinished" });
     }
@@ -2062,19 +2835,39 @@ export default function ChatPage() {
       });
   }, []);
 
+  // Reload the first page whenever the view, agent filter or debounced query changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loadConvsRef reads the latest filter state.
   React.useEffect(() => {
-    if (!convsLoaded) return;
-    syncChatCacheToken();
-    cachedConversations = convs;
-  }, [convs, convsLoaded]);
+    const delay = query.trim() ? 250 : 0;
+    const timer = setTimeout(() => {
+      setSelectionFilter(null);
+      void loadConvsRef.current(true);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [view, agentFilter, query]);
+
+  React.useEffect(() => {
+    if (view === "continue") void loadResume();
+  }, [view, loadResume]);
+
+  React.useEffect(() => {
+    if (!deepSearchOpen || !query.trim()) return;
+    const timer = setTimeout(() => {
+      setSearchLoading(true);
+      api
+        .conversationSearch({ q: query.trim(), agent: agentFilter ?? undefined, limit: 20 })
+        .then((r) => setSearchHits(r.items))
+        .catch(() => setSearchHits([]))
+        .finally(() => setSearchLoading(false));
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [deepSearchOpen, query, agentFilter]);
 
   const runningConversationCount = React.useMemo(() => convs.filter((c) => c.running).length, [convs]);
   const runningCountRef = React.useRef(0);
   runningCountRef.current = runningConversationCount;
 
-  // One list poll supplies runtime state for all sidebar rows, including the
-  // unselected ones. Pause when the tab is hidden and slow down when all
-  // conversations are idle.
+  // Delta poll: only changed rows plus the running-id set, never the full list.
   React.useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2085,7 +2878,30 @@ export default function ChatPage() {
     async function poll() {
       clear();
       if (disposed || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
-      await reloadConvs();
+      try {
+        const [changes, runningIds] = await Promise.all([
+          api.conversationChanges(sinceRef.current),
+          api.conversationRunning(),
+        ]);
+        if (disposed) return;
+        if (changes.server_time) sinceRef.current = changes.server_time;
+        const runningSet = new Set(runningIds);
+        const patched = changes.items.map((c) => ({ ...c, running: runningSet.has(c.id) }));
+        dispatch({ type: "listDeltaApplied", items: patched });
+        const known = new Set(convsRef.current.map((c) => c.id));
+        const shouldRefresh = patched.some(
+          (c) =>
+            !known.has(c.id) &&
+            !c.deleted_at &&
+            !c.archived_at &&
+            view !== "trash" &&
+            view !== "archived" &&
+            view !== "continue",
+        );
+        if (shouldRefresh) void loadConvsRef.current(true);
+      } catch {
+        /* transient — the next tick retries */
+      }
       if (!disposed && (typeof document === "undefined" || document.visibilityState !== "hidden")) {
         const delay = runningCountRef.current > 0 ? 2500 : 10000;
         timer = setTimeout(() => void poll(), delay);
@@ -2105,7 +2921,7 @@ export default function ChatPage() {
       clear();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [reloadConvs]);
+  }, [view]);
 
   React.useEffect(() => {
     dispatch({ type: "selection/pruned", keep: convs.map((conversation) => conversation.id) });
@@ -2126,7 +2942,6 @@ export default function ChatPage() {
     }
   }, []);
 
-  // Persist only after the user toggles a group, so hydration never writes back.
   const collapsedAgentsTouched = React.useRef(false);
   const toggleAgentCollapsed = React.useCallback((key: string) => {
     collapsedAgentsTouched.current = true;
@@ -2145,48 +2960,35 @@ export default function ChatPage() {
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
-  const filteredConversations = React.useMemo(
-    () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
-    [convs, agentFilter],
-  );
-  const visibleConversations = React.useMemo(
-    () => filteredConversations.slice(0, visibleConversationCount),
-    [filteredConversations, visibleConversationCount],
-  );
-  // Pinned rows stay a flat block above the groups (server order = pinned_at DESC);
-  // everything else is bucketed per agent, most-recently-active agent first.
-  const pinnedConversations = React.useMemo(
-    () => visibleConversations.filter(conversationIsPinned),
-    [visibleConversations],
-  );
+  const filteredConversations = convs;
+  const pinnedConversations = React.useMemo(() => convs.filter(conversationIsPinned), [convs]);
   const agentGroups = React.useMemo(
     () =>
       groupByAgent(
-        visibleConversations.filter((c) => !conversationIsPinned(c)),
+        convs.filter((c) => !conversationIsPinned(c)),
         agentByKey,
       ),
-    [visibleConversations, agentByKey],
+    [convs, agentByKey],
   );
-  // conversation agents: custom agents + conversational built-ins (role=assistant,
-  // e.g. Auto / assessment). The orchestration built-ins (goals/planner/mainagent/worker)
-  // are task-specific and stay hidden from the chat page.
   const chatAgents = React.useMemo(() => agents.filter((a) => !a.builtin || a.role === "assistant"), [agents]);
   const agentFilterOptions = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const conversation of convs) {
-      counts.set(conversation.agent_key, (counts.get(conversation.agent_key) ?? 0) + 1);
+    const map = new Map<string, number>();
+    if (counts?.by_agent) {
+      for (const [key, n] of Object.entries(counts.by_agent)) map.set(key, n);
+    } else {
+      for (const conversation of convs) {
+        map.set(conversation.agent_key, (map.get(conversation.agent_key) ?? 0) + 1);
+      }
     }
-    // Include historical sources even if their Agent has since been disabled or deleted.
-    const keys = new Set([...chatAgents.map((agent) => agent.key), ...counts.keys()]);
+    const keys = new Set([...chatAgents.map((agent) => agent.key), ...map.keys()]);
     if (agentFilter !== null) keys.add(agentFilter);
     return [...keys]
-      .map((key) => ({ key, name: agentByKey.get(key)?.name || key, count: counts.get(key) ?? 0 }))
+      .map((key) => ({ key, name: agentByKey.get(key)?.name || key, count: map.get(key) ?? 0 }))
       .sort((a, b) => a.name.localeCompare(b.name, intlLocale));
-  }, [convs, chatAgents, agentByKey, agentFilter]);
-  const conversationCountLabel =
-    agentFilter === null
-      ? t("{count} total", { count: convs.length })
-      : `${filteredConversations.length} / ${convs.length}`;
+  }, [convs, chatAgents, agentByKey, agentFilter, counts]);
+  const conversationCountLabel = counts
+    ? t("{count} total", { count: counts.all })
+    : t("{count} total", { count: convs.length });
 
   function changeAgentFilter(key: string | null) {
     dispatch({ type: "agentFilterChanged", agentFilter: key });
@@ -2195,10 +2997,10 @@ export default function ChatPage() {
     }
   }
 
-  const selectedConversationCount = selectedConversationIds.size;
+  const selectedConversationCount = selectionFilter ? selectionFilter.matched : selectedConversationIds.size;
   const allConversationsSelected =
-    filteredConversations.length > 0 && selectedConversationCount === filteredConversations.length;
-  const someConversationsSelected = selectedConversationCount > 0 && !allConversationsSelected;
+    filteredConversations.length > 0 && selectedConversationIds.size === filteredConversations.length;
+  const someConversationsSelected = selectedConversationIds.size > 0 && !allConversationsSelected;
   let conversationHeaderChecked: boolean | "indeterminate" = false;
   if (allConversationsSelected) conversationHeaderChecked = true;
   else if (someConversationsSelected) conversationHeaderChecked = "indeterminate";
@@ -2212,6 +3014,128 @@ export default function ChatPage() {
     else dispatch({ type: "selection/cleared" });
   }
 
+  const onOperationDone = React.useCallback((op: Operation) => {
+    showOperationToast(op, () => void loadConvsRef.current(true));
+    setWatchOpId(null);
+    void loadConvsRef.current(true);
+  }, []);
+  useOperationWatcher(watchOpId, onOperationDone);
+
+  const runConversationOpNow = React.useCallback(
+    async (action: string, scope: OperationRequest["scope"], params?: Record<string, unknown>) => {
+      try {
+        const key =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const op = await api.createOperation({
+          entity: "conversations",
+          action,
+          scope,
+          params,
+          idempotency_key: key,
+        });
+        setWatchOpId(op.id);
+      } catch (e) {
+        toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    [],
+  );
+
+  const archiveConversation = React.useCallback(
+    (c: Conversation) => {
+      void runConversationOpNow(c.archived_at ? "unarchive" : "archive", { mode: "ids", ids: [String(c.id)] });
+    },
+    [runConversationOpNow],
+  );
+  const trashConversation = React.useCallback(
+    (c: Conversation) => {
+      if (selectedId === c.id) selectConversation(null);
+      void runConversationOpNow("trash", { mode: "ids", ids: [String(c.id)] });
+    },
+    [runConversationOpNow, selectedId, selectConversation],
+  );
+  const restoreConversation = React.useCallback(
+    (c: Conversation) => {
+      void runConversationOpNow("restore", { mode: "ids", ids: [String(c.id)] });
+    },
+    [runConversationOpNow],
+  );
+  const purgeConversation = React.useCallback(
+    (c: Conversation) => {
+      if (selectedId === c.id) selectConversation(null);
+      void runConversationOpNow("purge", { mode: "ids", ids: [String(c.id)] });
+    },
+    [runConversationOpNow, selectedId, selectConversation],
+  );
+  const snoozeConversation = React.useCallback(async (c: Conversation) => {
+    try {
+      await api.snoozeConversation(c.id, 24);
+      toast.success(t("Snoozed for 1 day"));
+      void loadConvsRef.current(true);
+    } catch (e) {
+      toast.error(t("Snooze failed: {error}", { error: (e as Error).message }));
+    }
+  }, []);
+  const exportConversation = React.useCallback((c: Conversation) => {
+    void api
+      .downloadConversation(c.id, "md")
+      .catch((e) => toast.error(t("Download failed: {error}", { error: (e as Error).message })));
+  }, []);
+
+  const bulkAction = React.useCallback(
+    (action: string) => {
+      const scope: OperationRequest["scope"] = selectionFilter
+        ? { mode: "filter", filter: buildFilter() }
+        : { mode: "ids", ids: [...selectedConversationIds].map(String) };
+      if (scope.mode === "ids" && (scope.ids?.length ?? 0) === 0) {
+        toast.error(t("Select at least one conversation"));
+        return;
+      }
+      setPreviewRequest({ entity: "conversations", action, scope });
+      setPreviewOpen(true);
+    },
+    [selectionFilter, buildFilter, selectedConversationIds],
+  );
+
+  const selectAllMatching = React.useCallback(async () => {
+    try {
+      const r = await api.resolveSelection({ entity: "conversations", filter: buildFilter() });
+      setSelectionFilter({ matched: r.total });
+    } catch (e) {
+      toast.error(t("Could not resolve selection: {error}", { error: (e as Error).message }));
+    }
+  }, [buildFilter]);
+
+  const togglePinned = React.useCallback(async (conversation: Conversation) => {
+    const pinned = conversationIsPinned(conversation);
+    try {
+      await api.pinConversation(conversation.id, !pinned);
+      void loadConvsRef.current(true);
+    } catch (e) {
+      const error = (e as Error).message;
+      toast.error(pinned ? t("Failed to unpin: {error}", { error }) : t("Failed to pin: {error}", { error }));
+    }
+  }, []);
+
+  const startRename = React.useCallback((c: Conversation) => {
+    dispatch({ type: "renameChanged", patch: { id: c.id, text: c.title || "" } });
+  }, []);
+  const setRenameText = React.useCallback((text: string) => dispatch({ type: "renameChanged", patch: { text } }), []);
+  const commitRename = React.useCallback(async (id: number, value: string) => {
+    const title = value.trim();
+    dispatch({ type: "renameChanged", patch: { id: null } });
+    if (!title) return;
+    try {
+      await api.renameConversation(id, title);
+      void loadConvsRef.current(true);
+    } catch (e) {
+      toast.error(t("Rename failed: {error}", { error: (e as Error).message }));
+    }
+  }, []);
+  const cancelRename = React.useCallback(() => dispatch({ type: "renameChanged", patch: { id: null } }), []);
+
   const del = React.useCallback(
     async (id: number) => {
       try {
@@ -2219,91 +3143,252 @@ export default function ChatPage() {
         cachedHistoryByConv.delete(id);
         setSelectedId((current) => (current === id ? null : current));
         dispatch({ type: "conversationDeleted", id });
-        void reloadConvs();
+        void loadConvsRef.current(true);
       } catch (e) {
         toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
       }
     },
-    [reloadConvs, setSelectedId],
+    [setSelectedId],
   );
 
-  async function deleteSelectedConversations() {
-    const ids = [...selectedConversationIds];
-    if (ids.length === 0 || bulkDeleting) return;
-    dispatch({ type: "request/started", key: "bulkDelete" });
-    const deleted = new Set<number>();
-    const failed: { id: number; error: string }[] = [];
+  // ---- Triage (Tidy up) ----
+  const openTriage = React.useCallback(async () => {
+    setTriageOpen(true);
+    setTriageRun(null);
+    setTriageItems([]);
+    setTriageSelected(new Set());
     try {
-      for (let offset = 0; offset < ids.length; offset += 100) {
-        const result = await api.deleteConversations(ids.slice(offset, offset + 100));
-        for (const item of result.items) {
-          if (item.ok) {
-            deleted.add(item.id);
-            cachedHistoryByConv.delete(item.id);
-          } else {
-            failed.push({ id: item.id, error: item.error ?? t("conversation not found") });
-          }
-        }
+      const run = await api.triagePropose({ filter: buildFilter(), max_items: 100 });
+      setTriageRun(run);
+    } catch (e) {
+      toast.error(t("Triage failed to start: {error}", { error: (e as Error).message }));
+    }
+  }, [buildFilter]);
+
+  const triageRunId = triageRun?.id ?? null;
+  const triageRunStatus = triageRun?.status ?? "";
+  React.useEffect(() => {
+    if (!triageOpen || !triageRunId || triageRunStatus !== "running") return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const r = await api.triageGet(triageRunId);
+        if (!live) return;
+        setTriageRun(r.run);
+        setTriageItems(r.items);
+        if (r.run.status === "running") timer = setTimeout(() => void tick(), 2000);
+      } catch {
+        if (live) timer = setTimeout(() => void tick(), 3000);
       }
-      if (deleted.has(selectedId ?? -1)) selectConversation(null);
-      if (deleted.size > 0) toast.success(t("Deleted {count} conversations", { count: deleted.size }));
-      if (failed.length > 0) {
-        const details = failed
-          .slice(0, 3)
-          .map((item) => `#${item.id} (${item.error})`)
-          .join("; ");
-        toast.error(
-          t("Failed to delete {count} conversations: {details}", {
-            count: failed.length,
-            details: failed.length > 3 ? t("{items} etc.", { items: details }) : details,
-          }),
-        );
-      }
-      // Fully successful → return to the clean list; keep selection mode on if
-      // some failed so the user can retry the remaining ones.
-      dispatch({ type: "bulkDeleteSettled", deleted: [...deleted], allSucceeded: failed.length === 0 });
-      void reloadConvs();
-    } catch (error) {
-      toast.error(t("Bulk delete failed: {error}", { error: (error as Error).message }));
-      void reloadConvs();
+    };
+    void tick();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [triageOpen, triageRunId, triageRunStatus]);
+
+  async function applyTriage(applyAll: boolean) {
+    if (!triageRun || triageBusy) return;
+    setTriageBusy(true);
+    try {
+      const r = await api.triageApply(triageRun.id, applyAll ? { apply_all: true } : { item_ids: [...triageSelected] });
+      toast.success(t("Applied {count} proposals", { count: r.applied }));
+      const refreshed = await api.triageGet(triageRun.id);
+      setTriageRun(refreshed.run);
+      setTriageItems(refreshed.items);
+      setTriageSelected(new Set());
+      void loadConvsRef.current(true);
+    } catch (e) {
+      toast.error(t("Apply failed: {error}", { error: (e as Error).message }));
     } finally {
-      dispatch({ type: "request/finished", key: "bulkDelete" });
+      setTriageBusy(false);
     }
   }
 
-  const togglePinned = React.useCallback(
-    async (conversation: Conversation) => {
-      const pinned = conversationIsPinned(conversation);
-      try {
-        await api.pinConversation(conversation.id, !pinned);
-        void reloadConvs();
-      } catch (e) {
-        const error = (e as Error).message;
-        toast.error(pinned ? t("Failed to unpin: {error}", { error }) : t("Failed to pin: {error}", { error }));
+  // ---- Resume queue ----
+  const resumeItem = React.useCallback(
+    (item: ConversationResumeItem) => {
+      selectConversation(item.conversation.id);
+      if (item.recap?.suggested_prompt) {
+        setPrefillByConv((prev) => ({ ...prev, [item.conversation.id]: item.recap!.suggested_prompt }));
       }
     },
-    [reloadConvs],
+    [selectConversation],
+  );
+  const recapItem = React.useCallback(async (item: ConversationResumeItem) => {
+    try {
+      const recap = await api.conversationRecap(item.conversation.id, true);
+      setResumeItems((prev) => prev.map((x) => (x.conversation.id === item.conversation.id ? { ...x, recap } : x)));
+    } catch (e) {
+      toast.error(t("Recap failed: {error}", { error: (e as Error).message }));
+    }
+  }, []);
+  const snoozeResume = React.useCallback(async (item: ConversationResumeItem) => {
+    try {
+      await api.snoozeConversation(item.conversation.id, 24);
+      setResumeItems((prev) => prev.filter((x) => x.conversation.id !== item.conversation.id));
+    } catch (e) {
+      toast.error(t("Snooze failed: {error}", { error: (e as Error).message }));
+    }
+  }, []);
+  const archiveResume = React.useCallback(
+    (item: ConversationResumeItem) => {
+      setResumeItems((prev) => prev.filter((x) => x.conversation.id !== item.conversation.id));
+      void runConversationOpNow("archive", { mode: "ids", ids: [String(item.conversation.id)] });
+    },
+    [runConversationOpNow],
   );
 
-  const startRename = React.useCallback((c: Conversation) => {
-    dispatch({ type: "renameChanged", patch: { id: c.id, text: c.title || "" } });
-  }, []);
-  const setRenameText = React.useCallback((text: string) => dispatch({ type: "renameChanged", patch: { text } }), []);
-  const commitRename = React.useCallback(
-    async (id: number, value: string) => {
-      const title = value.trim();
-      dispatch({ type: "renameChanged", patch: { id: null } });
-      if (!title) return;
-      try {
-        await api.renameConversation(id, title);
-        void reloadConvs();
-      } catch (e) {
-        toast.error(t("Rename failed: {error}", { error: (e as Error).message }));
-      }
+  // ---- Deep search / Ask ----
+  const toggleDeepSearch = React.useCallback(() => {
+    const next = !deepSearchOpen;
+    setDeepSearchOpen(next);
+    if (next && query.trim()) {
+      setSearchLoading(true);
+      api
+        .conversationSearch({ q: query.trim(), agent: agentFilter ?? undefined, limit: 20 })
+        .then((r) => setSearchHits(r.items))
+        .catch(() => setSearchHits([]))
+        .finally(() => setSearchLoading(false));
+    }
+  }, [deepSearchOpen, query, agentFilter]);
+
+  const askQuestion = React.useCallback(async () => {
+    if (!query.trim() || askLoading) return;
+    setAskLoading(true);
+    try {
+      const r = await api.askConversations({ question: query.trim(), agent: agentFilter ?? undefined, limit: 8 });
+      setAskResult({ answer: r.answer, citations: r.citations });
+    } catch (e) {
+      toast.error(t("Ask failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setAskLoading(false);
+    }
+  }, [query, agentFilter, askLoading]);
+
+  const saveCurrentView = React.useCallback(() => {
+    const name = window.prompt(t("Name this view"));
+    if (!name || !name.trim()) return;
+    const entry = { name: name.trim(), view, agent: agentFilter, query };
+    setSavedViews((prev) => {
+      const next = [...prev.filter((v) => v.name !== entry.name), entry];
+      setLocalStorageValue("safeguard.chat.saved-views", JSON.stringify(next));
+      return next;
+    });
+  }, [view, agentFilter, query]);
+
+  const applySavedView = React.useCallback(
+    (sv: { name: string; view: ConversationView; agent: string | null; query: string }) => {
+      dispatch({ type: "viewChanged", view: sv.view });
+      dispatch({ type: "agentFilterChanged", agentFilter: sv.agent });
+      dispatch({ type: "queryChanged", query: sv.query });
+      setSelectionFilter(null);
     },
-    [reloadConvs],
+    [],
   );
-  const cancelRename = React.useCallback(() => dispatch({ type: "renameChanged", patch: { id: null } }), []);
+
+  const deleteSavedView = React.useCallback((name: string) => {
+    setSavedViews((prev) => {
+      const next = prev.filter((v) => v.name !== name);
+      setLocalStorageValue("safeguard.chat.saved-views", JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  // Keyboard flow: / focuses search, j/k moves through conversations, x toggles
+  // selection, Esc clears it. Ignored while typing in a field.
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Search conversations"]');
+        input?.focus();
+        return;
+      }
+      if (event.key === "Escape") {
+        if (selectionFilter) setSelectionFilter(null);
+        if (selectionMode) dispatch({ type: "selectionModeExited" });
+        return;
+      }
+      if (event.key === "j" || event.key === "k") {
+        if (convs.length === 0) return;
+        event.preventDefault();
+        const idx = convs.findIndex((c) => c.id === selectedId);
+        const nextIdx = event.key === "j" ? Math.min(convs.length - 1, idx + 1) : Math.max(0, idx - 1);
+        if (idx === -1) selectConversation(convs[0].id);
+        else if (nextIdx !== idx) selectConversation(convs[nextIdx].id);
+        return;
+      }
+      if (event.key === "x" && selectedId !== null) {
+        event.preventDefault();
+        if (!selectionMode) dispatch({ type: "selectionModeEntered" });
+        dispatch({
+          type: "conversationCheckedChanged",
+          id: selectedId,
+          checked: !selectedConversationIds.has(selectedId),
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [convs, selectedId, selectionMode, selectionFilter, selectedConversationIds, selectConversation]);
+
+  // ---- Branches / Promote ----
+  const openCompare = React.useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      const r = await api.conversationBranches(selectedId);
+      setBranches(r.items);
+      setCompareOpen(true);
+    } catch (e) {
+      toast.error(t("Could not load branches: {error}", { error: (e as Error).message }));
+    }
+  }, [selectedId]);
+
+  const openPromote = React.useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      const r = await api.conversationTaskDraft(selectedId);
+      setPromoteDraft(r.draft);
+      setPromoteOpen(true);
+    } catch (e) {
+      toast.error(t("Could not draft a task: {error}", { error: (e as Error).message }));
+    }
+  }, [selectedId]);
+
+  async function createTaskFromDraft() {
+    if (!promoteDraft || !selectedId || promoteBusy) return;
+    setPromoteBusy(true);
+    try {
+      const task = await api.createTask({
+        name: promoteDraft.name,
+        description: promoteDraft.description,
+        goal: promoteDraft.goal,
+        companyIds: promoteDraft.company_ids,
+        sourceConversationId: selectedId,
+      });
+      toast.success(t("Created task #{id}", { id: task.id }));
+      setPromoteOpen(false);
+      void loadConvsRef.current(true);
+    } catch (e) {
+      toast.error(t("Create task failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setPromoteBusy(false);
+    }
+  }
 
   const headerLeft = (
     <RailToggleButton
@@ -2335,7 +3420,7 @@ export default function ChatPage() {
     filteredConversations,
     pinnedConversations,
     agentGroups,
-    visibleConversationCount,
+    visibleConversationCount: convs.length,
     agentByKey,
     collapsedAgents,
     selectedId,
@@ -2347,22 +3432,66 @@ export default function ChatPage() {
     conversationHeaderChecked,
     conversationCountLabel,
     bulkDeleting,
+    view,
+    query,
+    counts,
+    nextCursor,
+    selectionFilter,
+    deepSearchOpen,
+    searchHits,
+    searchLoading,
+    askResult,
+    askLoading,
+    resumeItems,
+    resumeLoading,
     onNewConversation: () => selectConversation(null),
     onChangeAgentFilter: changeAgentFilter,
+    onChangeView: (next: ConversationView) => {
+      setSelectionFilter(null);
+      dispatch({ type: "viewChanged", view: next });
+    },
+    onChangeQuery: (next: string) => dispatch({ type: "queryChanged", query: next }),
     onToggleAllConversations: toggleAllConversations,
-    onOpenBulkDelete: () => dispatch({ type: "bulkDeleteOpenChanged", open: true }),
     onEnterSelectionMode: () => dispatch({ type: "selectionModeEntered" }),
-    onExitSelectionMode: () => dispatch({ type: "selectionModeExited" }),
+    onExitSelectionMode: () => {
+      setSelectionFilter(null);
+      dispatch({ type: "selectionModeExited" });
+    },
     onSelectConversation: selectConversation,
     onStartRename: startRename,
     onRenameText: setRenameText,
     onCommitRename: commitRename,
     onCancelRename: cancelRename,
     onTogglePinned: togglePinned,
+    onArchive: archiveConversation,
+    onTrash: trashConversation,
+    onRestore: restoreConversation,
+    onPurge: purgeConversation,
+    onSnooze: snoozeConversation,
+    onExport: exportConversation,
     onDelete: del,
     onToggleSelectedForDelete: toggleConversationSelected,
     onToggleAgentCollapsed: toggleAgentCollapsed,
-    onShowMore: () => dispatch({ type: "moreConversationsShown" }),
+    onShowMore: () => void loadConvsRef.current(false),
+    onBulkAction: bulkAction,
+    onOpenTriage: () => void openTriage(),
+    onOpenOperations: () => setOperationsOpen(true),
+    onOpenAiPlan: () => setAiPlanOpen(true),
+    onSelectAllMatching: () => void selectAllMatching(),
+    onClearSelection: () => {
+      setSelectionFilter(null);
+      dispatch({ type: "selection/cleared" });
+    },
+    onToggleDeepSearch: toggleDeepSearch,
+    onAskQuestion: () => void askQuestion(),
+    onResume: resumeItem,
+    onRecap: (item: ConversationResumeItem) => void recapItem(item),
+    onSnoozeResume: (item: ConversationResumeItem) => void snoozeResume(item),
+    onArchiveResume: archiveResume,
+    savedViews,
+    onSaveView: saveCurrentView,
+    onApplySavedView: applySavedView,
+    onDeleteSavedView: deleteSavedView,
   };
 
   const waitingForSelection = selectedId !== null && !convsLoaded;
@@ -2375,13 +3504,25 @@ export default function ChatPage() {
         agents={agents}
         profiles={profiles}
         initial={pendingByConv[selected.id]}
+        prefill={prefillByConv[selected.id]}
         headerLeft={headerLeft}
         headerQuickNew={headerQuickNew}
-        onTitleMaybeChanged={reloadConvs}
-        onConvUpdated={reloadConvs}
+        onTitleMaybeChanged={() => void loadConvsRef.current(true)}
+        onConvUpdated={() => void loadConvsRef.current(true)}
+        onOpenCompare={() => void openCompare()}
+        onOpenPromote={() => void openPromote()}
+        onPrefillConsumed={() =>
+          setPrefillByConv((prev) => {
+            if (!(selected.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[selected.id];
+            return next;
+          })
+        }
         onConversationStarted={(nextConv) => {
           dispatch({ type: "conversationStarted", conversation: nextConv });
           selectConversation(nextConv.id);
+          void loadConvsRef.current(true);
         }}
       />
     );
@@ -2415,12 +3556,9 @@ export default function ChatPage() {
         defaultAgentKey={agentFilter}
         headerLeft={headerLeft}
         onStarted={(c, pending) => {
-          // Insert the new conversation immediately so `selected` resolves to
-          // it on this render (switching to ChatView right away, before the
-          // async reloadConvs lands); reloadConvs then reconciles titles etc.
           dispatch({ type: "conversationStarted", conversation: c, pending });
           setSelectedId(c.id);
-          void reloadConvs();
+          void loadConvsRef.current(true);
         }}
       />
     );
@@ -2433,7 +3571,6 @@ export default function ChatPage() {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:p-3 lg:p-4"
     >
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-card md:rounded-xl md:border">
-        {/* left: collapsible conversation rail on desktop */}
         {!railCollapsed && (
           <aside
             aria-label={t("Conversations")}
@@ -2442,12 +3579,9 @@ export default function ChatPage() {
             <ConversationRail {...railProps} />
           </aside>
         )}
-
-        {/* right: active chat or draft workspace */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{workspace}</div>
       </div>
 
-      {/* mobile & tablet slide-over conversation drawer */}
       <Sheet open={mobileDrawerOpen} onOpenChange={setMobileDrawerOpen}>
         <SheetContent
           side="left"
@@ -2461,34 +3595,256 @@ export default function ChatPage() {
           <ConversationRail {...railProps} inDrawer onCloseDrawer={() => setMobileDrawerOpen(false)} />
         </SheetContent>
       </Sheet>
-      <AlertDialog open={bulkDeleteOpen} onOpenChange={(open) => dispatch({ type: "bulkDeleteOpenChanged", open })}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("Delete {count} selected conversations?", { count: selectedConversationCount })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                "Conversation messages and execution records will be deleted with them. This action cannot be undone.",
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={bulkDeleting}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={bulkDeleting || selectedConversationCount === 0}
-              onClick={(event) => {
-                event.preventDefault();
-                void deleteSelectedConversations();
-              }}
+
+      <BatchPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        request={previewRequest}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionFilter(null);
+          dispatch({ type: "selection/cleared" });
+          dispatch({ type: "selectionModeExited" });
+        }}
+      />
+      <OperationsDrawer
+        open={operationsOpen}
+        onOpenChange={setOperationsOpen}
+        onChanged={() => void loadConvsRef.current(true)}
+      />
+      <AiPlanDialog
+        open={aiPlanOpen}
+        onOpenChange={setAiPlanOpen}
+        context={{ page: "chat", view, agent: agentFilter }}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionFilter(null);
+          dispatch({ type: "selection/cleared" });
+        }}
+      />
+
+      <Sheet open={triageOpen} onOpenChange={setTriageOpen}>
+        <SheetContent side="right" className="flex w-[min(34rem,100vw)] flex-col gap-0 p-0 sm:max-w-none">
+          <SheetHeader className="border-b px-4 py-3">
+            <SheetTitle className="flex items-center gap-2">
+              <SparklesIcon className="size-4 text-primary" /> {t("Tidy up with AI")}
+            </SheetTitle>
+            <SheetDescription>
+              {t("AI proposes reversible archive, rename, pin and tag actions. Nothing changes until you apply.")}
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {!triageRun && (
+              <div className="flex items-center gap-2 py-6 text-muted-foreground text-sm">
+                <Spinner /> {t("Reviewing conversations…")}
+              </div>
+            )}
+            {triageRun && (
+              <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+                <OperationStatusBadge
+                  status={
+                    triageRun.status === "running"
+                      ? "running"
+                      : triageRun.status === "completed"
+                        ? "completed"
+                        : "failed"
+                  }
+                />
+                <span className="text-muted-foreground tabular-nums">
+                  {t("{processed}/{total} reviewed", { processed: triageRun.processed, total: triageRun.total })}
+                </span>
+                {triageRun.error && <span className="text-destructive">{triageRun.error}</span>}
+              </div>
+            )}
+            {triageRun?.status === "completed" && triageItems.length === 0 && (
+              <p className="py-6 text-center text-muted-foreground text-sm">{t("No cleanup proposals.")}</p>
+            )}
+            <div className="space-y-1.5">
+              {triageItems.map((it) => {
+                const conv = convs.find((c) => c.id === it.conversation_id);
+                const checked = triageSelected.has(it.id);
+                return (
+                  <div
+                    key={it.id}
+                    className={cn(
+                      "flex items-start gap-2 rounded-md border p-2 text-xs",
+                      it.applied_at && "opacity-60",
+                    )}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={Boolean(it.applied_at)}
+                      onCheckedChange={(v) => {
+                        setTriageSelected((prev) => {
+                          const next = new Set(prev);
+                          if (v === true) next.add(it.id);
+                          else next.delete(it.id);
+                          return next;
+                        });
+                      }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="secondary" className="text-[10px]">
+                          {it.action}
+                        </Badge>
+                        <span className="truncate font-medium">
+                          {conv?.title || t("Conversation #{id}", { id: it.conversation_id })}
+                        </span>
+                        <span className="text-muted-foreground">{it.confidence}</span>
+                        {it.applied_at && (
+                          <Badge variant="outline" className="text-[9px]">
+                            {t("Applied")}
+                          </Badge>
+                        )}
+                      </div>
+                      {it.payload?.title && <p className="mt-0.5 text-foreground/80">→ {it.payload.title}</p>}
+                      {it.payload?.tags && it.payload.tags.length > 0 && (
+                        <p className="mt-0.5 text-foreground/80">→ {it.payload.tags.join(", ")}</p>
+                      )}
+                      {it.reason && <p className="mt-0.5 text-muted-foreground">{it.reason}</p>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t p-3">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={triageBusy || triageSelected.size === 0}
+              onClick={() => void applyTriage(false)}
             >
-              {bulkDeleting && <Loader2Icon data-icon="inline-start" className="animate-spin" />}
-              {bulkDeleting ? t("Deleting") : t("Confirm delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              {t("Apply selected ({count})", { count: triageSelected.size })}
+            </Button>
+            <Button
+              size="sm"
+              disabled={triageBusy || triageRun?.status !== "completed" || triageItems.length === 0}
+              onClick={() => void applyTriage(true)}
+            >
+              {t("Apply all")}
+            </Button>
+            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setTriageOpen(false)}>
+              {t("Close")}
+            </Button>
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <Dialog open={compareOpen} onOpenChange={setCompareOpen}>
+        <DialogContent className="max-h-[85vh] w-[min(40rem,calc(100vw-1.5rem))] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <GitBranchIcon className="size-4" /> {t("Compare branches")}
+            </DialogTitle>
+            <DialogDescription>
+              {t("Branches share the same root conversation. Open one to continue that line of investigation.")}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            {branches.length === 0 && <p className="text-muted-foreground text-sm">{t("No branches yet.")}</p>}
+            {branches.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => {
+                  selectConversation(b.id);
+                  setCompareOpen(false);
+                }}
+                className={cn(
+                  "block w-full rounded-md border px-3 py-2 text-left text-xs hover:bg-muted/60",
+                  b.id === selectedId && "border-primary/50 bg-primary/5",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate font-medium">{b.title || t("New conversation")}</span>
+                  {b.branch_label && (
+                    <Badge variant="outline" className="text-[9px]">
+                      {b.branch_label}
+                    </Badge>
+                  )}
+                  {b.outcome && (
+                    <Badge variant="secondary" className="text-[9px]">
+                      {outcomeLabel(b.outcome)}
+                    </Badge>
+                  )}
+                  <span className="ml-auto text-muted-foreground">#{b.id}</span>
+                </div>
+                <p className="mt-0.5 line-clamp-2 text-muted-foreground">
+                  {b.last_message_preview || t("No messages yet.")}
+                </p>
+                <div className="mt-0.5 flex items-center gap-2 text-muted-foreground">
+                  <span>{formatRelTime(b.last_activity_at ?? b.updated_at)}</span>
+                  {formatCostMicros(b.cost_micros) && <span>{formatCostMicros(b.cost_micros)}</span>}
+                </div>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={promoteOpen} onOpenChange={setPromoteOpen}>
+        <DialogContent className="max-h-[88vh] w-[min(40rem,calc(100vw-1.5rem))] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <SparklesIcon className="size-4 text-primary" /> {t("Create task from chat")}
+            </DialogTitle>
+            <DialogDescription>
+              {t("Review the AI-drafted task before creating it. The conversation will be linked as provenance.")}
+            </DialogDescription>
+          </DialogHeader>
+          {promoteDraft && (
+            <div className="space-y-2 text-sm">
+              <div className="block space-y-1">
+                <span className="text-muted-foreground text-xs">{t("Name")}</span>
+                <Input
+                  value={promoteDraft.name}
+                  onChange={(e) => setPromoteDraft({ ...promoteDraft, name: e.target.value })}
+                />
+              </div>
+              <div className="block space-y-1">
+                <span className="text-muted-foreground text-xs">{t("Description")}</span>
+                <Textarea
+                  rows={3}
+                  value={promoteDraft.description}
+                  onChange={(e) => setPromoteDraft({ ...promoteDraft, description: e.target.value })}
+                />
+              </div>
+              <div className="block space-y-1">
+                <span className="text-muted-foreground text-xs">{t("Goal")}</span>
+                <Textarea
+                  rows={2}
+                  value={promoteDraft.goal}
+                  onChange={(e) => setPromoteDraft({ ...promoteDraft, goal: e.target.value })}
+                />
+              </div>
+              {promoteDraft.scope_hints?.length > 0 && (
+                <div>
+                  <div className="mb-1 text-muted-foreground text-xs">{t("Scope hints")}</div>
+                  <div className="flex flex-wrap gap-1">
+                    {promoteDraft.scope_hints.map((hint) => (
+                      <Badge key={hint} variant="secondary" className="font-mono text-[10px]">
+                        {hint}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {promoteDraft.notes && <p className="text-muted-foreground text-xs">{promoteDraft.notes}</p>}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPromoteOpen(false)} disabled={promoteBusy}>
+              {t("Cancel")}
+            </Button>
+            <Button onClick={() => void createTaskFromDraft()} disabled={promoteBusy || !promoteDraft}>
+              {promoteBusy ? <Spinner /> : null}
+              {t("Create task")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

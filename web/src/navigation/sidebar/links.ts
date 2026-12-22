@@ -29,7 +29,7 @@ export function isAssetID(id: string) {
 }
 
 export interface NavigationHit {
-  kind: "task" | "finding" | "asset";
+  kind: "task" | "finding" | "asset" | "conversation";
   id: string;
   label: string;
   asset_type?: NewAssetType;
@@ -41,6 +41,7 @@ export function hitHref(item: NavigationHit): string | null {
   if (typeof item.id !== "string" || !/^[\w-]{1,80}$/.test(item.id)) return null;
   if (item.kind === "task") return `/function/tasks/detail?id=${item.id}`;
   if (item.kind === "finding") return `/function/findings/detail?id=${item.id}`;
+  if (item.kind === "conversation") return `/chat?c=${item.id}`;
   if (item.kind === "asset" && item.asset_type && isAssetTab(item.asset_type) && isAssetID(item.id)) {
     return `/function/assets?tab=${item.asset_type}&asset_id=${item.id}`;
   }

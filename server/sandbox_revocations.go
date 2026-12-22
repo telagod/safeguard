@@ -124,6 +124,44 @@ func (s *Server) restorePausedStop(task *Task) error {
 	return e.confirmStopLocked(task.ID, uint64(tid), false)
 }
 
+// watchUnconfirmedStops retries stop confirmation for paused tasks whose
+// previous stop was not acknowledged (runner outage, restart, stale teardown).
+// It only clears the stop barrier; it never resumes a task on its own.
+func (s *Server) watchUnconfirmedStops() {
+	if s == nil || s.m == nil || s.engine == nil || s.ctx == nil {
+		return
+	}
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	lastLog := map[string]time.Time{}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			if s.ctx.Err() != nil || !s.ownsDispatch() {
+				continue
+			}
+			for _, t := range s.m.List() {
+				if !s.engine.StopUnconfirmed(t.ID) || s.engine.IsDeleting(t.ID) {
+					continue
+				}
+				if !t.lifecycleSnapshot().Paused {
+					continue
+				}
+				if err := s.restorePausedStop(t); err != nil {
+					if time.Since(lastLog[t.ID]) > time.Minute {
+						log.Printf("[sandbox] task %s stop still unconfirmed: %v", t.ID, err)
+						lastLog[t.ID] = time.Now()
+					}
+					continue
+				}
+				delete(lastLog, t.ID)
+			}
+		}
+	}
+}
+
 // Revoke the source sandbox and any conversation sandbox using that grant.
 // A plain DELETE, a route 404 or an older revision is not an acknowledgement.
 func (e *Engine) confirmPolicyRevocations(ctx context.Context, taskID string) (bool, error) {

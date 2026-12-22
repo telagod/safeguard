@@ -198,6 +198,7 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 		SELECT `+findingSelectCols+`
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.deleted_at IS NULL
 		ORDER BY f.created_at DESC
 		LIMIT $1`, limit)
 	if err != nil {
@@ -211,21 +212,21 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 // filter on that column". Sort is "severity" (severity desc, then newest) or
 // anything else (newest first).
 type FindingFilter struct {
-	Severity           string // high | medium | low
-	Status             string // pending | false_positive | ignored | resolved
-	ReportState        string // none | submitted | accepted | rejected | duplicate
-	VerificationStatus string // verified | unverified | blocked | not_assessed | false_positive
-	FunnelVerdict      string // unverified | confirmed | rejected | inconclusive | error
-	ValueTier          string // P0 | P1 | P2 | P3
-	VulnClass          string
-	FindingCategory    string
-	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
-	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
-	Sort               string // "severity" | "time"
+	Severity           string `json:"severity"`            // high | medium | low
+	Status             string `json:"status"`              // pending | false_positive | ignored | resolved
+	ReportState        string `json:"report_state"`        // none | submitted | accepted | rejected | duplicate
+	VerificationStatus string `json:"verification_status"` // verified | unverified | blocked | not_assessed | false_positive
+	FunnelVerdict      string `json:"funnel_verdict"`      // unverified | confirmed | rejected | inconclusive | error
+	ValueTier          string `json:"value_tier"`          // P0 | P1 | P2 | P3
+	VulnClass          string `json:"vulnclass"`
+	FindingCategory    string `json:"finding_category"`
+	TaskID             string `json:"task_id"` // task id (in string form; empty/invalid = do not filter by task)
+	Query              string `json:"q"`       // fuzzy search keyword over name/class/summary/evidence/report body
+	Sort               string `json:"sort"`    // "severity" | "time"
 	// AssetScope is a node key of the asset tree (a:<id> / c:<id> / r:<domain> /
 	// __none__); selecting a node means selecting its whole subtree.
 	// Empty = do not filter by asset.
-	AssetScope string
+	AssetScope string `json:"asset_scope"`
 	// Company narrows to one company (the sidebar switcher), independent of
 	// AssetScope so the asset tree keeps it. A finding belongs to company C when
 	// one of its live assets has company_id = C, or, when it has no live asset,
@@ -233,7 +234,7 @@ type FindingFilter struct {
 	// no live asset and no such task scope shows only under "all companies".
 	// A company id that does not exist, or is not a number, matches nothing.
 	// Empty = do not filter by company. An AssetScope of c:<id> means the same.
-	Company string
+	Company string `json:"company"`
 
 	// The three below are resolved from AssetScope by applyAssetScope; callers
 	// do not set them.
@@ -245,6 +246,14 @@ type FindingFilter struct {
 	companyID       int64   // > 0 once resolved to an existing company
 	companyAssetIDs []int64 // the assets that company owns
 	companyMiss     bool    // unknown or non-numeric company → result is always empty
+
+	// IncludeDeleted includes findings in Trash. Normal list/stats queries leave
+	// it false so soft-deleted rows stay hidden until restored.
+	IncludeDeleted bool `json:"include_deleted"`
+	// ExcludeNoise hides false positives and findings that lost value (ignored,
+	// duplicate, fixed/resolved, verification false_positive, funnel rejected)
+	// from the default Findings list. Explicit noise filters turn it off.
+	ExcludeNoise bool `json:"exclude_noise"`
 }
 
 // FindingUnassignedTask is the task filter sentinel for findings whose task is
@@ -258,6 +267,14 @@ const FindingUnassignedTask = "__unassigned__"
 func (f FindingFilter) where() (string, []any) {
 	var conds []string
 	var args []any
+	if !f.IncludeDeleted {
+		conds = append(conds, "f.deleted_at IS NULL")
+	}
+	if f.ExcludeNoise {
+		conds = append(conds, `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved')
+			AND COALESCE(f.verification_status,'') <> 'false_positive'
+			AND COALESCE(f.funnel_verdict,'') <> 'rejected'`)
+	}
 	add := func(col, val string) {
 		if val == "" {
 			return
@@ -639,7 +656,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		q = `SELECT ` + cols + `
 			FROM findings f
 			LEFT JOIN tasks t ON f.task_id = t.id
-			WHERE f.id IN (` + strings.Join(ph, ",") + `)
+			WHERE f.deleted_at IS NULL AND f.id IN (` + strings.Join(ph, ",") + `)
 			` + order
 	} else {
 		scoped, err := d.applyAssetScope(f)
@@ -730,7 +747,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	for _, c := range OrderedFindingCategories {
 		st.ByCategory[c] = 0
 	}
-	f, err := d.resolveCompany(FindingFilter{Company: company})
+	f, err := d.resolveCompany(FindingFilter{Company: company, ExcludeNoise: true})
 	if err != nil {
 		return nil, err
 	}
@@ -853,7 +870,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
-		WHERE f.id = $1`, id).Scan(
+		WHERE f.id = $1 AND f.deleted_at IS NULL`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
@@ -907,6 +924,134 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 		d.InvalidateLootFunnelCache()
 	}
 	return
+}
+
+// SoftDeleteFindings moves findings to Trash. The originating exploration node
+// is left intact so restore is lossless; PurgeFindings removes it later.
+func (d *DB) SoftDeleteFindings(ids []int64, actor string, purgeAfter time.Time) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	rows, err := d.Query(`UPDATE findings
+SET deleted_at = COALESCE(deleted_at, now()), deleted_by = $2, purge_after = COALESCE(purge_after, $3)
+WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL RETURNING id`, ids, actor, purgeAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		d.InvalidateLootFunnelCache()
+	}
+	return out, nil
+}
+
+// RestoreFindings restores soft-deleted findings from Trash.
+func (d *DB) RestoreFindings(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	rows, err := d.Query(`UPDATE findings SET deleted_at = NULL, deleted_by = '', purge_after = NULL
+WHERE id = ANY($1::bigint[]) AND deleted_at IS NOT NULL RETURNING id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		d.InvalidateLootFunnelCache()
+	}
+	return out, nil
+}
+
+// PurgeFindings permanently deletes trashed findings and their exploration
+// finding nodes, matching DeleteFinding's cascade semantics.
+func (d *DB) PurgeFindings(ids []int64) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	var n int64
+	err := d.WithEvidenceTx(context.Background(), func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
+				if errors.Is(err, ErrFindingNotFound) {
+					continue
+				}
+				return err
+			}
+			var nodeID sql.NullInt64
+			if err := tx.QueryRow(`DELETE FROM findings WHERE id=$1 AND deleted_at IS NOT NULL RETURNING node_id`, id).Scan(&nodeID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return err
+			}
+			if nodeID.Valid {
+				if _, err := tx.Exec(`DELETE FROM exploration_nodes WHERE id=$1 AND kind='finding'`, nodeID.Int64); err != nil {
+					return err
+				}
+			}
+			n++
+		}
+		return nil
+	})
+	if err == nil && n > 0 {
+		d.InvalidateLootFunnelCache()
+	}
+	return n, err
+}
+
+// ListDeletedFindings returns trashed findings newest first for the Trash view.
+func (d *DB) ListDeletedFindings(limit int) ([]*DBFinding, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := d.Query(`SELECT `+findingSelectCols+`
+FROM findings f LEFT JOIN tasks t ON f.task_id = t.id
+WHERE f.deleted_at IS NOT NULL ORDER BY f.deleted_at DESC, f.id DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFindings(rows)
+}
+
+// PurgeExpiredFindings returns trashed findings whose retention deadline passed.
+func (d *DB) PurgeExpiredFindings(now time.Time) ([]int64, error) {
+	rows, err := d.Query(`SELECT id FROM findings WHERE deleted_at IS NOT NULL AND purge_after IS NOT NULL AND purge_after <= $1`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // DeleteFindingsByTask removes all findings rows of a task. The originating
@@ -1338,4 +1483,30 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		out[nid] = q
 	}
 	return out, rows.Err()
+}
+
+// GetFindingsByIDs returns findings for the given ids. IncludeDeleted lets the
+// Trash/restore flows see soft-deleted rows.
+func (d *DB) GetFindingsByIDs(ids []int64, includeDeleted bool) ([]*DBFinding, error) {
+	if len(ids) == 0 {
+		return []*DBFinding{}, nil
+	}
+	ph := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		ph[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = id
+	}
+	q := `SELECT ` + findingSelectCols + ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id
+WHERE f.id IN (` + strings.Join(ph, ",") + `)`
+	if !includeDeleted {
+		q += ` AND f.deleted_at IS NULL`
+	}
+	q += ` ORDER BY f.created_at DESC`
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanFindings(rows)
 }

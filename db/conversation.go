@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -66,22 +67,85 @@ type Conversation struct {
 	TargetGate        bool   `json:"target_gate"`
 	FindingID         *int64 `json:"finding_id,omitempty"`
 	FindingContextKey string `json:"finding_context_key,omitempty"`
+
+	// Inbox / lifecycle / triage fields (migration 0066).
+	LastActivityAt        *time.Time `json:"last_activity_at,omitempty"`
+	LastActivityID        int64      `json:"last_activity_id,omitempty"`
+	LastActivityKind      string     `json:"last_activity_kind,omitempty"`
+	LastActivityError     bool       `json:"last_activity_error,omitempty"`
+	LastMessagePreview    string     `json:"last_message_preview,omitempty"`
+	LastReadActivityID    int64      `json:"last_read_activity_id,omitempty"`
+	TurnCount             int        `json:"turn_count"`
+	ErrorCount            int        `json:"error_count"`
+	TotalInputTokens      int64      `json:"total_input_tokens"`
+	TotalOutputTokens     int64      `json:"total_output_tokens"`
+	TotalCacheReadTokens  int64      `json:"total_cache_read_tokens"`
+	TotalCacheWriteTokens int64      `json:"total_cache_write_tokens"`
+	CostMicros            int64      `json:"cost_micros"`
+	Outcome               string     `json:"outcome,omitempty"`
+	OutcomeSummary        string     `json:"outcome_summary,omitempty"`
+	OutcomeNextSteps      string     `json:"outcome_next_steps,omitempty"`
+	OutcomeTags           []string   `json:"outcome_tags,omitempty"`
+	OutcomeAnalyzedAt     *time.Time `json:"outcome_analyzed_at,omitempty"`
+	OutcomeCursor         int64      `json:"outcome_cursor,omitempty"`
+	ArchivedAt            *time.Time `json:"archived_at,omitempty"`
+	DeletedAt             *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy             string     `json:"deleted_by,omitempty"`
+	PurgeAfter            *time.Time `json:"purge_after,omitempty"`
+	SnoozedUntil          *time.Time `json:"snoozed_until,omitempty"`
+	ParentConversationID  *int64     `json:"parent_conversation_id,omitempty"`
+	BranchFromActivityID  *int64     `json:"branch_from_activity_id,omitempty"`
+	BranchLabel           string     `json:"branch_label,omitempty"`
+	BranchRootID          *int64     `json:"branch_root_id,omitempty"`
+	TaskID                *int64     `json:"task_id,omitempty"`
+	MergedIntoID          *int64     `json:"merged_into_id,omitempty"`
+	TitleSource           string     `json:"title_source,omitempty"`
+	LastRunStatus         string     `json:"last_run_status,omitempty"`
+	LastRunError          string     `json:"last_run_error,omitempty"`
+
+	// Running is filled by the server from the in-memory chatBusy map.
+	Running bool `json:"running,omitempty"`
 }
 
 // ConversationPatch updates only the fields whose pointers are non-nil.
 type ConversationPatch struct {
-	Title      *string
-	Pinned     *bool
-	TargetGate *bool
+	Title            *string
+	Pinned           *bool
+	TargetGate       *bool
+	Archived         *bool
+	Tags             *[]string
+	Outcome          *string
+	OutcomeSummary   *string
+	OutcomeNextSteps *string
+	BranchLabel      *string
+	SnoozedUntil     *time.Time
+	TitleSource      *string
+	TaskID           *int64
 }
 
-const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, finding_id, COALESCE(finding_context_key, '')`
+const convCols = `id, agent_key, title, llm_profile_id, pinned_at, created_at, updated_at, target_gate, finding_id, COALESCE(finding_context_key, ''),
+last_activity_at, last_activity_id, COALESCE(last_activity_kind,''), last_activity_error, COALESCE(last_message_preview,''), last_read_activity_id, turn_count, error_count,
+total_input_tokens, total_output_tokens, total_cache_read_tokens, total_cache_write_tokens, cost_micros,
+COALESCE(outcome,''), COALESCE(outcome_summary,''), COALESCE(outcome_next_steps,''), COALESCE(array_to_json(outcome_tags)::text,'[]'), outcome_analyzed_at, outcome_cursor,
+archived_at, deleted_at, COALESCE(deleted_by,''), purge_after, snoozed_until,
+parent_conversation_id, branch_from_activity_id, COALESCE(branch_label,''), branch_root_id, task_id, merged_into_id,
+COALESCE(title_source,''), COALESCE(last_run_status,''), COALESCE(last_run_error,'')`
 
 func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 	var c Conversation
-	var pinnedAt sql.NullTime
-	var findingID sql.NullInt64
-	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &findingID, &c.FindingContextKey)
+	var pinnedAt, lastActivityAt, outcomeAnalyzedAt, archivedAt, deletedAt, purgeAfter, snoozedUntil sql.NullTime
+	var findingID, parentID, branchFromID, branchRootID, taskID, mergedIntoID sql.NullInt64
+	var tagsRaw string
+	err := row.Scan(&c.ID, &c.AgentKey, &c.Title, &c.LLMProfileID, &pinnedAt, &c.CreatedAt, &c.UpdatedAt, &c.TargetGate, &findingID, &c.FindingContextKey,
+		&lastActivityAt, &c.LastActivityID, &c.LastActivityKind, &c.LastActivityError, &c.LastMessagePreview, &c.LastReadActivityID, &c.TurnCount, &c.ErrorCount,
+		&c.TotalInputTokens, &c.TotalOutputTokens, &c.TotalCacheReadTokens, &c.TotalCacheWriteTokens, &c.CostMicros,
+		&c.Outcome, &c.OutcomeSummary, &c.OutcomeNextSteps, &tagsRaw, &outcomeAnalyzedAt, &c.OutcomeCursor,
+		&archivedAt, &deletedAt, &c.DeletedBy, &purgeAfter, &snoozedUntil,
+		&parentID, &branchFromID, &c.BranchLabel, &branchRootID, &taskID, &mergedIntoID,
+		&c.TitleSource, &c.LastRunStatus, &c.LastRunError)
+	if err != nil {
+		return c, err
+	}
 	if pinnedAt.Valid {
 		c.Pinned = true
 		c.PinnedAt = &pinnedAt.Time
@@ -90,7 +154,48 @@ func scanConv(row interface{ Scan(...any) error }) (Conversation, error) {
 		v := findingID.Int64
 		c.FindingID = &v
 	}
-	return c, err
+	if lastActivityAt.Valid {
+		c.LastActivityAt = &lastActivityAt.Time
+	}
+	if outcomeAnalyzedAt.Valid {
+		c.OutcomeAnalyzedAt = &outcomeAnalyzedAt.Time
+	}
+	if archivedAt.Valid {
+		c.ArchivedAt = &archivedAt.Time
+	}
+	if deletedAt.Valid {
+		c.DeletedAt = &deletedAt.Time
+	}
+	if purgeAfter.Valid {
+		c.PurgeAfter = &purgeAfter.Time
+	}
+	if snoozedUntil.Valid {
+		c.SnoozedUntil = &snoozedUntil.Time
+	}
+	if parentID.Valid {
+		v := parentID.Int64
+		c.ParentConversationID = &v
+	}
+	if branchFromID.Valid {
+		v := branchFromID.Int64
+		c.BranchFromActivityID = &v
+	}
+	if branchRootID.Valid {
+		v := branchRootID.Int64
+		c.BranchRootID = &v
+	}
+	if taskID.Valid {
+		v := taskID.Int64
+		c.TaskID = &v
+	}
+	if mergedIntoID.Valid {
+		v := mergedIntoID.Int64
+		c.MergedIntoID = &v
+	}
+	if tagsRaw != "" {
+		_ = json.Unmarshal([]byte(tagsRaw), &c.OutcomeTags)
+	}
+	return c, nil
 }
 
 // CreateConversation opens a new chat thread for agentKey with an initial title.
@@ -189,9 +294,13 @@ func (d *DB) GetConversation(id int64) (*Conversation, error) {
 	return &c, nil
 }
 
-// UpdateConversation applies a partial title/pin/target-gate mutation and returns the updated
-// row. Pinning an already-pinned conversation preserves its original pin order.
+// UpdateConversation applies a partial mutation and returns the updated row.
+// Pinning an already-pinned conversation preserves its original pin order.
 func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversation, error) {
+	var tags any
+	if patch.Tags != nil {
+		tags = *patch.Tags
+	}
 	c, err := scanConv(d.QueryRow(`UPDATE conversations SET
 	title = CASE WHEN $2::boolean THEN $3 ELSE title END,
 	pinned_at = CASE
@@ -199,9 +308,33 @@ func (d *DB) UpdateConversation(id int64, patch ConversationPatch) (*Conversatio
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
 	END,
-	target_gate = CASE WHEN $5::boolean THEN $6 ELSE target_gate END
+	target_gate = CASE WHEN $5::boolean THEN $6 ELSE target_gate END,
+	archived_at = CASE
+		WHEN $7::boolean IS NULL THEN archived_at
+		WHEN $7::boolean THEN COALESCE(archived_at, now())
+		ELSE NULL
+	END,
+	outcome_tags = CASE WHEN $8::boolean THEN $9::text[] ELSE outcome_tags END,
+	outcome = CASE WHEN $10::boolean THEN $11 ELSE outcome END,
+	outcome_summary = CASE WHEN $12::boolean THEN $13 ELSE outcome_summary END,
+	outcome_next_steps = CASE WHEN $14::boolean THEN $15 ELSE outcome_next_steps END,
+	branch_label = CASE WHEN $16::boolean THEN $17 ELSE branch_label END,
+	snoozed_until = CASE WHEN $18::boolean THEN $19::timestamptz ELSE snoozed_until END,
+	title_source = CASE WHEN $20::boolean THEN $21 ELSE title_source END,
+	task_id = CASE WHEN $22::boolean THEN $23::bigint ELSE task_id END
 WHERE id=$1
-RETURNING `+convCols, id, patch.Title != nil, patch.Title, patch.Pinned, patch.TargetGate != nil, patch.TargetGate))
+RETURNING `+convCols, id,
+		patch.Title != nil, patch.Title,
+		patch.Pinned, patch.TargetGate != nil, patch.TargetGate,
+		patch.Archived, patch.Tags != nil, tags,
+		patch.Outcome != nil, patch.Outcome,
+		patch.OutcomeSummary != nil, patch.OutcomeSummary,
+		patch.OutcomeNextSteps != nil, patch.OutcomeNextSteps,
+		patch.BranchLabel != nil, patch.BranchLabel,
+		patch.SnoozedUntil != nil, patch.SnoozedUntil,
+		patch.TitleSource != nil, patch.TitleSource,
+		patch.TaskID != nil, patch.TaskID,
+	))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

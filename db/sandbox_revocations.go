@@ -184,3 +184,14 @@ func (d *DB) PausedSandboxReceipt(ctx context.Context, id int64) (bool, error) {
 	}
 	return confirmed, nil
 }
+
+// ClearSandboxTeardowns removes stale delete/archive holds for one task after
+// its sandbox stop has been confirmed. Callers must verify no delete/archive is
+// currently active and no policy revocation is still pending.
+func (d *DB) ClearSandboxTeardowns(ctx context.Context, taskID int64) error {
+	if taskID <= 0 {
+		return nil
+	}
+	_, err := d.ExecContext(ctx, `DELETE FROM sandbox_teardowns WHERE task_id=$1`, taskID)
+	return err
+}

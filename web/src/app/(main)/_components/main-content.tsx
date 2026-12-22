@@ -1,9 +1,10 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
+import { AiPlanDialog } from "@/components/batch/ai-plan-dialog";
 import { InstallPwaButton } from "@/components/pwa/install-pwa-button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -30,11 +31,18 @@ function isFullBleed(pathname: string) {
 
 export function MainContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const [aiPlanOpen, setAiPlanOpen] = useState(false);
+  useEffect(() => {
+    const onPlan = () => setAiPlanOpen(true);
+    window.addEventListener("safeguard:ai-plan", onPlan);
+    return () => window.removeEventListener("safeguard:ai-plan", onPlan);
+  }, []);
   if (isFullBleed(pathname)) {
     return (
       <>
         <SearchDialog hideTrigger />
         {children}
+        <AiPlanDialog open={aiPlanOpen} onOpenChange={setAiPlanOpen} context={{ page: pathname }} />
       </>
     );
   }
@@ -72,6 +80,7 @@ export function MainContent({ children }: { children: ReactNode }) {
       >
         {children}
       </div>
+      <AiPlanDialog open={aiPlanOpen} onOpenChange={setAiPlanOpen} context={{ page: pathname }} />
     </>
   );
 }

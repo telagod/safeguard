@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -65,6 +66,18 @@ func TestTaskScopeDescriptionUpgrade(t *testing.T) {
 	desc2, upd2 := snapshot()
 	if desc2 != desc1 || !upd2.Equal(upd1) {
 		t.Fatalf("second run changed the row: %q %v -> %q %v", desc1, upd1, desc2, upd2)
+	}
+	// The one-time low-frequency trim removes add_task_scope from the planner's
+	// default bindings; bind it explicitly for this resolution check (cleanup
+	// restores the original row).
+	var boundAgents []string
+	_ = json.Unmarshal(bindings, &boundAgents)
+	if !slices.Contains(boundAgents, "planner") {
+		boundAgents = append(boundAgents, "planner")
+	}
+	bound, _ := json.Marshal(boundAgents)
+	if err := pg.UpdateTool("add_task_scope", want, old.Schema, bound, true); err != nil {
+		t.Fatal(err)
 	}
 	if got := resolvedTaskScopeDescription(t); got != want {
 		t.Fatalf("ToolResolve serves %q, want the new description", got)

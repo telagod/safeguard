@@ -2878,3 +2878,85 @@ func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) erro
 	_, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
 	return err
 }
+
+// ActivitySearchHit is one task-session search match.
+type ActivitySearchHit struct {
+	ID        int64     `json:"id"`
+	NodeID    *int64    `json:"node_id,omitempty"`
+	Worker    string    `json:"worker"`
+	Kind      string    `json:"kind"`
+	Tool      string    `json:"tool"`
+	IsError   bool      `json:"is_error"`
+	Summary   string    `json:"summary"`
+	Snippet   string    `json:"snippet"`
+	MainSeg   *int      `json:"main_seg,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// SearchActivity searches one task's activity summaries and details across all
+// sessions. roles optionally narrows by worker (mainagent, planner, worker).
+func (s *ExplorationStore) SearchActivity(query string, roles []string, cursor int64, limit int) ([]ActivitySearchHit, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ActivitySearchHit{}, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+	args := []any{s.expID, "%" + escaped + "%"}
+	conds := []string{`exploration_id=$1`, `kind NOT IN ('thinking','usage')`,
+		`(COALESCE(summary,'') ILIKE $2 ESCAPE '\' OR COALESCE(detail,'') ILIKE $2 ESCAPE '\')`}
+	if len(roles) > 0 {
+		args = append(args, roles)
+		conds = append(conds, fmt.Sprintf("worker = ANY($%d::text[])", len(args)))
+	}
+	if cursor > 0 {
+		args = append(args, cursor)
+		conds = append(conds, fmt.Sprintf("id < $%d", len(args)))
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error,
+COALESCE(summary,''), COALESCE(detail,''), main_seg, created_at
+FROM activity WHERE `+strings.Join(conds, " AND ")+` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ActivitySearchHit{}
+	for rows.Next() {
+		var h ActivitySearchHit
+		var detail string
+		if err := rows.Scan(&h.ID, &h.NodeID, &h.Worker, &h.Kind, &h.Tool, &h.IsError, &h.Summary, &detail, &h.MainSeg, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		h.Snippet = searchSnippet(h.Summary, detail, query)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// ActivityAllForExport returns every non-reasoning activity of the exploration
+// in ascending order for transcript export.
+func (s *ExplorationStore) ActivityAllForExport(limit int) ([]Activity, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 5000
+	}
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error,
+COALESCE(summary,''), COALESCE(detail,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg
+FROM activity WHERE exploration_id=$1 AND kind NOT IN ('thinking','usage') ORDER BY id ASC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Activity{}
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Detail, &a.Metadata, &a.CreatedAt,
+			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

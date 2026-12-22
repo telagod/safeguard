@@ -37,7 +37,7 @@ SELECT kind, id::text, label, asset_type FROM (
  UNION ALL
  (SELECT 'finding', f.id, left(COALESCE(NULLIF(f.name,''), f.vulnclass), 160), ''
   FROM findings f
-  WHERE (f.id=$2 OR ($1<>'' AND (
+  WHERE f.deleted_at IS NULL AND (f.id=$2 OR ($1<>'' AND (
       strpos(lower(left(f.name, 160)), $1)>0 OR strpos(lower(left(f.vulnclass, 160)), $1)>0
     )))
     AND ($3=0 OR EXISTS (
@@ -67,6 +67,22 @@ SELECT kind, id::text, label, asset_type FROM (
       OR strpos(lower(left(a.ip, 64)), $1)>0 OR strpos(lower(left(a.domain, 160)), $1)>0
     )))
   ORDER BY (a.id=$2) DESC, a.id DESC LIMIT 4)
+ UNION ALL
+ (SELECT 'conversation', c.id, left(COALESCE(NULLIF(c.title,''), 'Conversation #'||c.id), 160), ''
+  FROM conversations c
+  WHERE c.deleted_at IS NULL
+    AND (c.id=$2 OR ($1<>'' AND (
+      strpos(lower(left(c.title, 160)), $1)>0
+      OR strpos(lower(left(c.last_message_preview, 240)), $1)>0
+      OR EXISTS (
+        SELECT 1 FROM conversation_search s
+        WHERE s.conversation_id=c.id
+          AND (s.search @@ plainto_tsquery('simple', $1)
+               OR strpos(lower(COALESCE(s.summary,'')), $1)>0
+               OR strpos(lower(COALESCE(s.detail_text,'')), $1)>0)
+      )
+    )))
+  ORDER BY (c.id=$2) DESC, c.last_activity_at DESC NULLS LAST, c.id DESC LIMIT 4)
 ) hits ORDER BY (hits.id=$2) DESC, hits.id DESC, kind`
 
 func (s *Server) navigationSearch(w http.ResponseWriter, r *http.Request) {

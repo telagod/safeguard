@@ -6,7 +6,6 @@ import Link from "next/link";
 
 import {
   ArrowUpRight,
-  ChevronDown,
   CircleAlert,
   ClipboardCheck,
   Gauge,
@@ -55,21 +54,21 @@ function Metric({
       prefetch={false}
       href={href}
       title={snapshotLabel(read)}
-      className="group flex min-w-0 flex-col gap-1.5 bg-card px-3 py-3 hover:bg-muted/50 focus-visible:z-10 sm:px-4"
+      className="group flex min-w-0 flex-col gap-0.5 bg-card px-2.5 py-2 hover:bg-muted/50 focus-visible:z-10"
     >
-      <div className="flex items-center gap-1.5 text-muted-foreground text-xs">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Icon className="size-3.5 shrink-0" aria-hidden="true" /> {title}
         <ArrowUpRight
-          className="ml-auto size-3.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+          className="ml-auto size-3 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           aria-hidden="true"
         />
       </div>
-      <strong className="font-semibold text-2xl tabular-nums tracking-tight">
+      <strong className="font-semibold text-xl tabular-nums leading-tight tracking-tight">
         {read.error ? "—" : (value?.toLocaleString() ?? "—")}
       </strong>
       <div
         className={cn(
-          "flex flex-wrap gap-x-2 gap-y-0.5 text-muted-foreground text-xs",
+          "flex flex-wrap gap-x-2 gap-y-0 text-[11px] text-muted-foreground",
           read.error && "text-destructive",
         )}
       >
@@ -86,14 +85,12 @@ export default function DashboardPage() {
   const taskRead = useSnapshot(scope, (signal) => api.taskPreview(company, signal));
   const findingRead = useSnapshot(scope, (signal) => api.findingPreview(company, signal));
   const totals = useSnapshot(scope, (signal) => api.findingStats(company, signal));
-  // Only approvals are global. Do not transfer system settings to render a list of tasks.
   const queue = useApprovalQueue();
   const assetRead = useSnapshot(
     scope,
     (signal) => api.assetCategorySummary(company !== undefined ? Number(company) : undefined, signal),
     30000,
   );
-  const [showDiagnostics, setShowDiagnostics] = React.useState(false);
   const { attention, count, recent } = React.useMemo(
     () => summarizeTasks(taskRead.value?.tasks ?? []),
     [taskRead.value],
@@ -107,16 +104,17 @@ export default function DashboardPage() {
   const refresh = () => Promise.all(reads.map((read) => read.refresh()));
   const hasRequests = pending && pending.length > 0;
   const hasAttention = attention.length > 0;
+
   return (
-    <div className="flex min-w-0 flex-col gap-4 pb-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-3 lg:overflow-hidden lg:pb-0">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h1 className="font-semibold text-xl tracking-tight">{t("Workbench")}</h1>
-          <p className="mt-1 truncate text-muted-foreground text-xs">
+          <h1 className="font-semibold text-lg leading-tight tracking-tight">{t("Workbench")}</h1>
+          <p className="truncate text-[11px] text-muted-foreground">
             {company ? companyName || t("Company #{id}", { id: company }) : t("All companies")}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <Button
             size="icon-sm"
             variant="outline"
@@ -126,7 +124,7 @@ export default function DashboardPage() {
             title={t("Refresh")}
             aria-label={t("Refresh")}
           >
-            <RefreshCw className={cn("size-4", refreshing && "motion-safe:animate-spin")} />
+            <RefreshCw className={cn("size-3.5", refreshing && "motion-safe:animate-spin")} />
           </Button>
           <Button size="sm" asChild>
             <Link prefetch={false} href="/function/tasks?create=1">
@@ -140,7 +138,7 @@ export default function DashboardPage() {
       {failed && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-destructive text-sm"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 px-3 py-1.5 text-destructive text-xs"
         >
           {t("Some data could not be refreshed. Check the last update before acting.")}
           <Button size="xs" variant="outline" onClick={() => void refresh()} disabled={refreshing}>
@@ -149,25 +147,25 @@ export default function DashboardPage() {
         </div>
       )}
       {taskRead.value && !taskRead.error && taskRead.value.tasks.length === 0 && (
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border p-4 text-sm">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border px-3 py-1.5 text-xs">
           <span className="font-medium">{t("Before your first task")}</span>
           <Link prefetch={false} className="inline-flex items-center gap-1 hover:underline" href="/system/llm">
-            {t("Model profiles")} <ArrowUpRight className="size-3.5" />
+            {t("Model profiles")} <ArrowUpRight className="size-3" />
           </Link>
           <Link
             prefetch={false}
             className="inline-flex items-center gap-1 hover:underline"
             href="/system/settings#traffic"
           >
-            {t("Traffic capture")} <ArrowUpRight className="size-3.5" />
+            {t("Traffic capture")} <ArrowUpRight className="size-3" />
           </Link>
           <Link prefetch={false} className="inline-flex items-center gap-1 hover:underline" href="/system/intercept">
-            {t("Interception Rules")} <ArrowUpRight className="size-3.5" />
+            {t("Interception Rules")} <ArrowUpRight className="size-3" />
           </Link>
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border xl:grid-cols-4">
+      <div className="grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
         <Metric
           href={approvalsHref}
           title={t("Pending approvals")}
@@ -215,20 +213,25 @@ export default function DashboardPage() {
         </Metric>
       </div>
 
-      {(hasRequests || hasAttention) && (
-        <div className={cn("grid min-w-0 gap-4", hasRequests && hasAttention && "xl:grid-cols-2")}>
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 lg:grid-cols-2 xl:grid-cols-12">
+        <div className="flex min-h-0 flex-col gap-2 xl:col-span-4">
           {hasRequests && (
-            <ListSection title={`${t("Pending approvals")} · ${t("All companies")}`} href={approvalsHref} read={queue}>
+            <ListSection
+              title={`${t("Pending approvals")} · ${t("All companies")}`}
+              href={approvalsHref}
+              read={queue}
+              className="max-h-48 shrink-0"
+            >
               {pending.slice(0, 3).map((row) => (
                 <Link
                   prefetch={false}
                   key={row.id}
                   href={`${approvalsHref}?review=${row.id}`}
-                  className="flex min-w-0 items-center justify-between gap-3 px-4 py-3 hover:bg-muted/50"
+                  className="flex min-w-0 items-center justify-between gap-2 px-3 py-1.5 text-xs hover:bg-muted/50"
                 >
                   <ApprovalPreview row={row} />
-                  <span className="inline-flex shrink-0 items-center gap-1 font-medium text-xs">
-                    {t("Review")} <ArrowUpRight className="size-3.5" />
+                  <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[11px]">
+                    {t("Review")} <ArrowUpRight className="size-3" />
                   </span>
                 </Link>
               ))}
@@ -239,31 +242,24 @@ export default function DashboardPage() {
               title={`${t("Tasks needing attention")} (${attention.length})`}
               href="/function/tasks"
               read={taskRead}
+              className="max-h-52 shrink-0"
             >
               {attention.slice(0, 4).map((task) => (
                 <TaskRow key={task.id} task={task} compact />
               ))}
             </ListSection>
           )}
-        </div>
-      )}
-
-      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-        <ListSection title={t("Recent findings")} href="/function/findings?view=inbox&sort=time" read={findingRead}>
-          {findingRead.value?.items.map((item) => (
-            <FindingRow key={item.finding_id} finding={item} />
-          ))}
-          {!findingRead.error && findingRead.value?.items.length === 0 && (
-            <p className="px-4 py-8 text-center text-muted-foreground text-sm">{t("No findings")}</p>
-          )}
-        </ListSection>
-        <div className="grid min-w-0 gap-4">
-          <ListSection title={t("Recent tasks")} href="/function/tasks" read={taskRead}>
+          <ListSection
+            title={t("Recent tasks")}
+            href="/function/tasks"
+            read={taskRead}
+            className="min-h-48 flex-1 xl:min-h-0"
+          >
             {recent.map((task) => (
               <TaskRow key={task.id} task={task} />
             ))}
             {!taskRead.error && taskRead.value && recent.length === 0 && (
-              <p className="px-4 py-8 text-center text-muted-foreground text-sm">
+              <p className="px-3 py-4 text-center text-muted-foreground text-xs">
                 {t("No tasks")} ·{" "}
                 <Link prefetch={false} href="/function/tasks?create=1" className="underline underline-offset-4">
                   {t("New task")}
@@ -271,38 +267,48 @@ export default function DashboardPage() {
               </p>
             )}
           </ListSection>
-          <HighPriorityAssetsPanel key={scope} read={assetRead} />
         </div>
-      </div>
-      <section>
-        <button
-          type="button"
-          className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-3 text-left hover:bg-muted/50"
-          aria-expanded={showDiagnostics}
-          aria-controls="diagnostics"
-          onClick={() => setShowDiagnostics((prev) => !prev)}
-        >
-          <Gauge className="size-4 text-muted-foreground" />
-          <span className="font-semibold text-sm">{t("Activity and system health")}</span>
-          <ChevronDown className={cn("ml-auto size-4 text-muted-foreground", showDiagnostics && "rotate-180")} />
-          <span className="w-full pl-7 text-muted-foreground text-xs">
-            {t("Activity feed")} · {t("Traffic exchanges")} · {t("Token usage")} · {t("System status")}
-          </span>
-        </button>
-        <div id="diagnostics" hidden={!showDiagnostics} className="pt-4">
-          {showDiagnostics && (
+
+        <div className="flex min-h-0 flex-col gap-2 xl:col-span-4">
+          <ListSection
+            title={t("Recent findings")}
+            href="/function/findings?view=inbox&sort=time"
+            read={findingRead}
+            className="min-h-48 flex-1 xl:min-h-0"
+          >
+            {findingRead.value?.items.map((item) => (
+              <FindingRow key={item.finding_id} finding={item} />
+            ))}
+            {!findingRead.error && findingRead.value?.items.length === 0 && (
+              <p className="px-3 py-4 text-center text-muted-foreground text-xs">{t("No findings")}</p>
+            )}
+          </ListSection>
+          <div className="max-h-64 shrink-0 overflow-y-auto">
+            <HighPriorityAssetsPanel key={scope} read={assetRead} />
+          </div>
+        </div>
+
+        <section className="flex min-h-48 min-w-0 flex-col rounded-lg border bg-card xl:col-span-4 xl:min-h-0">
+          <div className="flex shrink-0 items-center gap-1.5 border-b px-3 py-1.5">
+            <Gauge className="size-3.5 text-muted-foreground" />
+            <span className="font-semibold text-xs">{t("Activity and system health")}</span>
+            <span className="ml-auto truncate text-[11px] text-muted-foreground">
+              {t("Activity feed")} · {t("Traffic exchanges")} · {t("Token usage")} · {t("System status")}
+            </span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
             <React.Suspense
               fallback={
-                <p role="status" className="text-muted-foreground text-sm">
+                <p role="status" className="text-muted-foreground text-xs">
                   {t("Loading…")}
                 </p>
               }
             >
               <Diagnostics company={company} />
             </React.Suspense>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

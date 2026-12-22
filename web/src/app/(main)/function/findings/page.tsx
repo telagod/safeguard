@@ -5,9 +5,27 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
-import { ArrowUpRightIcon, ChevronRightIcon, DownloadIcon, InboxIcon, TableIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  InboxIcon,
+  ListChecksIcon,
+  RotateCcwIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  TableIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { toast } from "sonner";
 
+import { AiPlanDialog } from "@/components/batch/ai-plan-dialog";
+import {
+  BatchPreviewDialog,
+  OperationsDrawer,
+  showOperationToast,
+  useOperationWatcher,
+} from "@/components/batch/operation-ui";
 import { FindingDeepenDialog } from "@/components/finding-deepen-dialog";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
@@ -42,6 +60,8 @@ import type {
   FindingGroup,
   FindingReportState,
   FindingStatus,
+  Operation,
+  OperationRequest,
   Severity,
   VerificationStatus,
 } from "@/lib/types";
@@ -117,6 +137,8 @@ export default function FindingsPage() {
 
 function CompanyFindings({ company }: { company?: string }) {
   const [urlView, setUrlView] = useQueryState("view", "inbox", FINDING_VIEWS);
+  const [noiseParam, setNoiseParam] = useQueryState("noise", "0");
+  const includeNoise = noiseParam === "1";
   const [linkedTask] = useQueryState("task", "");
   const [linkedStatus] = useQueryState("status", "", FINDING_STATUSES);
   const [linkedSort] = useQueryState("sort", "", ["severity", "time"]);
@@ -159,6 +181,12 @@ function CompanyFindings({ company }: { company?: string }) {
   const selectedIds = state.selection;
   const bulkBusy = requests.bulkUpdate.pending;
   const { pendingIds, beginWrite } = useFindingWrites();
+  const [selectionScope, setSelectionScope] = React.useState<{ matched: number } | null>(null);
+  const [previewOpen, setPreviewOpen] = React.useState(false);
+  const [previewRequest, setPreviewRequest] = React.useState<OperationRequest | null>(null);
+  const [watchOpId, setWatchOpId] = React.useState<number | null>(null);
+  const [operationsOpen, setOperationsOpen] = React.useState(false);
+  const [aiPlanOpen, setAiPlanOpen] = React.useState(false);
   const bulkDisabled = bulkBusy || [...selectedIds].some((id) => pendingIds.has(id));
   const { key: expanded, edit } = expandedRow;
   const saving = requests.save.pending;
@@ -181,6 +209,7 @@ function CompanyFindings({ company }: { company?: string }) {
     sort,
     query,
     company,
+    includeNoise,
   ]);
   const activeFilterFingerprint = React.useRef(filterFingerprint);
   activeFilterFingerprint.current = filterFingerprint;
@@ -423,6 +452,7 @@ function CompanyFindings({ company }: { company?: string }) {
         sort,
         assetScope: activeAssetScope ?? undefined,
         company,
+        includeNoise,
       });
       if (request !== flatRequest.current || activeFlatFingerprint.current !== requestFilter) return;
       dispatch({ type: "list/loaded", items: result.items ?? [], total: result.total });
@@ -434,6 +464,7 @@ function CompanyFindings({ company }: { company?: string }) {
   }, [
     activeAssetScope,
     company,
+    includeNoise,
     flatFingerprint,
     findingCategory,
     flatPage,
@@ -467,6 +498,7 @@ function CompanyFindings({ company }: { company?: string }) {
         query,
         sort,
         company,
+        includeNoise,
       });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({
@@ -484,6 +516,7 @@ function CompanyFindings({ company }: { company?: string }) {
     }
   }, [
     company,
+    includeNoise,
     filterFingerprint,
     findingCategory,
     reportState,
@@ -574,6 +607,7 @@ function CompanyFindings({ company }: { company?: string }) {
           query,
           sort,
           company,
+          includeNoise,
         });
         if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
         dispatch({
@@ -591,6 +625,7 @@ function CompanyFindings({ company }: { company?: string }) {
     },
     [
       company,
+      includeNoise,
       filterFingerprint,
       findingCategory,
       reportState,
@@ -718,6 +753,64 @@ function CompanyFindings({ company }: { company?: string }) {
     await refreshView();
   };
   const refreshAfterMutation = React.useCallback(() => void refreshCurrent.current(), []);
+
+  const onOperationDone = React.useCallback((op: Operation) => {
+    showOperationToast(op, () => void refreshCurrent.current());
+    setWatchOpId(null);
+    dispatch({ type: "selection/cleared" });
+    setSelectionScope(null);
+    void refreshCurrent.current();
+  }, []);
+  useOperationWatcher(watchOpId, onOperationDone);
+
+  const buildFindingFilter = React.useCallback((): Record<string, unknown> => {
+    const f: Record<string, unknown> = { include_deleted: includeNoise, exclude_noise: !includeNoise };
+    if (severity !== "all") f.severity = severity;
+    if (status !== "all") f.status = status;
+    if (reportState !== "all") f.report_state = reportState;
+    if (verificationStatus !== "all") f.verification_status = verificationStatus;
+    if (findingCategory !== "all") f.finding_category = findingCategory;
+    if (vulnclass !== "all") f.vulnclass = vulnclass;
+    if (task !== "all") f.task_id = task === UNASSIGNED_TASK ? "__unassigned__" : task;
+    if (query.trim()) f.q = query.trim();
+    if (company) f.company = company;
+    return f;
+  }, [
+    severity,
+    status,
+    reportState,
+    verificationStatus,
+    findingCategory,
+    vulnclass,
+    task,
+    query,
+    company,
+    includeNoise,
+  ]);
+
+  const selectAllMatching = React.useCallback(async () => {
+    try {
+      const r = await api.resolveSelection({ entity: "findings", filter: buildFindingFilter() });
+      setSelectionScope({ matched: r.total });
+    } catch (e) {
+      toast.error(t("Could not resolve selection: {error}", { error: (e as Error).message }));
+    }
+  }, [buildFindingFilter]);
+
+  const bulkOperation = React.useCallback(
+    (action: string, params?: Record<string, unknown>) => {
+      const scope: OperationRequest["scope"] = selectionScope
+        ? { mode: "filter", filter: buildFindingFilter() }
+        : { mode: "ids", ids: [...selectedIds] };
+      if (scope.mode === "ids" && (scope.ids?.length ?? 0) === 0) {
+        toast.error(t("Select at least one finding"));
+        return;
+      }
+      setPreviewRequest({ entity: "findings", action, scope, params });
+      setPreviewOpen(true);
+    },
+    [selectionScope, buildFindingFilter, selectedIds],
+  );
 
   React.useEffect(() => {
     if (!statsLoaded) return;
@@ -1067,8 +1160,23 @@ function CompanyFindings({ company }: { company?: string }) {
             <TabsTrigger value="asset">{t("By asset")}</TabsTrigger>
           </TabsList>
         </Tabs>
-        <Button className="ml-auto" size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
+        <Button
+          className="ml-auto"
+          size="sm"
+          variant={includeNoise ? "secondary" : "outline"}
+          onClick={() => setNoiseParam(includeNoise ? "0" : "1")}
+          title={t("Include false positives and findings that lost value")}
+        >
+          {includeNoise ? t("Hide dismissed") : t("Show dismissed")}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
           <DownloadIcon /> {t("Export")}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setOperationsOpen(true)}>
+          <ListChecksIcon /> {t("Operations")}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setAiPlanOpen(true)}>
+          <SparklesIcon /> {t("Ask AI to batch")}
         </Button>
       </div>
       <FindingsToolbar
@@ -1088,11 +1196,21 @@ function CompanyFindings({ company }: { company?: string }) {
         </div>
       )}
       <div className={cn("flex min-w-0 flex-1 flex-col gap-3", view === "inbox" && "min-h-80")}>
-        {selectedIds.size > 0 && (
+        {(selectedIds.size > 0 || selectionScope) && (
           <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-2">
             <span className="text-muted-foreground text-xs tabular-nums">
-              {t("{count} selected", { count: selectedIds.size })}
+              {selectionScope
+                ? t("{count} matching selected", { count: selectionScope.matched })
+                : t("{count} selected", { count: selectedIds.size })}
             </span>
+            {!selectionScope &&
+              flat.items.length > 0 &&
+              selectedIds.size >= flat.items.length &&
+              flat.total > flat.items.length && (
+                <Button size="sm" variant="secondary" onClick={() => void selectAllMatching()}>
+                  {t("Select all {count} matching", { count: flat.total })}
+                </Button>
+              )}
             <Select
               value=""
               onValueChange={(v) => {
@@ -1129,11 +1247,46 @@ function CompanyFindings({ company }: { company?: string }) {
                 ))}
               </SelectContent>
             </Select>
+            <Select
+              value=""
+              onValueChange={(v) => {
+                if (v) bulkOperation("severity", { severity: v });
+              }}
+              disabled={bulkDisabled}
+            >
+              <SelectTrigger size="sm" className="w-36" aria-label={t("Set severity of the selected findings")}>
+                <SelectValue placeholder={t("Set severity")} />
+              </SelectTrigger>
+              <SelectContent>
+                {SEVERITIES.map((sev) => (
+                  <SelectItem key={sev} value={sev}>
+                    {sev}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button size="sm" variant="outline" onClick={() => bulkOperation("retest")}>
+              <RotateCcwIcon /> {t("Retest")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => bulkOperation("verify")}>
+              <ShieldCheckIcon /> {t("Verify")}
+            </Button>
+            {includeNoise && (
+              <Button size="sm" variant="outline" onClick={() => bulkOperation("restore")}>
+                {t("Restore")}
+              </Button>
+            )}
+            <Button size="sm" variant="outline" onClick={() => bulkOperation("delete")}>
+              <Trash2Icon /> {t("Move to Trash")}
+            </Button>
             <Button
               variant="ghost"
               size="sm"
               disabled={bulkBusy}
-              onClick={() => dispatch({ type: "selection/cleared" })}
+              onClick={() => {
+                setSelectionScope(null);
+                dispatch({ type: "selection/cleared" });
+              }}
             >
               {t("Clear selection")}
             </Button>
@@ -1485,6 +1638,27 @@ function CompanyFindings({ company }: { company?: string }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <BatchPreviewDialog
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        request={previewRequest}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionScope(null);
+          dispatch({ type: "selection/cleared" });
+        }}
+      />
+      <OperationsDrawer open={operationsOpen} onOpenChange={setOperationsOpen} onChanged={refreshAfterMutation} />
+      <AiPlanDialog
+        open={aiPlanOpen}
+        onOpenChange={setAiPlanOpen}
+        context={{ page: "findings", company: company ?? undefined }}
+        onCreated={(op) => {
+          setWatchOpId(op.id);
+          setSelectionScope(null);
+          dispatch({ type: "selection/cleared" });
+        }}
+      />
     </div>
   );
 }

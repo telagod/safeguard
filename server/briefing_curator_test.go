@@ -85,9 +85,9 @@ func TestBriefingCuratorStoresOnlyConfirmedCards(t *testing.T) {
 				"finding_id": fSecret, "verdict": "confirmed", "kind": "api_key",
 				"provider": "openai", "title": "泄露的 API Key", "what": "前端泄露的密钥",
 				"capability": "可调用接口", "evidence": "const key = ...",
-				"target": "https://api.openai.com/v1/models",
+				"target":       "https://api.openai.com/v1/models",
 				"secret_plain": "sk-hallucinated-secret-should-be-dropped",
-				"value": "medium", "confidence": "medium",
+				"value":        "medium", "confidence": "medium",
 			},
 		}}
 		cardsJSON, _ := json.Marshal(cards)

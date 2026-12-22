@@ -35,6 +35,25 @@ type taskBinding struct {
 	agentKey      string
 }
 type workerContextKey struct{}
+type conversationIDContextKey struct{}
+
+// WithConversationID attaches the owning chat conversation to metered LLM
+// calls so llm_usage rows can be attributed to a thread's cost.
+func WithConversationID(ctx context.Context, id int64) context.Context {
+	if id <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, conversationIDContextKey{}, id)
+}
+
+// ConversationIDFrom returns the conversation id attached by WithConversationID.
+func ConversationIDFrom(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	id, _ := ctx.Value(conversationIDContextKey{}).(int64)
+	return id
+}
 
 // WithTaskID attaches the owning task registry id to an LLM call. Session ids
 // are based on exploration ids, which are not interchangeable with task ids.
@@ -451,18 +470,19 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		return
 	}
 	err := r.pg.InsertLLMUsage(&db.LLMUsage{
-		TaskID:        taskID,
-		ExplorationID: expID,
-		Worker:        worker,
-		Model:         r.model,
-		ProfileName:   r.prof,
-		LatencyMs:     latencyMs,
-		InputTokens:   usage.InputTokens,
-		OutputTokens:  usage.OutputTokens,
-		CacheRead:     usage.CacheReadTokens,
-		CacheWrite:    usage.CacheWriteTokens,
-		Status:        status,
-		CostMicros:    cost,
+		TaskID:         taskID,
+		ExplorationID:  expID,
+		ConversationID: ConversationIDFrom(ctx),
+		Worker:         worker,
+		Model:          r.model,
+		ProfileName:    r.prof,
+		LatencyMs:      latencyMs,
+		InputTokens:    usage.InputTokens,
+		OutputTokens:   usage.OutputTokens,
+		CacheRead:      usage.CacheReadTokens,
+		CacheWrite:     usage.CacheWriteTokens,
+		Status:         status,
+		CostMicros:     cost,
 	})
 	if err != nil {
 		slog.Error("[llmusage] insert failed", "err", err)

@@ -26,12 +26,15 @@ func (d *DB) RecentFindingPreviews(ctx context.Context, companyID int64) ([]Find
 SELECT f.id, f.task_id, left(COALESCE(f.name,''),160), left(f.vulnclass,100),
        left(f.severity,24), left(f.summary,300), f.created_at, left(COALESCE(t.description,''),120)
 FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
+	const noise = `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved')
+  AND COALESCE(f.verification_status,'') <> 'false_positive'
+  AND COALESCE(f.funnel_verdict,'') <> 'rejected'`
 	var where string
 	var args []any
 	if companyID != 0 {
 		args = append(args, companyID)
 		where = `
-WHERE EXISTS (SELECT 1 FROM companies c WHERE c.id = $1)
+WHERE f.deleted_at IS NULL AND ` + noise + ` AND EXISTS (SELECT 1 FROM companies c WHERE c.id = $1)
   AND (EXISTS (
       SELECT 1 FROM jsonb_array_elements_text(f.asset_ids) ref(id)
       JOIN assets a ON a.id = ref.id::bigint WHERE a.company_id = $1
@@ -42,6 +45,8 @@ WHERE EXISTS (SELECT 1 FROM companies c WHERE c.id = $1)
       SELECT 1 FROM task_scope ts
       WHERE ts.task_id = f.task_id AND ts.kind = 'company' AND ts.company_id = $1
   )))`
+	} else {
+		where = ` WHERE f.deleted_at IS NULL AND ` + noise
 	}
 	order := FindingFilter{Sort: "time"}.orderBy()
 	rows, err := d.QueryContext(ctx, projection+where+" ORDER BY "+order+" LIMIT 8", args...)
