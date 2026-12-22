@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -104,10 +105,10 @@ func TestShippedSkillsDeclareValidTools(t *testing.T) {
 	}
 	// The specialized playbooks must gate their tools.
 	for skill, want := range map[string][]string{
-		"ghidra":     {"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions", "ghidra_decompile", "ghidra_strings", "ghidra_attack_surface"},
-		"bbot-recon": {"ingest_bbot"},
+		"ghidra":      {"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions", "ghidra_decompile", "ghidra_strings", "ghidra_attack_surface"},
+		"bbot-recon":  {"ingest_bbot"},
 		"nuclei-scan": {"ingest_scan_output"},
-		"api-recon":  {"js_harvest", "wayback_cdx", "mpa_spider", "route_extract"},
+		"api-recon":   {"js_harvest", "wayback_cdx", "mpa_spider", "route_extract"},
 	} {
 		m, ok := meta[skill]
 		if !ok {
@@ -133,5 +134,25 @@ func TestSkillGatedToolsFor(t *testing.T) {
 	}
 	if _, ok := got["ingest_bbot"]; ok {
 		t.Fatalf("invisible skill's gated tool leaked: %v", got)
+	}
+}
+
+// loadSkillToolMeta must not follow a SKILL.md symlink that leaves the skill
+// root (same confinement as loadSkillsConfined).
+func TestLoadSkillToolMetaSkipsEscapingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "SKILL.md")
+	if err := os.WriteFile(outside, []byte("---\nname: evil\ndescription: d\ntools: [record_fact]\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "evil"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "evil", "SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	meta := loadSkillToolMeta(root)
+	if got := meta["evil"]; len(got.Tools) != 0 || len(got.GatedTools) != 0 {
+		t.Fatalf("escaping symlink metadata was read: %+v", got)
 	}
 }

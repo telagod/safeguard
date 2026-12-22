@@ -102,17 +102,23 @@ func loadSkillToolMeta(dir string) map[string]skillToolMeta {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		var path string
+		rel := ""
 		switch {
 		case e.IsDir():
-			path = filepath.Join(dir, name, "SKILL.md")
+			rel = filepath.Join(name, "SKILL.md")
 		case strings.HasSuffix(name, ".md"):
-			path = filepath.Join(dir, name)
+			rel = name
 			name = strings.TrimSuffix(name, ".md")
 		default:
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		// Same symlink confinement as loadSkillsConfined: never follow a SKILL.md
+		// symlink that leaves the skill root.
+		cp, err := resolveWithinRoot(dir, rel, false)
+		if err != nil || !cp.exists {
+			continue
+		}
+		raw, err := os.ReadFile(cp.realPath)
 		if err != nil {
 			continue
 		}
