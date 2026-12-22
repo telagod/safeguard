@@ -430,10 +430,8 @@ func (s *Server) seedLootVerifierAgent() error {
 			agentKey string
 			tools    []string
 		}{
-			{"pentest", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify", "probe_loot_http", "record_loot_verification"}},
 			{"auto", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
-			{"mainagent", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
-			{"planner", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
+			{"planner", []string{"list_loot_funnel", "list_finding_loot"}},
 			{"worker", []string{"list_finding_loot"}},
 			{db.ReporterAgentKey, []string{"list_finding_loot"}},
 			{db.LootVerifierAgentKey, []string{"list_loot_funnel", "list_finding_loot", "probe_loot_http", "record_loot_verification"}},

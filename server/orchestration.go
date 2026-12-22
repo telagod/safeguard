@@ -744,7 +744,7 @@ func (s *Server) seedOrchestrationTools() {
 		if t.Name() == "bind_finding_traffic" {
 			bindings = json.RawMessage(`["reporter"]`)
 		} else if t.Name() == "get_task_blackboard" {
-			bindings = json.RawMessage(`["auto","pentest","mainagent","planner","worker"]`)
+			bindings = json.RawMessage(`["auto","planner","worker"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
@@ -752,8 +752,8 @@ func (s *Server) seedOrchestrationTools() {
 		schema, _ := json.Marshal(t.InputSchema())
 		bindings := autoAgents
 		if t.Name() == "mcp_status" {
-			// health visibility is for the executors too, not just the platform agent
-			bindings = json.RawMessage(`["auto","worker","pentest"]`)
+			// health visibility is for the executor; other agents opt in
+			bindings = json.RawMessage(`["worker"]`)
 		}
 		if t.Name() == "ask_operator" {
 			// operator input requests are an executor concern (captcha/OTP walls)
@@ -764,40 +764,49 @@ func (s *Server) seedOrchestrationTools() {
 	{
 		st := s.toolShodanQuery()
 		schema, _ := json.Marshal(st.InputSchema())
-		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		bindings := json.RawMessage(`["worker","planner"]`)
 		_ = s.m.PG().SeedTool(st.Name(), st.Description(), schema, bindings)
 	}
 	{
 		ft := s.toolFofaQuery()
 		schema, _ := json.Marshal(ft.InputSchema())
-		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		bindings := json.RawMessage(`[]`)
 		_ = s.m.PG().SeedTool(ft.Name(), ft.Description(), schema, bindings)
 	}
 	{
 		vt := s.toolRunVerifier()
 		schema, _ := json.Marshal(vt.InputSchema())
-		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		bindings := json.RawMessage(`["worker"]`)
 		_ = s.m.PG().SeedTool(vt.Name(), vt.Description(), schema, bindings)
 	}
 	for _, rt := range []actool.CoreTool{s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX()} {
 		schema, _ := json.Marshal(rt.InputSchema())
-		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		bindings := json.RawMessage(`["worker"]`)
+		if rt.Name() == "mpa_spider" {
+			bindings = json.RawMessage(`[]`)
+		}
 		_ = s.m.PG().SeedTool(rt.Name(), rt.Description(), schema, bindings)
 	}
 	{
 		gt := s.toolReportCapabilityGap()
 		schema, _ := json.Marshal(gt.InputSchema())
-		bindings := json.RawMessage(`["worker","pentest","planner","mainagent","auto"]`)
+		bindings := json.RawMessage(`["worker","planner"]`)
 		_ = s.m.PG().SeedTool(gt.Name(), gt.Description(), schema, bindings)
 	}
 	for _, dt := range []actool.CoreTool{s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel()} {
 		schema, _ := json.Marshal(dt.InputSchema())
-		bindings := json.RawMessage(`["auto","mainagent","planner"]`)
+		bindings := json.RawMessage(`["auto"]`)
+		if dt.Name() != "list_agents" {
+			bindings = json.RawMessage(`[]`)
+		}
 		_ = s.m.PG().SeedTool(dt.Name(), dt.Description(), schema, bindings)
 	}
 	for _, bt := range []actool.CoreTool{s.toolGenerateActionReport(), s.toolSyncTaskBriefing()} {
 		schema, _ := json.Marshal(bt.InputSchema())
-		bindings := json.RawMessage(`["auto","mainagent","planner","reporter"]`)
+		bindings := json.RawMessage(`["auto","reporter"]`)
+		if bt.Name() == "sync_task_briefing" {
+			bindings = json.RawMessage(`[]`)
+		}
 		_ = s.m.PG().SeedTool(bt.Name(), bt.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
@@ -1241,7 +1250,7 @@ func (s *Server) seedBlackboardToolBinding() {
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	for _, agentKey := range []string{"auto", "pentest", "mainagent", "planner", "worker"} {
+	for _, agentKey := range []string{"auto", "planner", "worker"} {
 		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"get_task_blackboard"}); err != nil {
 			log.Printf("[blackboard] bind tool for %s failed: %v", agentKey, err)
 			return
@@ -1465,6 +1474,28 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
+// trimDefaultToolBindingsV1 applies agent.DefaultToolBindingTrim() ONCE on
+// existing DBs: specialized or zero-usage tools stay in the catalog (manually
+// bindable in the UI) but are removed from agents' default bindings so each
+// agent's toolset stays lean. Fresh DBs already get the trimmed defaults from
+// BuiltinToolSeeds and the seed functions; the flag preserves any later manual
+// re-binding. Each RemoveAgentFromTool is per-tool + membership-guarded.
+func (s *Server) trimDefaultToolBindingsV1() {
+	const flag = "tool_bindings_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for toolKey, agents := range agent.DefaultToolBindingTrim() {
+		for _, agentKey := range agents {
+			if err := s.m.pg.RemoveAgentFromTool(agentKey, toolKey); err != nil {
+				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
+				return // on error the flag is not set; retried on next startup
+			}
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
 // seedWorkerReadbackRebind re-binds the cross-work look-back / drill-down tools onto
 // worker ONCE (guarded by a settings flag): an earlier seedWorkerReadToolsUnbind wrongly
 // stripped search_all_worker_traces / get_worker_trace / node_detail from worker after
@@ -1530,9 +1561,8 @@ func (s *Server) seedAutoDefaultBindings() {
 		keys = append(keys, t.Name())
 	}
 	keys = append(keys, platformToolKeys...)
-	// Asset & task-goal tools: Auto operating the platform views/registers assets,
-	// manages company scopes, and adds goals/constraints to existing tasks.
-	keys = append(keys, "insert_assets", "add_company_scope", "list_assets", "set_goals", "set_constraints")
+	// Task-goal tools: Auto adds goals/constraints to existing tasks.
+	keys = append(keys, "set_goals", "set_constraints")
 	if err := s.m.pg.AddAgentToToolBinding("auto", keys); err != nil {
 		log.Printf("[auto] default binding failed: %v", err)
 		return

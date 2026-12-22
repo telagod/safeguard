@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -82,6 +83,68 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 // given to no agent by default; bind it manually when needed.
 var defaultUnbound = map[string]bool{"goal_met": true}
 
+// defaultToolBindingTrim maps a tool key to the agents that are removed from
+// its default binding even though the tool stays in their base set. The tool
+// remains in the catalog and can be bound manually in the UI. This keeps each
+// agent's default toolset lean: specialized or zero-usage tools are opt-in.
+// BuiltinToolSeeds applies it to fresh seeds; the server's one-time
+// trimDefaultToolBindingsV1 migration applies the same map to existing DBs.
+var defaultToolBindingTrim = map[string][]string{
+	// Worker: specialized / zero-usage tools.
+	"ghidra_analyze":           {"worker"},
+	"ghidra_attack_surface":    {"worker"},
+	"ghidra_decompile":         {"worker"},
+	"ghidra_functions":         {"worker"},
+	"ghidra_job":               {"worker"},
+	"ghidra_status":            {"worker"},
+	"ghidra_strings":           {"worker"},
+	"ingest_bbot":              {"worker"},
+	"ingest_scan_output":       {"worker"},
+	"compute_totp":             {"worker", "pentest"},
+	"lookup_secret_provenance": {"worker", "pentest"},
+	"knowledge_lookup":         {"worker", "planner"},
+	"traffic_ai_surface":       {"worker"},
+	"traffic_messages":         {"worker", "reporter"},
+	"traffic_signals":          {"worker"},
+	// OSINT / verifier tools: keep the primary executor, opt-in elsewhere.
+	"fofa_query":    {"worker", "pentest", "planner", "mainagent", "auto"},
+	"mpa_spider":    {"worker", "pentest", "planner", "mainagent", "auto"},
+	"js_harvest":    {"planner", "mainagent", "auto"},
+	"wayback_cdx":   {"planner", "mainagent", "auto"},
+	"shodan_query":  {"mainagent", "auto"},
+	"run_verifier":  {"planner", "mainagent", "auto"},
+	"dnslog":        {"planner", "pentest", "assistant"},
+	"mcp_status":    {"auto", "pentest"},
+	// Planning / orchestration extras.
+	"add_company_scope":      {"mainagent", "planner", "auto"},
+	"delegate_agent":         {"auto", "mainagent", "planner"},
+	"delegate_parallel":      {"auto", "mainagent", "planner"},
+	"list_agents":            {"planner"},
+	"generate_action_report": {"mainagent", "planner"},
+	"sync_task_briefing":     {"auto", "mainagent", "planner", "reporter"},
+	"report_capability_gap":  {"mainagent", "auto"},
+	"delete_assets_by_host":  {"auto"},
+	"bind_finding_traffic":   {"auto"},
+	"update_finding_report":  {"auto"},
+	"get_task_worker_trace":  {"auto"},
+	// Loot tools: keep the roles that actually use them.
+	"list_loot_funnel":         {"mainagent", "pentest"},
+	"list_finding_loot":        {"mainagent", "pentest"},
+	"trigger_loot_verify":      {"planner", "mainagent", "pentest"},
+	"probe_loot_http":          {"pentest"},
+	"record_loot_verification": {"pentest"},
+	"get_finding_traffic":      {"mainagent", "pentest"},
+	"get_task_blackboard":      {"mainagent", "pentest"},
+	// Auto: asset writes are done by the task agents, not the orchestrator.
+	"insert_assets":  {"auto"},
+	"list_assets":    {"auto"},
+	"report_finding": {"auto"},
+}
+
+// DefaultToolBindingTrim returns the default-binding trim map (tool key →
+// agents to unbind by default), shared with the server's one-time migration.
+func DefaultToolBindingTrim() map[string][]string { return defaultToolBindingTrim }
+
 // BuiltinToolSeeds dedupes and merges each agent's built-in tool set into the seed
 // list: tools with the same name (e.g. list_assets, which several agents have)
 // merge into one record, with Agents as the union; tools in defaultUnbound are
@@ -114,6 +177,14 @@ func BuiltinToolSeeds() []ToolSeed {
 		agents := a.agents
 		if defaultUnbound[k] {
 			agents = []string{} // enters the catalog, manually bindable, but given to no agent by default (stored as [] rather than null, consistent with other tools)
+		} else if trim := defaultToolBindingTrim[k]; len(trim) > 0 {
+			kept := make([]string, 0, len(agents))
+			for _, ak := range agents {
+				if !slices.Contains(trim, ak) {
+					kept = append(kept, ak)
+				}
+			}
+			agents = kept
 		}
 		out = append(out, ToolSeed{
 			Key:    k,

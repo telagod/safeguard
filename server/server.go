@@ -360,6 +360,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedLootVerifierAgent(); err != nil {
 			log.Printf("[loot-verifier] seed: %v", err)
 		}
+		s.trimDefaultToolBindingsV1() // one-time: lean default bindings (specialized tools stay opt-in)
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)

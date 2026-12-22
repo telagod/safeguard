@@ -690,7 +690,7 @@ func (s *Server) dnslogTool() actool.CoreTool {
 func (s *Server) seedDNSLog() error {
 	t := s.dnslogTool()
 	schema, _ := json.Marshal(t.InputSchema())
-	if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
+	if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker"]`)); err != nil {
 		return err
 	}
 	// SeedTool is insert-only; upgrade existing installations once so the

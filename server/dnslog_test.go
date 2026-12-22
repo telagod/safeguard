@@ -168,7 +168,7 @@ func TestDNSLogToolBinding(t *testing.T) {
 				found = true
 			}
 		}
-		if found != (role != "auto") {
+		if found != (role == "worker") {
 			t.Errorf("%s dnslog binding = %v", role, found)
 		}
 		if !strings.Contains(def.DNSLogGuidance, "Never choose a public") {

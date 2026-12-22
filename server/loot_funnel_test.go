@@ -186,7 +186,7 @@ func TestGetTaskBlackboardToolAndPermissions(t *testing.T) {
 	if err != nil || toolRow == nil {
 		t.Fatalf("missing get_task_blackboard tool row: %v", err)
 	}
-	for _, wantAgent := range []string{"auto", "pentest", "mainagent", "planner", "worker"} {
+	for _, wantAgent := range []string{"auto", "planner", "worker"} {
 		found := false
 		for _, ag := range toolRow.Agents {
 			if ag == wantAgent {

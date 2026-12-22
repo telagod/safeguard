@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,28 @@ func TestBuiltinToolSeeds(t *testing.T) {
 		if _, ok := byKey[k]; ok {
 			t.Errorf("SDK tool %q should not be seeded", k)
 		}
+	}
+	// Default-binding trim: specialized / zero-usage tools stay in the catalog
+	// but are not bound to the trimmed agents by default.
+	for _, k := range []string{"ghidra_analyze", "ingest_bbot", "ingest_scan_output", "compute_totp", "lookup_secret_provenance", "knowledge_lookup"} {
+		if sd, ok := byKey[k]; !ok || len(sd.Agents) != 0 {
+			t.Errorf("%s should be catalog-only by default, agents=%v", k, sd.Agents)
+		}
+	}
+	if sd := byKey["shodan_query"]; len(sd.Agents) != 0 {
+		// shodan_query is seeded by the server (not BuiltinToolSeeds); if it ever
+		// enters the catalog here, it must still not be bound to mainagent/auto.
+		for _, a := range sd.Agents {
+			if a == "mainagent" || a == "auto" {
+				t.Errorf("shodan_query should not default-bind %s: %v", a, sd.Agents)
+			}
+		}
+	}
+	if sd := byKey["report_finding"]; slices.Contains(sd.Agents, "auto") {
+		t.Errorf("report_finding should not default-bind auto: %v", sd.Agents)
+	}
+	if sd := byKey["list_assets"]; slices.Contains(sd.Agents, "auto") {
+		t.Errorf("list_assets should not default-bind auto: %v", sd.Agents)
 	}
 }
 
