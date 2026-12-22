@@ -23,19 +23,19 @@ func factAssetIDSchema() map[string]any {
 // which the handler still accepts but the published schema no longer shows.
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
-		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
-		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
-		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
-		"test_dimension":    str("Specific dimension actually tested."),
+		"outcome":           str("verified | negative | blocked | incomplete (a checkpoint/blocker is not goal completion)."),
+		"checkpoint":        str("Remaining steps/progress for incomplete work."),
+		"revisit_condition": str("External prerequisite needed to revisit blocked work."),
+		"test_dimension":    str("Dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
-		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
-		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
-		"detail":            str("Details of this fact, including all related observations."),
-		"evidence":          str("One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail."),
-		"confidence":        str("observed (seen directly in output) | inferred (inferred from phenomena). Label negative conclusions honestly."),
-		"source":            map[string]any{"type": "string", "enum": factSources, "description": "where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)"},
-		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent."},
-		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion."},
+		"summary":           str("Required one-sentence summary."),
+		"intent_id":         idp("Intent that produced this fact; omit to use the current intent."),
+		"detail":            str("Details, including all related observations."),
+		"evidence":          str("One line of key evidence, copied verbatim from one tool output; put commands/long output in detail."),
+		"confidence":        str("observed (seen directly) | inferred (from phenomena)."),
+		"source":            map[string]any{"type": "string", "enum": factSources, "description": "target_response | tool_output | third_party_intel | operator_input | inference (default)."},
+		"asset_ids":         map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Asset IDs involved in this fact (canonical; tested_asset_ids is an alias). Do not infer IDs."},
+		"tested_asset_ids":  map[string]any{"type": "array", "items": factAssetIDSchema(), "description": "Alias for asset_ids; sets must match when both are provided."},
 	}, "summary")
 	summary := schema["properties"].(map[string]any)["summary"].(map[string]any)
 	summary["minLength"] = 1
@@ -50,7 +50,7 @@ func factItemSchema() map[string]any {
 // recordFactFactsDescription documents the only top-level property of
 // record_fact. The wording tells a model that tends to fill every declared
 // property that there is nothing else to fill.
-const recordFactFactsDescription = "The facts to record, usually exactly one. Every item is a complete fact with its own summary. This is the only top-level property: never send summary, detail, evidence, confidence, source, intent_id or asset ids beside facts. Returned ids match item order; retry only failed indices."
+const recordFactFactsDescription = "The facts to record, usually one. Each item is a complete fact with its own summary. This is the only top-level property: never send summary, detail, evidence, confidence, source, intent_id or asset ids beside facts. Returned ids match item order; retry only failed indices."
 
 // recordFactContractNote is appended to the record_fact description: the one
 // call shape the model is given.

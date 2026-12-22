@@ -839,6 +839,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFactInputSchema()           // restore record_fact single/batch contracts
 	s.seedFactSourceSchema()          // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()     // record_fact publishes the current contract texts (one-time per flag)
+	s.refreshRecordFactCompact()      // record_fact uses the compact description/schema texts (one-time)
 	s.seedTaskScopeDescription()      // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
 	// Note: assessment's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
@@ -1688,6 +1689,33 @@ func (s *Server) trimMainPentestToolsV1() {
 	if ag, err := s.m.pg.GetAgentByKey("mainagent"); err == nil && ag != nil {
 		if err := s.m.pg.ToggleSkillVisibility(ag.ID, "finding-evidence", false); err != nil {
 			log.Printf("[tools] disable finding-evidence for mainagent failed: %v", err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidateIngestToolsV1 replaces ingest_bbot with ingest_scan_output
+// (format=bbot-jsonl). Runs once on existing DBs.
+func (s *Server) consolidateIngestToolsV1() {
+	const flag = "ingest_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	oldRow, err := s.m.pg.GetTool("ingest_bbot")
+	if err != nil {
+		log.Printf("[tools] consolidate ingest_bbot: %v", err)
+		return
+	}
+	if oldRow != nil {
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"ingest_scan_output"}); err != nil {
+				log.Printf("[tools] consolidate bind ingest_bbot -> ingest_scan_output: %v", err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key='ingest_bbot' AND system`); err != nil {
+			log.Printf("[tools] consolidate delete ingest_bbot: %v", err)
 			return
 		}
 	}

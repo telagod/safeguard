@@ -474,6 +474,7 @@ func rowExists(tx *sql.Tx, table string, id int64) bool {
 // written. json_populate_recordset inserts NULL for an absent key, bypassing the
 // SQL default, and a NOT NULL column then rejects the whole restore.
 var archiveDefaults = map[string]map[string]string{
+	"tasks":                  {"pause_cause": `""`},
 	"tool_usage":             {"is_error": "false"},
 	"side_question_sessions": {"memory": `{}`},
 	"side_question_requests": {"context_info": `{}`},

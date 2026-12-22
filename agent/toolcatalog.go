@@ -70,7 +70,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 			ts.saveTaskCredential(), ts.listTaskCredentials(), ts.routeExtract(), ts.computeTOTP(), ts.lookupSecretProvenance(),
 			// Skill-gated tools: bound by default, schema withheld until the matching
 			// skill loads (ghidra / bbot-recon / nuclei-scan).
-			ts.ghidra(), ts.ingestBbot(), ts.ingestScanOutput(),
+			ts.ghidra(), ts.ingestScanOutput(),
 		},
 	}
 }

@@ -134,7 +134,6 @@ func loadSkillToolMeta(dir string) map[string]skillToolMeta {
 // seedOrchestrationTools apply it to fresh DBs.
 var skillGatedToolDefaultAgents = map[string][]string{
 	"ghidra":             {"worker", "pentest"},
-	"ingest_bbot":        {"worker", "pentest"},
 	"ingest_scan_output": {"worker", "pentest"},
 	"js_harvest":         {"worker", "pentest"},
 	"wayback_cdx":        {"worker", "pentest"},
@@ -165,8 +164,9 @@ func skillGatedToolsFor(skills []string, meta map[string]skillToolMeta) map[stri
 // the model does not have to infer them from prose.
 type skillToolWithMeta struct {
 	actool.CoreTool
-	reg  *skill.Registry
-	meta map[string]skillToolMeta
+	reg   *skill.Registry
+	meta  map[string]skillToolMeta
+	bound map[string]bool // tools bound to this agent; nil = unknown, do not filter
 }
 
 func (s skillToolWithMeta) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -189,6 +189,15 @@ func (s skillToolWithMeta) Call(ctx context.Context, in json.RawMessage, tc *act
 		key = filepath.Base(sk.Dir)
 	}
 	tools := s.meta[key].Tools
+	if s.bound != nil {
+		avail := make([]string, 0, len(tools))
+		for _, tool := range tools {
+			if s.bound[tool] {
+				avail = append(avail, tool)
+			}
+		}
+		tools = avail
+	}
 	if len(tools) == 0 {
 		return res, err
 	}

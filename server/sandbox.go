@@ -24,6 +24,21 @@ type SandboxClient interface {
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
 }
 
+// pauseCauseCode extracts the persisted pause reason code from an error.
+func pauseCauseCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ac *agent.AbortCause
+	if errors.As(err, &ac) {
+		return ac.Code
+	}
+	if errors.Is(err, sandbox.ErrRunnerUnavailable) {
+		return agent.AbortSandboxUnavailable.Code
+	}
+	return ""
+}
+
 // pauseTaskForSandboxFailure shares the task-control transition so runtime, UI
 // and persisted pause state agree. Deletion/terminal guards still apply.
 func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
@@ -366,4 +381,31 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 		return ""
 	}
 	return fmt.Sprintf("sandbox egress empty: this task has %d scope row(s), but none currently grant egress, so every connection from the sandbox will be denied. Agent-added scope is coverage-only until an operator approves it; once the scope is approved, the egress proxy is recreated with the new allowlist without restarting the task.", n)
+}
+
+// autoResumeInterruptedTasks resumes tasks paused by a platform outage (sandbox
+// runner or proxy pool) once the platform is healthy again. Operator pauses
+// carry a different pause_cause and are never touched.
+func (s *Server) autoResumeInterruptedTasks() {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	for _, cause := range []string{agent.AbortSandboxUnavailable.Code, agent.AbortProxyUnavailable.Code} {
+		ids, err := s.m.pg.ListPausedTaskIDsByCause(cause)
+		if err != nil {
+			log.Printf("[engine] list paused tasks for %s auto-resume: %v", cause, err)
+			continue
+		}
+		for _, id := range ids {
+			task, ok := s.m.Task(strconv.FormatInt(id, 10))
+			if !ok {
+				continue
+			}
+			if _, err := s.applyTaskControlWithCause(task, "resume", nil); err != nil {
+				log.Printf("[engine] auto-resume task %d after %s recovery failed: %v", id, cause, err)
+				continue
+			}
+			log.Printf("[engine] auto-resumed task %d after %s recovery", id, cause)
+		}
+	}
 }

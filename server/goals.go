@@ -109,7 +109,7 @@ func (s *Server) blockInitialization(t *Task, attempt int64, cause error) {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
 	s.m.taskStateMu.Lock()
-	err := s.m.applyTaskPauseForAttemptLocked(t.ID, false, &attempt)
+	err := s.m.applyTaskPauseForAttemptLocked(t.ID, false, &attempt, pauseCauseCode(cause))
 	s.m.taskStateMu.Unlock()
 	if errors.Is(err, db.ErrTaskInitializationPending) {
 		return
@@ -338,7 +338,7 @@ func (s *Server) failAdmission(t *Task, cause error) error {
 	s.engine.paused.Store(t.ID, true)
 	s.engine.cancelExec(t.ID, cause)
 	if !t.lifecycleSnapshot().Paused && !s.engine.IsDeleting(t.ID) {
-		if err := s.m.ApplyTaskPause(t.ID); err != nil {
+		if err := s.m.ApplyTaskPauseWithCause(t.ID, pauseCauseCode(cause)); err != nil {
 			log.Printf("[concurrency] task %s could not persist blocked startup: %v", t.ID, err)
 			return errors.Join(cause, err)
 		}

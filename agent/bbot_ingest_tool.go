@@ -111,7 +111,7 @@ func (t *ToolSet) ingestBbot() actool.CoreTool {
 
 func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if t.as == nil {
-		return actool.Errorf("ingest_bbot is not enabled: AssetStore is not initialized"), nil
+		return actool.Errorf("ingest_scan_output is not enabled: AssetStore is not initialized"), nil
 	}
 	var a struct {
 		Path string `json:"path"`

@@ -85,11 +85,8 @@ var toolHints = map[string]toolHint{
 	"ghidra": {
 		Skill: "ghidra", SkillNote: "load it to unlock this tool and follow the sidecar workflow.",
 	},
-	"ingest_bbot": {
-		Skill: "bbot-recon", SkillNote: "load it to unlock this tool and follow the bbot event-graph workflow.",
-	},
 	"ingest_scan_output": {
-		Skill: "nuclei-scan", SkillNote: "load it to unlock this tool and follow the nuclei scan workflow.",
+		Skill: "nuclei-scan", SkillNote: "load nuclei-scan or bbot-recon to unlock this tool and follow the scanner workflow.",
 	},
 	"js_harvest": {
 		Skill: "api-recon", SkillNote: "load it to unlock this tool and follow the API recon workflow.",

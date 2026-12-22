@@ -55,6 +55,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		skillMeta := map[string]skillToolMeta{}
 		visibleSkills := map[string]bool{}
 		skillGated := map[string]string{}
+		var skillBoundTools map[string]bool
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
@@ -87,6 +88,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 					visibleNames = append(visibleNames, key)
 				}
 				skillGated = skillGatedToolsFor(visibleNames, skillMeta)
+				if rows, err := pg.ListTools(); err == nil {
+					boundTools := make(map[string]bool, len(rows))
+					for _, row := range rows {
+						if row.Enabled && slices.Contains(row.Agents, a.Key) {
+							boundTools[row.Key] = true
+						}
+					}
+					skillBoundTools = boundTools
+				}
 			}
 			// A server named by any visible skill's `mcps:` is skill-gated: its tools
 			// are deferred + locked (not in the global block) until that skill loads.
@@ -220,7 +230,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			skillTool := skillToolWithMeta{CoreTool: conciseSkillTool{reg.Tool()}, reg: reg, meta: skillMeta}
+			skillTool := skillToolWithMeta{CoreTool: conciseSkillTool{reg.Tool()}, reg: reg, meta: skillMeta, bound: skillBoundTools}
 			extra = append(extra, meterSkillTool(skillTool, pg, reg, a.Key, agent.RunInfoFrom(ctx)))
 		}
 

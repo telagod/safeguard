@@ -25,7 +25,7 @@ func TestSkillGatedToolDeferredUntilSkillLoads(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(skillDir, skillName), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	md := "---\nname: t-gated\ndescription: gated test skill\ntools: [record_fact]\ngated-tools: [record_fact]\n---\nbody"
+	md := "---\nname: t-gated\ndescription: gated test skill\ntools: [record_fact, probe_loot_http]\ngated-tools: [record_fact]\n---\nbody"
 	if err := os.WriteFile(filepath.Join(skillDir, skillName, "SKILL.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +91,9 @@ func TestSkillGatedToolDeferredUntilSkillLoads(t *testing.T) {
 	}
 	if len(res.Extra) == 0 || !strings.Contains(res.Extra[0].Text(), "## Tools for this skill") {
 		t.Fatalf("skill guidance missing declared tools block: %+v", res.Extra)
+	}
+	if strings.Contains(res.Extra[0].Text(), "probe_loot_http") {
+		t.Fatalf("skill guidance lists a tool not bound to worker: %s", res.Extra[0].Text())
 	}
 }
 

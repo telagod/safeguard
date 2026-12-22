@@ -203,3 +203,22 @@ func TestToolRAGAutoModeActivatesOnlyOnLargeCatalog(t *testing.T) {
 		t.Fatalf("explicit off trimmed catalog (%d -> %d)", len(large), len(gotOff))
 	}
 }
+
+// When the non-core tools already fit in k, projection is a no-op and the
+// scorer is never called (auto mode stays cheap on lean catalogs).
+func TestToolRAGNoOpWhenCandidatesFitK(t *testing.T) {
+	keep := toolRAGKeep(nil)
+	called := false
+	score := func(string, []actool.CoreTool) ([]float64, error) {
+		called = true
+		return nil, errors.New("must not score")
+	}
+	in := ragCatalog(25)
+	out, projected, err := projectTools(ragQuery, in, keep, 100, score)
+	if err != nil || projected || called {
+		t.Fatalf("projected=%v called=%v err=%v", projected, called, err)
+	}
+	if !slices.Equal(ragNames(out), ragNames(in)) {
+		t.Fatalf("catalog changed: %v", ragNames(out))
+	}
+}

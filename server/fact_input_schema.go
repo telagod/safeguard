@@ -127,3 +127,74 @@ WHERE key='record_fact' AND system AND kind='builtin'
 		log.Printf("[facts] repair record_fact schema: %v", err)
 	}
 }
+
+// refreshRecordFactCompact replaces the pre-compaction record_fact description
+// and schema item descriptions with the shorter current texts ONCE. Only exact
+// known defaults are replaced; operator edits survive.
+func (s *Server) refreshRecordFactCompact() {
+	const flag = "tool_schema_refresh_record_fact_compact_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	var seed *agent.ToolSeed
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if sd.Key == "record_fact" {
+			seed = &sd
+			break
+		}
+	}
+	row, err := s.m.pg.GetTool("record_fact")
+	if err != nil {
+		log.Printf("[facts] read record_fact for compact refresh: %v", err)
+		return
+	}
+	if row == nil || seed == nil {
+		return
+	}
+	if !row.System || row.Kind != "builtin" {
+		_ = s.m.pg.SetSetting(flag, "true")
+		return
+	}
+	legacyTool, legacyFacts, legacyItems := agent.RecordFactLegacyDescriptions()
+	legacyFactsV2, legacyItemsV2 := agent.RecordFactCompactLegacyDescriptions()
+	desc := row.Description
+	if desc == seed.Desc || slices.Contains(legacyTool, desc) {
+		desc = seed.Desc
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(row.Schema, &schema); err != nil {
+		log.Printf("[facts] decode record_fact schema for compact refresh: %v", err)
+		return
+	}
+	repaired := agent.RepairRecordFactSchema(schema)
+	facts := repaired["properties"].(map[string]any)["facts"].(map[string]any)
+	canonFacts := seed.Schema["properties"].(map[string]any)["facts"].(map[string]any)
+	if d, ok := facts["description"].(string); ok && (slices.Contains(legacyFactsV2, d) || slices.Contains(legacyFacts, d)) {
+		facts["description"] = canonFacts["description"]
+	}
+	items := facts["items"].(map[string]any)["properties"].(map[string]any)
+	canonItems := canonFacts["items"].(map[string]any)["properties"].(map[string]any)
+	for name, prop := range items {
+		p, _ := prop.(map[string]any)
+		want, _ := canonItems[name].(map[string]any)
+		if p == nil || want == nil {
+			continue
+		}
+		d, _ := p["description"].(string)
+		if d == legacyItemsV2[name] || d == legacyItems[name] {
+			p["description"] = want["description"]
+		}
+	}
+	raw, err := json.Marshal(repaired)
+	if err != nil {
+		return
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, schema=$2::jsonb, updated_at=now()
+WHERE key='record_fact' AND system AND kind='builtin'
+  AND (description IS DISTINCT FROM $1 OR schema IS DISTINCT FROM $2::jsonb)`, desc, string(raw)); err != nil {
+		log.Printf("[facts] compact refresh record_fact: %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+	log.Printf("[facts] record_fact compact description/schema published (one-time)")
+}

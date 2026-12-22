@@ -106,7 +106,7 @@ func TestShippedSkillsDeclareValidTools(t *testing.T) {
 	// The specialized playbooks must gate their tools.
 	for skill, want := range map[string][]string{
 		"ghidra":      {"ghidra"},
-		"bbot-recon":  {"ingest_bbot"},
+		"bbot-recon":  {"ingest_scan_output"},
 		"nuclei-scan": {"ingest_scan_output"},
 		"api-recon":   {"js_harvest", "wayback_cdx", "mpa_spider", "route_extract"},
 	} {
@@ -126,13 +126,13 @@ func TestShippedSkillsDeclareValidTools(t *testing.T) {
 func TestSkillGatedToolsFor(t *testing.T) {
 	meta := map[string]skillToolMeta{
 		"ghidra":     {Tools: []string{"ghidra"}, GatedTools: []string{"ghidra"}},
-		"bbot-recon": {Tools: []string{"ingest_bbot"}, GatedTools: []string{"ingest_bbot"}},
+		"bbot-recon": {Tools: []string{"ingest_scan_output"}, GatedTools: []string{"ingest_scan_output"}},
 	}
 	got := skillGatedToolsFor([]string{"ghidra"}, meta)
 	if len(got) != 1 || got["ghidra"] != "ghidra" {
 		t.Fatalf("skillGatedToolsFor = %v", got)
 	}
-	if _, ok := got["ingest_bbot"]; ok {
+	if _, ok := got["ingest_scan_output"]; ok {
 		t.Fatalf("invisible skill's gated tool leaked: %v", got)
 	}
 }

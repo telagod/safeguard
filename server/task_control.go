@@ -147,7 +147,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		s.engine.cancelExec(t.ID, pauseCause)
 		var persistErr error
 		if !lifecycle.Paused {
-			persistErr = s.m.ApplyTaskPause(t.ID)
+			persistErr = s.m.ApplyTaskPauseWithCause(t.ID, pauseCauseCode(pauseCause))
 		}
 		if err := persistErr; err != nil {
 			// A safety pause must remain fail-closed if persistence fails. The

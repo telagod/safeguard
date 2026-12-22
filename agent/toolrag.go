@@ -73,6 +73,11 @@ func projectTools(query string, tools []actool.CoreTool, keep map[string]bool, k
 			cands = append(cands, t)
 		}
 	}
+	// Nothing to project: every non-core tool fits in k. Skip BM25 scoring so
+	// auto mode is a cheap no-op on catalogs that are already lean.
+	if len(cands) <= k {
+		return tools, false, nil
+	}
 	ranked, err := rankTools(query, cands, score)
 	if err != nil {
 		return tools, false, err
@@ -236,7 +241,7 @@ func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool,
 	if err != nil {
 		slog.Warn("[tool-rag] scoring failed, using full catalog", "agent", agentKey, "tools", len(tools), "err", err)
 	} else if !projected {
-		slog.Info("[tool-rag] using full catalog (empty query or under threshold)", "agent", agentKey, "tools", len(tools), "min_catalog", toolRAGMinCatalog)
+		slog.Info("[tool-rag] using full catalog (empty query, under threshold, or no projection needed)", "agent", agentKey, "tools", len(tools), "min_catalog", toolRAGMinCatalog)
 	} else {
 		names := make([]string, len(out))
 		for i, t := range out {

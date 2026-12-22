@@ -1844,6 +1844,7 @@ func (m *Manager) applyTaskAdmission(id string, expected taskLifecycleState, sta
 	        ELSE NULL
 	    END,
 	    paused=false,
+	    pause_cause='',
 	    queued=$3,
 	    queued_at=CASE
 	        WHEN NOT $3 THEN NULL
@@ -1932,31 +1933,38 @@ func (m *Manager) applyTaskAdmission(id string, expected taskLifecycleState, sta
 // bootstrap task still performs goal decomposition, but the next enqueue receives
 // a new queued_at timestamp and therefore moves to the FIFO tail.
 func (m *Manager) ApplyTaskPause(id string) error {
+	return m.ApplyTaskPauseWithCause(id, "")
+}
+
+// ApplyTaskPauseWithCause persists the pause plus the reason code (e.g.
+// sandbox_unavailable) so startup can auto-resume platform-outage pauses
+// without touching operator pauses.
+func (m *Manager) ApplyTaskPauseWithCause(id, cause string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	return m.applyTaskPauseLocked(id, true)
+	return m.applyTaskPauseForAttemptLocked(id, true, nil, cause)
 }
 
 // The caller holds taskStateMu. A user pause can pull a task out of FIFO.
 // A stale settlement may only block a currently admitted task.
 func (m *Manager) applyTaskPauseLocked(id string, allowQueued bool) error {
-	return m.applyTaskPauseForAttemptLocked(id, allowQueued, nil)
+	return m.applyTaskPauseForAttemptLocked(id, allowQueued, nil, "")
 }
 
-func (m *Manager) applyTaskPauseForAttemptLocked(id string, allowQueued bool, attempt *int64) error {
+func (m *Manager) applyTaskPauseForAttemptLocked(id string, allowQueued bool, attempt *int64, cause string) error {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
 	}
 	var mode string
 	const pause = `UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
+		SET paused=true, pause_cause=$4, queued=false, queued_at=NULL, paused_at=now()
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false AND ($2 OR NOT queued)
 		  AND ($3::bigint IS NULL OR initialization_attempt=$3)
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,'')`
 	err = m.pg.CommitTaskTransition(context.Background(), func(tx *sql.Tx) error {
-		return tx.QueryRow(pause, n, allowQueued, attempt).Scan(&mode)
+		return tx.QueryRow(pause, n, allowQueued, attempt, cause).Scan(&mode)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		if attempt != nil {

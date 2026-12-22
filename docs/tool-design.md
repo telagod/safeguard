@@ -52,7 +52,7 @@ Current gated tools:
 | Skill | Gated tools |
 |---|---|
 | `ghidra` | `ghidra` (action=status\|analyze\|job\|functions\|decompile\|strings\|attack_surface) |
-| `bbot-recon` | `ingest_bbot` |
+| `bbot-recon` | `ingest_scan_output` |
 | `nuclei-scan` | `ingest_scan_output` |
 | `api-recon` | `js_harvest`, `wayback_cdx`, `mpa_spider`, `route_extract`, `traffic_blob` |
 | `finding-evidence` | `traffic_blob` |
@@ -66,8 +66,8 @@ MCP tools use the same mechanism through the skill's `mcps:` field.
 - Worker and pentest see the shipped playbooks (they execute them).
 - Planner sees the shipped playbooks so it can route workers to the right skill
   and load one itself when planning a specialist phase.
-- Reporter and mainagent see `finding-evidence` because both can record or
-  report findings directly.
+- Reporter sees `finding-evidence` because it writes finding reports;
+  mainagent no longer does (its record/report tools were trimmed).
 - `playwright-cli` and `scopesentry` remain opt-in (they need a browser/MCP
   setup).
 
@@ -150,10 +150,11 @@ tools (fewer, higher-level tools; one tool per workflow):
 | `ghidra_status`, `ghidra_analyze`, `ghidra_job`, `ghidra_functions`, `ghidra_decompile`, `ghidra_strings`, `ghidra_attack_surface` | `ghidra` | `status`, `analyze`, `job`, `functions`, `decompile`, `strings`, `attack_surface` |
 | `traffic_signals`, `traffic_ai_surface` | `traffic_analyze` | `mode: signals\|ai_surface` |
 | `list_loot_funnel`, `list_finding_loot` | `list_loot` | optional `finding_id` / `secret_sha16` |
+| `ingest_bbot`, `ingest_scan_output` | `ingest_scan_output` | `format: nmap-xml\|nuclei-jsonl\|httpx-jsonl\|ffuf-json\|bbot-jsonl` |
 
 - `consolidatePlatformToolsV1`, `consolidateDelegateToolsV1`,
-  `consolidateGhidraToolsV1`, `consolidateTrafficToolsV1`, and
-  `consolidateLootToolsV1` (server migrations) copy bindings from the old rows
+  `consolidateGhidraToolsV1`, `consolidateTrafficToolsV1`,
+  `consolidateLootToolsV1`, and `consolidateIngestToolsV1` (server migrations) copy bindings from the old rows
   to the new tools and delete the old rows; new rows are seeded by
   `seedOrchestrationTools` / `BuiltinToolSeeds` / `seedLootVerifierAgent` with
   their default bindings.
@@ -164,7 +165,7 @@ tools (fewer, higher-level tools; one tool per workflow):
   their pattern is still the V1 default (operator edits survive).
 - `manage_skill` is in `intercept.noTargetTools` (like the old skill tools);
   `manage_custom_tool` / `manage_mcp` remain target-scanned.
-- The Auto prompt is refreshed once via `builtin_prompt_refresh_v4`.
+- The Auto prompt is refreshed once via `builtin_prompt_refresh_v6`.
 
 ## Naming convention
 
@@ -208,12 +209,11 @@ workflow has several modes:
   `get_task_blackboard`, `list_loot`, and `trigger_loot_verify` tools its prompt
   references; disabled `finding-evidence` for mainagent because the tools that
   skill orchestrates are no longer bound.
-- **pentest** (solo assessment): 18 → 14 bound (visible 11 → 7). Removed
+- **pentest** (solo assessment): 18 → 13 bound (visible 11 → 7). Removed
   `list_companies`, `list_task_credentials`, `run_verifier`, `shodan_query`;
-  kept the seven skill-gated tools (`ghidra`, `ingest_bbot`,
-  `ingest_scan_output`, `js_harvest`, `mpa_spider`, `route_extract`,
-  `wayback_cdx`) because they are schema-deferred and unlocked by the skills
-  pentest can see.
+  kept the skill-gated tools (`ghidra`, `ingest_scan_output`, `js_harvest`,
+  `mpa_spider`, `route_extract`, `wayback_cdx`) because they are
+  schema-deferred and unlocked by the skills pentest can see.
 - One-shot migration: `trimMainPentestToolsV1` (applies the same trim map to
   existing DBs, adds the mainagent loot/blackboard bindings, disables
   `finding-evidence` for mainagent).
@@ -223,9 +223,10 @@ workflow has several modes:
 - **worker**: visible schemas 31 → 29 by moving `traffic_blob` (0 calls in
   30 days; behind `finding-evidence` / `api-recon`) and `mcp_status` (13 calls;
   behind `gsc-sast` / `rea`) to skill-gated deferred tools. Both stay bound and
-  are unlocked by loading the matching skill. All other worker tools are either
-  actively used or are skill-gated deferred tools, so no further safe removal
-  was found.
+  are unlocked by loading the matching skill. After the `ingest_bbot`
+  consolidation worker has 37 bound tools (29 visible + 8 deferred). All other
+  worker tools are either actively used or are skill-gated deferred tools, so no
+  further safe removal was found.
 
 ## Other agents trim
 
@@ -242,6 +243,33 @@ workflow has several modes:
   tool is used or is one of the skill-gated/deferred tools.
 - One-shot migration: `trimOtherAgentsV1`; prompt refresh bumped to
   `builtin_prompt_refresh_v6`.
+
+## Context and prompt optimizations
+
+- **record_fact compact contract**: the pre-compaction description/schema item
+  descriptions (including the production legacy description) are replaced once
+  by `refreshRecordFactCompact` (`tool_schema_refresh_record_fact_compact_v1`);
+  operator edits survive. This cuts the largest worker tool from ~7.4k to
+  ~4.5k characters.
+- **Tool RAG short-circuit**: `projectTools` returns the full catalog without
+  BM25 scoring when every non-core tool already fits in `k`, so auto mode is a
+  cheap no-op on lean catalogs.
+- **Skill guidance filtering**: `## Tools for this skill` only lists tools
+  actually bound to the calling agent (DB binding check), so a skill never
+  points the model at a tool it cannot call.
+- **Prompt alignment**: worker and pentest prompts no longer reference
+  unbound tools; `traffic_blob` is described as skill-gated and
+  `traffic_messages` as opt-in.
+
+## Deploy resilience
+
+- `tasks.pause_cause` (migration 0061) records why a task was paused
+  (`paused_by_user`, `paused_by_orchestrator`, `sandbox_unavailable`,
+  `proxy_unavailable`, ...). `ApplyTaskPauseWithCause` persists it; resume
+  clears it.
+- On startup `autoResumeInterruptedTasks` resumes only tasks paused by
+  `sandbox_unavailable` / `proxy_unavailable` after the platform health checks
+  pass. Operator pauses are never auto-resumed.
 
 ## Evaluation baseline (production, 30 days)
 
@@ -286,6 +314,5 @@ unused-bound sets — the next trim candidates.
   agent on representative tasks, so description/hint changes are measured
   rather than guessed.
 - Consider consolidating the remaining specialized families after usage data
-  justifies it (e.g. `ingest_bbot` / `ingest_scan_output`, `traffic_messages`
-  into `traffic_get`), always with a binding-copy migration and legacy approval
-  coverage.
+  justifies it (e.g. `traffic_messages` into `traffic_get`), always with a
+  binding-copy migration and legacy approval coverage.

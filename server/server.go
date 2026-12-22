@@ -358,6 +358,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.consolidateDelegateToolsV1()  // one-time: replace delegate_agent/delegate_parallel with delegate
 		s.consolidateGhidraToolsV1()    // one-time: replace ghidra_* with the action-enum ghidra tool
 		s.consolidateTrafficToolsV1()   // one-time: replace traffic_signals/traffic_ai_surface with traffic_analyze
+		s.consolidateIngestToolsV1()    // one-time: replace ingest_bbot with ingest_scan_output (format=bbot-jsonl)
 		s.trimTrafficAnalyzeDefaultV1() // one-time: keep traffic_analyze unbound by default on pre-existing DBs
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
@@ -535,6 +536,9 @@ func (s *Server) restoreTaskRuntimes() {
 			}
 		}
 	}
+	// Resume tasks paused by a platform outage (sandbox runner / proxy pool)
+	// once the platform is healthy again; operator pauses stay paused.
+	s.autoResumeInterruptedTasks()
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),
