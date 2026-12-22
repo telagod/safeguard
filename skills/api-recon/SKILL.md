@@ -1,11 +1,26 @@
 ---
 name: api-recon
-description: 收集网站API接口时调用该skill。
+description: "Discover a web application's API surface from frontend assets and recorded traffic: extract backend API paths, methods, parameters, frontend routes, and UI triggers; use when recon needs to map REST/GraphQL/WebSocket endpoints or analyze JavaScript bundles."
+tools: [traffic_search, traffic_get, traffic_blob, js_harvest, wayback_cdx, mpa_spider, route_extract, insert_assets, record_fact, list_assets]
+gated-tools: [js_harvest, wayback_cdx, mpa_spider, route_extract]
 ---
 
 # API Recon（前端接口侦察）
 
 在**已授权**前提下，尽可能完整地发现：**后端 API**（路径、方法、参数、响应体）、**前端路由**、**UI 功能触发点**（Tab、弹窗、表格操作等）。
+
+---
+
+## Tools
+
+Loading this skill unlocks the recon helpers below (schema-deferred: discover with `SearchExtraTools`, invoke with `ExecuteExtraTool`):
+
+- `js_harvest` — fetch a page or JS bundle through the egress proxy; extract API routes, sourcemaps, WebSockets, cloud buckets, and masked credential matches.
+- `mpa_spider` — bounded same-host crawl (up to 30 pages / depth 3) through the egress proxy.
+- `wayback_cdx` — enumerate historical URLs from the Internet Archive CDX API.
+- `route_extract` — statically extract API routes, GraphQL/Swagger paths, full URLs, WebSocket endpoints, and cloud buckets from local files.
+- `traffic_search` / `traffic_get` / `traffic_blob` — query and read the recorded HTTP traffic.
+- `insert_assets` / `record_fact` / `list_assets` — persist discovered assets and conclusions.
 
 ---
 

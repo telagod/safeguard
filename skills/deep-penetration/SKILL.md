@@ -1,6 +1,7 @@
 ---
 name: deep-penetration
 description: Post-foothold deep exploitation across authorized databases, configs, environment variables, middleware, internal orchestration consoles, and object storage. Invoke immediately once an initial RCE, LFI, SSRF, SQLi, actuator, secret, or admin foothold is confirmed to extract verified, high-impact proof rather than stopping at shallow surface evidence.
+tools: [record_fact, report_finding, update_finding_intel, save_task_credential, list_task_credentials, emit_lead, traffic_search, traffic_get]
 ---
 
 # Deep Penetration & Post-Foothold Extraction

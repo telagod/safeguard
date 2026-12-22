@@ -3988,5 +3988,8 @@
   "All values": "Tüm değerler",
   "high": "yüksek",
   "medium": "orta",
-  "low": "düşük"
+  "low": "düşük",
+  "Declared tools": "Bildirilen araçlar",
+  "(no declared tools)": "(bildirilen araç yok)",
+  "Schema withheld until this skill loads": "Şema bu beceri yüklenene kadar gizlenir"
 }

@@ -1750,6 +1750,8 @@ export interface SkillItem {
   license?: string; // optional: SPDX identifier or free text
   compatibility?: string; // optional: environment requirements
   mcps?: string[]; // MCP server names this skill unlocks on load
+  tools?: string[]; // built-in/host tools this skill orchestrates (frontmatter tools:)
+  gated_tools?: string[]; // tools whose schema is withheld until this skill loads
   files: string[]; // files in the skill directory
   // Call stats (the skill_usage ledger). A skill never called: calls=0, last_used absent.
   calls: number;

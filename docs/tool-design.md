@@ -1,0 +1,145 @@
+# Tool design and skill coordination
+
+This document records the design rules for SAFEGUARD's agent tools and how they
+cooperate with skills. It is based on Anthropic's published guidance:
+
+- [Writing effective tools for agents](https://www.anthropic.com/engineering/writing-tools-for-agents)
+- [Equipping agents for the real world with Agent Skills](https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills)
+- [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices)
+
+## Core model
+
+- **Tools are capabilities.** A tool is a deterministic action or data access
+  (query assets, read traffic, record a fact, run a verifier). Its name, schema,
+  and handler live in code; the DB `tools` table only edits the model-facing
+  description/schema and per-agent bindings.
+- **Skills are procedures.** A skill is a `SKILL.md` (plus optional references
+  and scripts) that teaches *when* and *how* to use tools for a class of work:
+  API recon, nuclei scans, Ghidra analysis, finding evidence, etc.
+- **Skills coordinate tools.** A skill declares the tools it orchestrates in
+  frontmatter; loading the skill unlocks the tools it gates and injects the
+  declared tool list into the skill guidance message.
+
+## Principles applied
+
+### 1. Progressive disclosure
+
+Only the core tool schemas are sent on every turn. Specialized tools stay bound
+to the agent but are **schema-deferred**: their names are withheld from the
+model's tool list until the matching skill loads. The model discovers a deferred
+tool's schema with `SearchExtraTools` and invokes it with `ExecuteExtraTool`.
+
+Skill-gated tools are declared in the skill's frontmatter:
+
+```yaml
+---
+name: ghidra
+description: "Static reverse engineering ... Use when a task has a compiled artifact ..."
+tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
+gated-tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
+---
+```
+
+- `tools:` — every catalog tool the skill orchestrates (documentation + the
+  `## Tools for this skill` block in the guidance message).
+- `gated-tools:` — the subset whose schemas are withheld until the skill loads.
+  Must be a subset of `tools:`. Each gated tool has a default agent binding in
+  `server/skill_tools.go` (`skillGatedToolDefaultAgents`); the one-time
+  `bindSkillGatedToolsV1` migration applies it to existing DBs.
+
+Current gated tools:
+
+| Skill | Gated tools |
+|---|---|
+| `ghidra` | `ghidra_status`, `ghidra_analyze`, `ghidra_job`, `ghidra_functions`, `ghidra_decompile`, `ghidra_strings`, `ghidra_attack_surface` |
+| `bbot-recon` | `ingest_bbot` |
+| `nuclei-scan` | `ingest_scan_output` |
+| `api-recon` | `js_harvest`, `wayback_cdx`, `mpa_spider`, `route_extract` |
+
+MCP tools use the same mechanism through the skill's `mcps:` field.
+
+### 2. Skill visibility
+
+- Worker and pentest see the shipped playbooks (they execute them).
+- Planner sees the shipped playbooks so it can route workers to the right skill
+  and load one itself when planning a specialist phase.
+- Reporter and mainagent see `finding-evidence` because both can record or
+  report findings directly.
+- `playwright-cli` and `scopesentry` remain opt-in (they need a browser/MCP
+  setup).
+
+Defaults are seeded by `builtinSkillVisibility` in `db/db.go` with
+`ON CONFLICT DO NOTHING`, so a user's explicit toggle-off is never resurrected.
+
+### 3. Tool descriptions: routing and skill pointers
+
+`agent/tool_hints.go` appends code-owned guidance to the model-facing
+description at assembly time (it does not touch DB-edited descriptions):
+
+- **Routing** for overlapping tools, e.g. `record_fact` vs `report_finding` vs
+  `emit_lead`, `list_assets` vs `list_untested_assets`, `get_worker_trace` vs
+  `search_all_worker_traces` vs `get_worker_output`.
+- **Skill pointers** for tools that belong to a procedure. The skill line is
+  appended only when the skill is visible to the calling agent, so an agent is
+  never told to load a skill it cannot see.
+
+### 4. One skill listing surface
+
+The skill list is rendered once, in the system prompt (`SkillRoutingBlock`,
+budget 8000 chars, descriptions clipped at 220 runes). The `Skill` meta-tool's
+own description is kept short and no longer repeats the listing, avoiding
+paying for the same metadata twice.
+
+### 5. Tool RAG counts visible tools
+
+`applyToolRAG`'s auto threshold counts only tools whose schemas are actually
+loaded (deferred tools excluded). A lean catalog with a few deferred tools is
+not projected.
+
+### 6. Default bindings stay lean
+
+`agent.DefaultToolBindingTrim()` removes specialized or zero-usage tools from
+default bindings (they remain in the catalog and can be bound manually in the
+UI). Skill-gated tools are intentionally *not* trimmed: they stay bound and are
+deferred until their skill loads.
+
+## Adding a tool or skill
+
+Checklist:
+
+1. **Tool**: define it in code with a name that says what it does and a
+   description that includes when to use it and when to use a neighbour instead.
+   Seed it into the `tools` table. Add a routing/skill hint in
+   `agent/tool_hints.go` if it overlaps another tool or belongs to a skill.
+2. **Skill**: write `SKILL.md` with a third-person description that states
+   *what it does and when to use it* (concrete trigger terms). Add `tools:` for
+   the tools it orchestrates. If a tool is specialized and only useful through
+   the skill, add it to `gated-tools:` and to `skillGatedToolDefaultAgents`.
+3. **Bindings**: add the gated tool to the default agents in
+   `agent/toolcatalog.go` (built-in) or `seedOrchestrationTools` (host tool),
+   and to `skillGatedToolDefaultAgents`.
+4. **Tests**: `server/skill_tools_test.go` validates that shipped skills only
+   reference real tools and that every gated tool has a default binding;
+   `server/skill_gating_test.go` covers deferral and unlock.
+
+## Audit snapshot (production, 30 days before this change)
+
+- 103 catalog tools; 53 built-in domain tools, 50 host tools.
+- Default bindings after the trim pass: worker 34, planner 31, auto 26,
+  mainagent 23, pentest 14, reporter 14, loot_verifier 4, goals 2, retester 2.
+- Skill calls: 438 total; `ai-key-valuation` 238 and `api-recon` 189 dominated;
+  `finding-evidence` was called once despite being the core evidence contract.
+- Planner had no skills visible; reporter had none.
+- Several tools with zero or near-zero calls remained bound (e.g. `ghidra_*`,
+  `ingest_*`, `js_harvest`, `mpa_spider`, `route_extract`).
+
+## Future work
+
+- Consolidate platform create/update pairs (`create_skill` + `update_skill_file`,
+  `create_custom_tool` + `update_custom_tool`, `create_mcp` + `update_mcp`) into
+  action-enum tools, with a compatibility migration.
+- Introduce consistent resource prefixes for new tools (e.g. `asset_*`,
+  `finding_*`, `traffic_*`) without renaming existing keys.
+- Add an evaluation harness that records tool-selection accuracy, call counts,
+  and token usage per agent, so description/hint changes are measured rather
+  than guessed.

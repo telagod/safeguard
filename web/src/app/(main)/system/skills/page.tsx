@@ -1109,6 +1109,30 @@ export default function SkillsPage() {
                   </div>
 
                   <div className="space-y-2">
+                    <Label className="text-muted-foreground text-xs">{t("Declared tools")}</Label>
+                    {selectedSkill.tools && selectedSkill.tools.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedSkill.tools.map((tool) => {
+                          const gated = selectedSkill.gated_tools?.includes(tool) ?? false;
+                          return (
+                            <Badge
+                              key={tool}
+                              variant={gated ? "default" : "secondary"}
+                              className="font-mono font-normal text-xs"
+                              title={gated ? t("Schema withheld until this skill loads") : undefined}
+                            >
+                              {tool}
+                              {gated ? " · gated" : ""}
+                            </Badge>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-muted-foreground text-xs">{t("(no declared tools)")}</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
                     <Label className="text-muted-foreground text-xs">{t("Visibility (granted per agent)")}</Label>
                     <div className="space-y-2">
                       {agents.map((a) => (

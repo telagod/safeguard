@@ -48,9 +48,17 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	}
 	// Default-binding trim: specialized / zero-usage tools stay in the catalog
 	// but are not bound to the trimmed agents by default.
-	for _, k := range []string{"ghidra_analyze", "ingest_bbot", "ingest_scan_output", "compute_totp", "lookup_secret_provenance", "knowledge_lookup"} {
+	for _, k := range []string{"compute_totp", "lookup_secret_provenance", "knowledge_lookup"} {
 		if sd, ok := byKey[k]; !ok || len(sd.Agents) != 0 {
 			t.Errorf("%s should be catalog-only by default, agents=%v", k, sd.Agents)
+		}
+	}
+	// Skill-gated tools stay bound to the executors; their schemas are withheld
+	// until the matching skill loads (see server/skill_tools.go).
+	for _, k := range []string{"ghidra_analyze", "ghidra_status", "ingest_bbot", "ingest_scan_output"} {
+		sd, ok := byKey[k]
+		if !ok || !slices.Contains(sd.Agents, "worker") || !slices.Contains(sd.Agents, "pentest") {
+			t.Errorf("%s should be bound to worker and pentest (skill-gated), agents=%v", k, sd.Agents)
 		}
 	}
 	if sd := byKey["shodan_query"]; len(sd.Agents) != 0 {

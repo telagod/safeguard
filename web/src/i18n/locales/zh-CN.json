@@ -3988,5 +3988,8 @@
   "All values": "全部价值",
   "high": "高",
   "medium": "中",
-  "low": "低"
+  "low": "低",
+  "Declared tools": "声明的工具",
+  "(no declared tools)": "(未声明工具)",
+  "Schema withheld until this skill loads": "架构延迟到该技能加载后才下发"
 }

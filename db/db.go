@@ -463,29 +463,33 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // default — the user turns them on per-agent when needed. scopesentry additionally
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
+//
+// Planner sees the shipped playbooks so it can route workers to the right skill
+// (and load one itself when planning a specialist phase); reporter and mainagent
+// get finding-evidence because both can record or report findings directly.
 var builtinSkillVisibility = map[string][]string{
-	"ai-app-security":         {"pentest", "worker"},
-	"ai-key-valuation":        {"pentest", "worker"},
-	"api-recon":               {"pentest", "worker"},
-	"api-security":            {"pentest", "worker"},
-	"artex-auth-rce":          {"pentest", "worker"},
-	"bbot-recon":              {"pentest", "worker"},
-	"business-logic-exploit":  {"pentest", "worker"},
-	"codeaudit":               {"pentest", "worker"},
-	"deep-penetration":        {"pentest", "worker"},
-	"edr-bypass-re":           {"pentest", "worker"},
-	"finding-evidence":        {"pentest", "worker"},
-	"ghidra":                  {"pentest", "worker"},
-	"gsc-sast":                {"pentest", "worker"},
-	"iot-protocols":           {"pentest", "worker"},
-	"lateral-movement":        {"pentest", "worker"},
-	"mqtt-iov":                {"pentest", "worker"},
-	"nuclei-scan":             {"pentest", "worker"},
-	"patch-diff":              {"pentest", "worker"},
-	"post-exploit-getshell":   {"pentest", "worker"},
-	"rea":                     {"pentest", "worker"},
-	"satcom-recon":            {"pentest", "worker"},
-	"third-party-code-review": {"pentest", "worker"},
+	"ai-app-security":         {"pentest", "worker", "planner"},
+	"ai-key-valuation":        {"pentest", "worker", "planner"},
+	"api-recon":               {"pentest", "worker", "planner"},
+	"api-security":            {"pentest", "worker", "planner"},
+	"artex-auth-rce":          {"pentest", "worker", "planner"},
+	"bbot-recon":              {"pentest", "worker", "planner"},
+	"business-logic-exploit":  {"pentest", "worker", "planner"},
+	"codeaudit":               {"pentest", "worker", "planner"},
+	"deep-penetration":        {"pentest", "worker", "planner"},
+	"edr-bypass-re":           {"pentest", "worker", "planner"},
+	"finding-evidence":        {"pentest", "worker", "planner", "reporter", "mainagent"},
+	"ghidra":                  {"pentest", "worker", "planner"},
+	"gsc-sast":                {"pentest", "worker", "planner"},
+	"iot-protocols":           {"pentest", "worker", "planner"},
+	"lateral-movement":        {"pentest", "worker", "planner"},
+	"mqtt-iov":                {"pentest", "worker", "planner"},
+	"nuclei-scan":             {"pentest", "worker", "planner"},
+	"patch-diff":              {"pentest", "worker", "planner"},
+	"post-exploit-getshell":   {"pentest", "worker", "planner"},
+	"rea":                     {"pentest", "worker", "planner"},
+	"satcom-recon":            {"pentest", "worker", "planner"},
+	"third-party-code-review": {"pentest", "worker", "planner"},
 }
 
 // syncArtexGodSkillVisibility removes legacy skill visibility bindings once on

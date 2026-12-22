@@ -1,6 +1,7 @@
 ---
 name: lateral-movement
 description: Expand verified credentials, tokens, certificates, configs, and host/container footholds horizontally across sibling subdomains, APIs, Kubernetes/Docker services, CI/CD, Git, and SSO/IAM boundaries. Invoke whenever capability_handles or harvested credentials exist to uncover multi-service blast radius safely and without noisy spraying.
+tools: [record_fact, report_finding, update_finding_intel, save_task_credential, list_task_credentials, emit_lead, traffic_search, traffic_get]
 ---
 
 # Cross-Surface Credential Reuse & Lateral Movement

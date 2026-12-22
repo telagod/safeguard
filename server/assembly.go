@@ -52,6 +52,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
+		skillMeta := map[string]skillToolMeta{}
+		visibleSkills := map[string]bool{}
+		skillGated := map[string]string{}
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
@@ -70,6 +73,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						reg = nil
 					}
 				}
+			}
+			if reg != nil {
+				skillMeta = loadSkillToolMeta(skillDir)
+				var visibleNames []string
+				for _, s := range reg.List() {
+					visibleSkills[s.Name] = true
+					key := s.Name
+					if s.Dir != "" {
+						key = filepath.Base(s.Dir)
+						visibleSkills[key] = true
+					}
+					visibleNames = append(visibleNames, key)
+				}
+				skillGated = skillGatedToolsFor(visibleNames, skillMeta)
 			}
 			// A server named by any visible skill's `mcps:` is skill-gated: its tools
 			// are deferred + locked (not in the global block) until that skill loads.
@@ -157,10 +174,20 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			if reg == nil {
 				return
 			}
-			if s, ok := reg.Get(skillName); ok {
-				for _, srv := range s.MCPs {
-					unlock.Add(serverTools[srv]...)
-				}
+			s, ok := reg.Get(skillName)
+			if !ok {
+				return
+			}
+			for _, srv := range s.MCPs {
+				unlock.Add(serverTools[srv]...)
+			}
+			// Skill-gated built-in/host tools: loading the skill unlocks them.
+			key := s.Name
+			if s.Dir != "" {
+				key = filepath.Base(s.Dir)
+			}
+			for _, tool := range skillMeta[key].GatedTools {
+				unlock.Add(tool)
 			}
 		}
 
@@ -177,6 +204,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 						}
 					}
 				}
+				key := s.Name
+				if s.Dir != "" {
+					key = filepath.Base(s.Dir)
+				}
+				for _, tool := range skillMeta[key].GatedTools {
+					if !globalSet[tool] {
+						reveal = append(reveal, tool)
+					}
+				}
 				slices.Sort(reveal)
 				return actool.RenderDeferredToolsBlock(reveal)
 			}
@@ -184,7 +220,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			skillTool := skillToolWithMeta{CoreTool: conciseSkillTool{reg.Tool()}, reg: reg, meta: skillMeta}
+			extra = append(extra, meterSkillTool(skillTool, pg, reg, a.Key, agent.RunInfoFrom(ctx)))
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -227,15 +264,29 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
 		def := agent.DeferredInfo{
-			Deferred:    allNames,
-			GlobalNames: globalNames,
-			Unlock:      unlock,
-			UnlockSkill: unlockSkill,
-			SkillIndex:  agent.SkillRoutingBlock(skillSummaries),
+			Deferred:      allNames,
+			GlobalNames:   globalNames,
+			Unlock:        unlock,
+			UnlockSkill:   unlockSkill,
+			SkillIndex:    agent.SkillRoutingBlock(skillSummaries),
+			SkillGated:    skillGated,
+			VisibleSkills: visibleSkills,
 		}
 		return extra, def, cleanup
 	})
 }
+
+// conciseSkillTool keeps the Skill meta-tool's description short: the skill
+// listing already lives in the system prompt (SkillRoutingBlock), so repeating
+// it in the tool description would pay for the same metadata twice. The tool
+// still accepts any visible skill name.
+type conciseSkillTool struct{ actool.CoreTool }
+
+func (c conciseSkillTool) Description() string {
+	return "Invokes a named skill — a reusable procedure — and returns its step-by-step instructions for you to follow. Loading a skill also unlocks the specialized tools it declares. The available skills are listed in your system prompt; pass the exact skill name."
+}
+
+func (c conciseSkillTool) Prompt() string { return "" }
 
 // logMCPFailure logs a failed MCP connect or tools/list. The error text can
 // carry the remote server's response, so it is quoted: a CR or LF in it must

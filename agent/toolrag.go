@@ -183,6 +183,25 @@ func toolRAGKeep(deferred []string) map[string]bool {
 	return keep
 }
 
+// visibleToolCount counts tools whose schemas are sent to the model (i.e. not
+// deferred). Used for the auto-mode threshold.
+func visibleToolCount(tools []actool.CoreTool, deferred []string) int {
+	if len(deferred) == 0 {
+		return len(tools)
+	}
+	hidden := make(map[string]bool, len(deferred))
+	for _, n := range deferred {
+		hidden[n] = true
+	}
+	n := 0
+	for _, t := range tools {
+		if !hidden[t.Name()] {
+			n++
+		}
+	}
+	return n
+}
+
 // applyToolRAG is the AugmentTools hook. Explicit on/off obeys SAFEGUARD_TOOL_RAG;
 // when unset or "auto", projection activates automatically only on large catalogs
 // (>= toolRAGAutoMinCatalog, 35+ tools) with a non-empty query.
@@ -195,7 +214,10 @@ func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool,
 		return tools
 	case "", "auto":
 		autoMode = true
-		if len(tools) < toolRAGAutoMinCatalog {
+		// Count only tools whose schemas are actually loaded: deferred tools
+		// (MCP/custom/skill-gated) are withheld from the prompt, so they must not
+		// push a lean catalog over the auto threshold.
+		if visibleToolCount(tools, deferred) < toolRAGAutoMinCatalog {
 			return tools
 		}
 	default:

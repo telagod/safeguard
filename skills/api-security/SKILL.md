@@ -1,6 +1,7 @@
 ---
 name: api-security
 description: "Invoke this skill when the task is authorized offensive testing of a REST, GraphQL, WebSocket, or SOAP API beyond recon: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input validation, business logic, rate-limit trust confusion, and excessive data exposure."
+tools: [traffic_search, traffic_get, record_fact, report_finding, update_finding_intel, emit_lead, save_task_credential, list_task_credentials]
 ---
 
 # API Security Testing (REST, GraphQL, WebSocket, SOAP)

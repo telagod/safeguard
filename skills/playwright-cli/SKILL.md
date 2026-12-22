@@ -1,6 +1,6 @@
 ---
 name: playwright-cli
-description: Automate browser interactions, test web pages and work with Playwright tests.
+description: "Automate browser interactions, test web pages, and work with Playwright tests using the playwright-cli command-line tool. Use when a task needs a real browser: authenticated UI flows, client-side rendering, screenshots, or interactive web testing."
 allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 ---
 

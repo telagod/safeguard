@@ -781,10 +781,9 @@ func (s *Server) seedOrchestrationTools() {
 	}
 	for _, rt := range []actool.CoreTool{s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX()} {
 		schema, _ := json.Marshal(rt.InputSchema())
-		bindings := json.RawMessage(`["worker"]`)
-		if rt.Name() == "mpa_spider" {
-			bindings = json.RawMessage(`[]`)
-		}
+		// Skill-gated by api-recon: bound to the executors, schema withheld until
+		// the skill loads.
+		bindings := json.RawMessage(`["worker","pentest"]`)
 		_ = s.m.PG().SeedTool(rt.Name(), rt.Description(), schema, bindings)
 	}
 	{
@@ -1490,6 +1489,27 @@ func (s *Server) trimDefaultToolBindingsV1() {
 			if err := s.m.pg.RemoveAgentFromTool(agentKey, toolKey); err != nil {
 				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
 				return // on error the flag is not set; retried on next startup
+			}
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// bindSkillGatedToolsV1 binds the skill-gated tools to their default agents ONCE
+// (guarded by a settings flag). These tools stay bound but their schemas are
+// withheld until the matching skill loads (see server/skill_tools.go). Fresh DBs
+// get the bindings from BuiltinToolSeeds / seedOrchestrationTools; existing DBs
+// may have had them trimmed or never bound (e.g. mpa_spider, pentest ghidra).
+func (s *Server) bindSkillGatedToolsV1() {
+	const flag = "skill_gated_tools_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for toolKey, agents := range skillGatedToolDefaultAgents {
+		for _, agentKey := range agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{toolKey}); err != nil {
+				log.Printf("[tools] skill-gated bind %s to %s failed: %v", toolKey, agentKey, err)
+				return // flag not set; retried on next startup
 			}
 		}
 	}

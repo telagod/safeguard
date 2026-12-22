@@ -1,6 +1,7 @@
 ---
 name: finding-evidence
 description: "Invoke when recording, reporting, or verifying a vulnerability finding in ARTEX, or when proving a goal. Require verbatim evidence bound to real captured HTTP traffic: use record_fact for exploration, report_finding only for confirmed vulns, bind_finding_traffic + update_finding_report with exact evidence quotes, prove_goal with verified provenance; keep third-party intel separate; never fabricate traffic ids, quotes, or reproducible proof; honor evidence_version."
+tools: [record_fact, report_finding, bind_finding_traffic, update_finding_report, get_finding_traffic, prove_goal, record_coverage, goal_met, traffic_search, traffic_get, traffic_blob, traffic_messages, update_finding_intel]
 ---
 
 # Finding evidence (keep the receipts)

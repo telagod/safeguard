@@ -1,6 +1,7 @@
 ---
 name: mqtt-iov
-description: 测试 MQTT broker 或车联网/IoT 后端（遥测、TSP 云、设备影子、按 VIN/设备 ID 下发指令）时调用。覆盖匿名接入、主题枚举、ACL 越权、弱口令、保留消息敏感信息、TLS 配置与 broker 版本漏洞。
+description: "Use when testing an MQTT broker or connected-vehicle/IoT backend (telemetry, TSP cloud, device shadow, VIN/device-ID command dispatch): anonymous access, topic enumeration, ACL bypass, weak credentials, retained-message leaks, TLS configuration, and broker version vulnerabilities."
+tools: [record_fact, report_finding, emit_lead, traffic_search, traffic_get]
 ---
 
 # MQTT & 车联网（IoV）后端测试

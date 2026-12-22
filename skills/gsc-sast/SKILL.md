@@ -1,6 +1,7 @@
 ---
 name: gsc-sast
 description: When target source code, Git repos, dependency manifests, or build artifacts are exposed, call GSC MCP for SAST/SCA/secret scanning producing verifiable code-level findings with PoC verification.
+tools: [mcp_status, record_fact, report_finding, emit_lead]
 ---
 
 # GSC SAST — Static Code Scanning

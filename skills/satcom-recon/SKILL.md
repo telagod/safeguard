@@ -1,6 +1,7 @@
 ---
 name: satcom-recon
-description: 评估卫星通信相关目标时调用——VSAT/卫星调制解调器与地面站的管理面（IP 可达的 Web/SNMP/SSH 管理口）、以及用 SDR 对下行信号做被动捕获与解调分析（Iridium/Inmarsat/VSAT/AIS/ADS-B/ACARS 等）。默认被动接收 + 管理面测试，不发射。
+description: "Use when assessing satellite-communication targets: VSAT/satellite modem and ground-station management planes (IP-reachable Web/SNMP/SSH) and passive SDR capture/demodulation analysis of downlinks (Iridium/Inmarsat/VSAT/AIS/ADS-B/ACARS); default to passive reception and management-plane testing, no transmission."
+tools: [record_fact, report_finding, emit_lead, traffic_search, traffic_get]
 ---
 
 # 卫星通信（SATCOM）侦察与测试

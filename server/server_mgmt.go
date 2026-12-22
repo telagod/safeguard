@@ -1277,6 +1277,8 @@ type skillFileNode struct {
 	License       string   `json:"license,omitempty"`
 	Compatibility string   `json:"compatibility,omitempty"`
 	MCPs          []string `json:"mcps,omitempty"`
+	Tools         []string `json:"tools,omitempty"`
+	GatedTools    []string `json:"gated_tools,omitempty"`
 	Files         []string `json:"files"`
 	// Usage ledger (db/skill_usage.go). Calls is 0 and LastUsed nil for a skill that
 	// was never invoked — the ledger only has rows for skills agents actually loaded.
@@ -1289,6 +1291,7 @@ type skillFileNode struct {
 func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 	_ = os.MkdirAll(s.skillDir, 0o755)
 	allReg, _ := loadSkillsConfined(s.skillDir)
+	toolMetaByDir := loadSkillToolMeta(s.skillDir)
 	metaByDir := map[string]skill.Skill{}
 	if allReg != nil {
 		for _, sk := range allReg.List() {
@@ -1329,6 +1332,10 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			node.License = meta.License
 			node.Compatibility = meta.Compatibility
 			node.MCPs = meta.MCPs
+		}
+		if tm, ok := toolMetaByDir[dirName]; ok {
+			node.Tools = tm.Tools
+			node.GatedTools = tm.GatedTools
 		}
 		node.Files, _ = walkSkillFiles(filepath.Join(s.skillDir, dirName))
 		if node.Files == nil {

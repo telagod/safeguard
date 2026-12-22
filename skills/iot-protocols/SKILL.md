@@ -1,6 +1,7 @@
 ---
 name: iot-protocols
-description: 遇到 Web/HTTP 之外的 IoT/OT 协议端口或设备时调用——CoAP、Modbus/工控、BLE 蓝牙、Zigbee/802.15.4、UPnP/SSDP、mDNS/DNS-SD、AMQP 等。给出每种协议的发现、枚举、鉴权与越权测试方法；写入/控制类操作默认只读、需授权。
+description: "Use when a target exposes non-HTTP IoT/OT protocol ports or devices (CoAP, Modbus/industrial, BLE, Zigbee/802.15.4, UPnP/SSDP, mDNS/DNS-SD, AMQP): discovery, enumeration, authentication, and authorization testing methods per protocol; write/control operations are read-only by default and require authorization."
+tools: [record_fact, report_finding, emit_lead, traffic_search, traffic_get]
 ---
 
 # IoT / OT 协议测试速查

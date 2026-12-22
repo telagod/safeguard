@@ -46,7 +46,7 @@ const skillIndexMax = 1200
 
 // SkillRoutingRule is the mandatory-routing instruction shared by both skill
 // system-prompt blocks.
-const skillRoutingRule = "**Skills available to you (MANDATORY routing)** — before exploring any weakness class or hand-rolling a procedure, check this list. When a skill matches your intent, your FIRST action must be to call the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins."
+const skillRoutingRule = "**Skills available to you (MANDATORY routing)** — before exploring any weakness class or hand-rolling a procedure, check this list. When a skill matches your intent, your FIRST action must be to call the Skill tool (`Skill {\"name\": \"<skill>\"}`) and follow its phases; where the skill and your own plan disagree, the skill wins. Loading a skill also unlocks the specialized tools it declares."
 
 // SkillIndexBlock renders the agent's skills as a names-only system-prompt block.
 // Kept for callers without descriptions; SkillRoutingBlock adds one-line triggers.
@@ -94,8 +94,11 @@ type SkillSummary struct {
 
 const (
 	// skillRoutingMax bounds the detailed routing block. Once the budget is hit,
-	// remaining skills degrade to name-only so they stay invokable.
-	skillRoutingMax     = 3600
+	// remaining skills degrade to name-only so they stay invokable. The Skill
+	// meta-tool no longer repeats the listing (it was duplicated in the tool
+	// description), so this block is the single discovery surface and gets the
+	// larger budget.
+	skillRoutingMax     = 8000
 	skillRoutingDescMax = 220 // runes per clipped description
 )
 

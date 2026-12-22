@@ -3988,5 +3988,8 @@
   "All values": "Toutes les valeurs",
   "high": "élevée",
   "medium": "moyenne",
-  "low": "faible"
+  "low": "faible",
+  "Declared tools": "Outils déclarés",
+  "(no declared tools)": "(aucun outil déclaré)",
+  "Schema withheld until this skill loads": "Schéma masqué jusqu'au chargement de cette compétence"
 }

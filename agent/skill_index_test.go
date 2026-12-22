@@ -43,7 +43,7 @@ func TestSkillIndexBlock_Caps(t *testing.T) {
 	if !strings.Contains(block, "more, all listed in the Skill tool") {
 		t.Fatalf("cap must announce the hidden names:\n%s", block)
 	}
-	if got := len(block); got > skillIndexMax+400 {
+	if got := len(block); got > skillIndexMax+len(skillRoutingRule)+50 {
 		t.Fatalf("block not bounded: %d bytes", got)
 	}
 	// The cap must cut on a name boundary, never mid-name.

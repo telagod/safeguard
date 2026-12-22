@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"sort"
 	"sync"
 
 	actool "github.com/Autumn-27/norma/tool"
@@ -20,10 +21,18 @@ type DeferredInfo struct {
 	DNSLogGuidance  string            // code-owned global callback policy, independent of skills
 	FindingGuidance string            // derived from the final permitted tools, including DB overrides
 	SkillIndex      string            // names-only skill index for the system prompt ("" when no skills)
-	Deferred        []string          // all MCP tool names (schema withheld)
-	GlobalNames     []string          // MCP names to list in the system-prompt block
-	Unlock          *actool.UnlockSet // shared call-gate; nil when no MCP tools
+	Deferred        []string          // all deferred tool names (schema withheld)
+	GlobalNames     []string          // deferred names to list in the system-prompt block
+	Unlock          *actool.UnlockSet // shared call-gate; nil when no deferred tools
 	UnlockSkill     func(skillName string)
+	// SkillGated maps a tool key to the skill that unlocks it. The server fills
+	// this from skill frontmatter for the skills visible to the agent; AugmentTools
+	// only defers a gated tool that survived ToolResolve (i.e. is actually callable
+	// by this agent), so the deferred list never advertises a tool the agent lacks.
+	SkillGated map[string]string
+	// VisibleSkills is the set of skill directory names visible to this agent.
+	// Code-owned tool hints only point at a skill the agent can actually load.
+	VisibleSkills map[string]bool
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools
@@ -85,6 +94,29 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
 	}
+	// Skill-gated tools: withhold the schema of a gated tool only when the tool
+	// actually survived resolution for this agent. The skill's OnInvoke hook
+	// unlocks it; until then ExecuteExtraTool refuses the call.
+	if len(def.SkillGated) > 0 {
+		present := make(map[string]bool, len(out))
+		for _, t := range out {
+			present[t.Name()] = true
+		}
+		seen := make(map[string]bool, len(def.Deferred))
+		for _, n := range def.Deferred {
+			seen[n] = true
+		}
+		for name := range def.SkillGated {
+			if present[name] && !seen[name] {
+				def.Deferred = append(def.Deferred, name)
+				seen[name] = true
+			}
+		}
+		sort.Strings(def.Deferred)
+	}
+	// Skill hints + routing guidance ride on the model-facing descriptions
+	// (code-owned, so they stay current without touching DB-edited descriptions).
+	out = withSkillHints(out, def.VisibleSkills)
 	// Tool RAG (off by default): lexical projection of the bound list; only removes.
 	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)

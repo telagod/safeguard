@@ -65,7 +65,15 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 		// assessment (solo assessment agent) binds by default: list assets / insert assets /
 		// report finding / list findings / list companies.
 		// New databases are seeded from here; old databases are migrated by seedPentestDefaultBindings.
-		"pentest": {ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(), ts.saveTaskCredential(), ts.listTaskCredentials(), ts.routeExtract(), ts.computeTOTP(), ts.lookupSecretProvenance()},
+		"pentest": {
+			ts.listAssets(), ts.insertAssets(), ts.addFinding(), ts.listFindings(), ts.listCompanies(),
+			ts.saveTaskCredential(), ts.listTaskCredentials(), ts.routeExtract(), ts.computeTOTP(), ts.lookupSecretProvenance(),
+			// Skill-gated tools: bound by default, schema withheld until the matching
+			// skill loads (ghidra / bbot-recon / nuclei-scan).
+			ts.ghidraStatus(), ts.ghidraAnalyze(), ts.ghidraJob(), ts.ghidraFunctions(),
+			ts.ghidraDecompile(), ts.ghidraStrings(), ts.ghidraAttackSurface(),
+			ts.ingestBbot(), ts.ingestScanOutput(),
+		},
 	}
 }
 
@@ -89,17 +97,12 @@ var defaultUnbound = map[string]bool{"goal_met": true}
 // agent's default toolset lean: specialized or zero-usage tools are opt-in.
 // BuiltinToolSeeds applies it to fresh seeds; the server's one-time
 // trimDefaultToolBindingsV1 migration applies the same map to existing DBs.
+//
+// Skill-gated tools (ghidra_*, ingest_*, recon helpers) are NOT trimmed: they stay bound but
+// their schemas are deferred until the matching skill loads (see
+// server/skill_tools.go and agent/tool_hints.go).
 var defaultToolBindingTrim = map[string][]string{
 	// Worker: specialized / zero-usage tools.
-	"ghidra_analyze":           {"worker"},
-	"ghidra_attack_surface":    {"worker"},
-	"ghidra_decompile":         {"worker"},
-	"ghidra_functions":         {"worker"},
-	"ghidra_job":               {"worker"},
-	"ghidra_status":            {"worker"},
-	"ghidra_strings":           {"worker"},
-	"ingest_bbot":              {"worker"},
-	"ingest_scan_output":       {"worker"},
 	"compute_totp":             {"worker", "pentest"},
 	"lookup_secret_provenance": {"worker", "pentest"},
 	"knowledge_lookup":         {"worker", "planner"},
@@ -107,14 +110,13 @@ var defaultToolBindingTrim = map[string][]string{
 	"traffic_messages":         {"worker", "reporter"},
 	"traffic_signals":          {"worker"},
 	// OSINT / verifier tools: keep the primary executor, opt-in elsewhere.
-	"fofa_query":    {"worker", "pentest", "planner", "mainagent", "auto"},
-	"mpa_spider":    {"worker", "pentest", "planner", "mainagent", "auto"},
-	"js_harvest":    {"planner", "mainagent", "auto"},
-	"wayback_cdx":   {"planner", "mainagent", "auto"},
-	"shodan_query":  {"mainagent", "auto"},
-	"run_verifier":  {"planner", "mainagent", "auto"},
-	"dnslog":        {"planner", "pentest", "assistant"},
-	"mcp_status":    {"auto", "pentest"},
+	"fofa_query":   {"worker", "pentest", "planner", "mainagent", "auto"},
+	"js_harvest":   {"planner", "mainagent", "auto"},
+	"wayback_cdx":  {"planner", "mainagent", "auto"},
+	"shodan_query": {"mainagent", "auto"},
+	"run_verifier": {"planner", "mainagent", "auto"},
+	"dnslog":       {"planner", "pentest", "assistant"},
+	"mcp_status":   {"auto", "pentest"},
 	// Planning / orchestration extras.
 	"add_company_scope":      {"mainagent", "planner", "auto"},
 	"delegate_agent":         {"auto", "mainagent", "planner"},

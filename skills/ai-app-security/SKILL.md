@@ -1,6 +1,7 @@
 ---
 name: ai-app-security
 description: "Invoke this skill when the task is authorized offensive testing of AI-enabled web applications: LLM chat/assistant endpoints, RAG knowledge bases, agentic tool-use workflows, and MCP (Model Context Protocol) servers (OWASP LLM Top 10, indirect prompt injection, cross-tenant RAG leakage, tool abuse, and OOB exfiltration verification)."
+tools: [traffic_search, traffic_get, record_fact, report_finding, update_finding_intel, emit_lead, insert_assets, list_assets]
 ---
 
 # AI, LLM, RAG, and MCP Application Security Testing

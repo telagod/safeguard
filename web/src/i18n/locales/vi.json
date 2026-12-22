@@ -3988,5 +3988,8 @@
   "All values": "Tất cả giá trị",
   "high": "cao",
   "medium": "trung bình",
-  "low": "thấp"
+  "low": "thấp",
+  "Declared tools": "Công cụ được khai báo",
+  "(no declared tools)": "(không có công cụ được khai báo)",
+  "Schema withheld until this skill loads": "Lược đồ bị giữ lại cho đến khi kỹ năng này được tải"
 }

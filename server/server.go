@@ -361,6 +361,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			log.Printf("[loot-verifier] seed: %v", err)
 		}
 		s.trimDefaultToolBindingsV1() // one-time: lean default bindings (specialized tools stay opt-in)
+		s.bindSkillGatedToolsV1()     // one-time: bind skill-gated tools (schema withheld until the skill loads)
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)
