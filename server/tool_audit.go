@@ -17,13 +17,15 @@ import (
 //   - how many tools each agent actually sees vs has deferred;
 //   - which skills are used and which names agents wished existed.
 type toolAuditAgent struct {
-	AgentKey    string   `json:"agent_key"`
-	Bound       int      `json:"bound"`
-	Visible     int      `json:"visible"`
-	Deferred    int      `json:"deferred"`
-	Calls       int      `json:"calls"`
-	Errors      int      `json:"errors"`
-	UnusedBound []string `json:"unused_bound"`
+	AgentKey       string   `json:"agent_key"`
+	Bound          int      `json:"bound"`
+	Visible        int      `json:"visible"`
+	Deferred       int      `json:"deferred"`
+	Calls          int      `json:"calls"`
+	Errors         int      `json:"errors"`
+	UnusedBound    []string `json:"unused_bound"`
+	UnusedVisible  []string `json:"unused_visible"`
+	UnusedDeferred []string `json:"unused_deferred"`
 }
 
 type toolAuditTool struct {
@@ -36,12 +38,12 @@ type toolAuditTool struct {
 }
 
 type toolAuditResponse struct {
-	WindowDays    int             `json:"window_days"`
-	GeneratedAt   time.Time       `json:"generated_at"`
+	WindowDays    int              `json:"window_days"`
+	GeneratedAt   time.Time        `json:"generated_at"`
 	Agents        []toolAuditAgent `json:"agents"`
-	Tools         []toolAuditTool `json:"tools"`
-	Skills        []db.SkillStat  `json:"skills"`
-	MissingSkills []db.SkillStat  `json:"missing_skills"`
+	Tools         []toolAuditTool  `json:"tools"`
+	Skills        []db.SkillStat   `json:"skills"`
+	MissingSkills []db.SkillStat   `json:"missing_skills"`
 }
 
 func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
@@ -105,10 +107,12 @@ func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		row := toolAuditAgent{
-			AgentKey:    a.Key,
-			Calls:       callsByAgent[a.Key],
-			Errors:      errorsByAgent[a.Key],
-			UnusedBound: []string{},
+			AgentKey:       a.Key,
+			Calls:          callsByAgent[a.Key],
+			Errors:         errorsByAgent[a.Key],
+			UnusedBound:    []string{},
+			UnusedVisible:  []string{},
+			UnusedDeferred: []string{},
 		}
 		for _, t := range tools {
 			if !t.Enabled || !slices.Contains(t.Agents, a.Key) || t.Kind == "shell" {
@@ -122,9 +126,16 @@ func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
 			}
 			if callsByAgentTool[a.Key][t.Key] == 0 {
 				row.UnusedBound = append(row.UnusedBound, t.Key)
+				if t.Deferred || gated[t.Key] {
+					row.UnusedDeferred = append(row.UnusedDeferred, t.Key)
+				} else {
+					row.UnusedVisible = append(row.UnusedVisible, t.Key)
+				}
 			}
 		}
 		sort.Strings(row.UnusedBound)
+		sort.Strings(row.UnusedVisible)
+		sort.Strings(row.UnusedDeferred)
 		outAgents = append(outAgents, row)
 	}
 	sort.Slice(outAgents, func(i, j int) bool { return outAgents[i].AgentKey < outAgents[j].AgentKey })

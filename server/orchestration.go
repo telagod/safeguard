@@ -744,7 +744,7 @@ func (s *Server) seedOrchestrationTools() {
 		if t.Name() == "bind_finding_traffic" {
 			bindings = json.RawMessage(`["reporter"]`)
 		} else if t.Name() == "get_task_blackboard" {
-			bindings = json.RawMessage(`["auto","planner","worker"]`)
+			bindings = json.RawMessage(`["auto","planner","worker","mainagent"]`)
 		}
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
@@ -1249,7 +1249,7 @@ func (s *Server) seedBlackboardToolBinding() {
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	for _, agentKey := range []string{"auto", "planner", "worker"} {
+	for _, agentKey := range []string{"auto", "planner", "worker", "mainagent"} {
 		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"get_task_blackboard"}); err != nil {
 			log.Printf("[blackboard] bind tool for %s failed: %v", agentKey, err)
 			return
@@ -1630,6 +1630,40 @@ func (s *Server) consolidateDelegateToolsV1() {
 		}
 		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
 			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// trimMainPentestToolsV1 applies the mainagent/pentest default-binding trim
+// ONCE on existing DBs and binds the loot/blackboard tools the mainagent prompt
+// references. Fresh DBs get the same through DefaultToolBindingTrim and the seed
+// functions. finding-evidence is disabled for mainagent because it no longer
+// carries the record/report tools that skill orchestrates.
+func (s *Server) trimMainPentestToolsV1() {
+	const flag = "main_pentest_tools_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for toolKey, agents := range agent.DefaultToolBindingTrim() {
+		for _, agentKey := range agents {
+			if agentKey != "mainagent" && agentKey != "pentest" {
+				continue
+			}
+			if err := s.m.pg.RemoveAgentFromTool(agentKey, toolKey); err != nil {
+				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
+				return // flag not set; retried on next startup
+			}
+		}
+	}
+	if err := s.m.pg.AddAgentToToolBinding("mainagent", []string{"get_task_blackboard", "list_loot", "trigger_loot_verify"}); err != nil {
+		log.Printf("[tools] bind mainagent loot/blackboard tools failed: %v", err)
+		return
+	}
+	if ag, err := s.m.pg.GetAgentByKey("mainagent"); err == nil && ag != nil {
+		if err := s.m.pg.ToggleSkillVisibility(ag.ID, "finding-evidence", false); err != nil {
+			log.Printf("[tools] disable finding-evidence for mainagent failed: %v", err)
 			return
 		}
 	}

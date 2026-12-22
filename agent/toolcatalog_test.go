@@ -24,7 +24,7 @@ func TestBuiltinToolSeeds(t *testing.T) {
 		}
 		byKey[s.Key] = s
 	}
-	// record_fact is bound to worker (also mainagent, which can log confirmed facts).
+	// record_fact is bound to worker (mainagent is trimmed; it is an orchestrator).
 	rf, ok := byKey["record_fact"]
 	hasWorker := false
 	for _, a := range rf.Agents {
@@ -75,6 +75,18 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	}
 	if sd := byKey["list_assets"]; slices.Contains(sd.Agents, "auto") {
 		t.Errorf("list_assets should not default-bind auto: %v", sd.Agents)
+	}
+	// Mainagent is an orchestrator: write/asset/OSINT tools are trimmed.
+	for _, k := range []string{"record_fact", "report_finding", "insert_assets", "list_agents", "network_access", "add_task_scope", "list_untested_assets", "emit_lead", "update_finding_intel"} {
+		if sd, ok := byKey[k]; ok && slices.Contains(sd.Agents, "mainagent") {
+			t.Errorf("%s should not default-bind mainagent: %v", k, sd.Agents)
+		}
+	}
+	// Pentest trims unused visible tools (gated tools stay bound).
+	for _, k := range []string{"list_companies", "list_task_credentials"} {
+		if sd, ok := byKey[k]; ok && slices.Contains(sd.Agents, "pentest") {
+			t.Errorf("%s should not default-bind pentest: %v", k, sd.Agents)
+		}
 	}
 }
 

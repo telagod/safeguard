@@ -370,7 +370,7 @@ func (s *Server) lootVerifySandboxContext(ctx context.Context, convID, sourceTas
 func lootToolDefaultAgents(toolKey string) []string {
 	switch toolKey {
 	case "list_loot":
-		return []string{"auto", "planner", "worker", db.ReporterAgentKey, db.LootVerifierAgentKey}
+		return []string{"auto", "planner", "worker", "mainagent", db.ReporterAgentKey, db.LootVerifierAgentKey}
 	case "trigger_loot_verify":
 		return []string{"auto", "pentest", "mainagent", "planner"}
 	case "probe_loot_http", "record_loot_verification":

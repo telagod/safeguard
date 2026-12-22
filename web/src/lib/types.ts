@@ -1750,6 +1750,8 @@ export interface ToolAuditAgent {
   calls: number;
   errors: number;
   unused_bound: string[];
+  unused_visible: string[];
+  unused_deferred: string[];
 }
 
 export interface ToolAuditTool {

@@ -17,7 +17,10 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 	if err := g.m.pg.AddAgentToToolBinding("auto", []string{"fofa_query", "report_finding"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.m.pg.AddAgentToToolBinding("mainagent", []string{"get_task_blackboard"}); err != nil {
+	if err := g.m.pg.AddAgentToToolBinding("mainagent", []string{"record_fact", "get_task_blackboard", "trigger_loot_verify"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.pg.AddAgentToToolBinding("pentest", []string{"list_companies", "run_verifier"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.m.pg.Exec(`DELETE FROM settings WHERE key='tool_bindings_trim_v1'`); err != nil {
@@ -44,7 +47,13 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 	check("ghidra", "worker", true)
 	check("fofa_query", "auto", false)
 	check("report_finding", "auto", false)
-	check("get_task_blackboard", "mainagent", false)
+	check("record_fact", "mainagent", false)
+	// Mainagent keeps the loot/blackboard tools its prompt references.
+	check("get_task_blackboard", "mainagent", true)
+	check("trigger_loot_verify", "mainagent", true)
+	// Pentest trims unused visible tools.
+	check("list_companies", "pentest", false)
+	check("run_verifier", "pentest", false)
 	// Untrimmed bindings stay intact.
 	check("list_assets", "worker", true)
 	check("record_fact", "worker", true)

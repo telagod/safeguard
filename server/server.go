@@ -368,6 +368,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.consolidateLootToolsV1()    // one-time: replace list_loot_funnel/list_finding_loot with list_loot (after list_loot is seeded)
 		s.trimDefaultToolBindingsV1() // one-time: lean default bindings (specialized tools stay opt-in)
 		s.bindSkillGatedToolsV1()     // one-time: bind skill-gated tools (schema withheld until the skill loads)
+		s.trimMainPentestToolsV1()    // one-time: trim mainagent/pentest defaults + bind mainagent loot/blackboard tools
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)

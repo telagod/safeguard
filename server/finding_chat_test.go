@@ -319,8 +319,8 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		want []string
 		deny []string
 	}{
-		"list_loot":                {want: []string{"auto", "planner", "worker", db.ReporterAgentKey, db.LootVerifierAgentKey}, deny: []string{"pentest", "mainagent"}},
-		"trigger_loot_verify":      {want: []string{"auto"}, deny: []string{"pentest", "mainagent", "planner"}},
+		"list_loot":                {want: []string{"auto", "planner", "worker", "mainagent", db.ReporterAgentKey, db.LootVerifierAgentKey}, deny: []string{"pentest"}},
+		"trigger_loot_verify":      {want: []string{"auto", "mainagent"}, deny: []string{"pentest", "planner"}},
 		"probe_loot_http":          {want: []string{db.LootVerifierAgentKey}, deny: []string{"pentest", "auto", "mainagent"}},
 		"record_loot_verification": {want: []string{db.LootVerifierAgentKey}, deny: []string{"pentest", "auto", "mainagent"}},
 	}

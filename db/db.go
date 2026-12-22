@@ -481,7 +481,7 @@ var builtinSkillVisibility = map[string][]string{
 	"codeaudit":               {"pentest", "worker", "planner"},
 	"deep-penetration":        {"pentest", "worker", "planner"},
 	"edr-bypass-re":           {"pentest", "worker", "planner"},
-	"finding-evidence":        {"pentest", "worker", "planner", "reporter", "mainagent"},
+	"finding-evidence":        {"pentest", "worker", "planner", "reporter"},
 	"ghidra":                  {"pentest", "worker", "planner"},
 	"gsc-sast":                {"pentest", "worker", "planner"},
 	"iot-protocols":           {"pentest", "worker", "planner"},

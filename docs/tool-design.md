@@ -196,6 +196,25 @@ workflow has several modes:
 - `db/intercept_persistence_seed_test.go` covers the V2 approval-rule upgrade
   and preserves operator edits.
 
+## Mainagent / pentest trim
+
+- **mainagent** (human interface): 23 → 17 bound (all visible). Removed
+  write/asset/OSINT tools it does not use (`record_fact`, `report_finding`,
+  `insert_assets`, `list_agents`, `network_access`, `add_task_scope`,
+  `list_untested_assets`, `emit_lead`, `update_finding_intel`); bound the
+  `get_task_blackboard`, `list_loot`, and `trigger_loot_verify` tools its prompt
+  references; disabled `finding-evidence` for mainagent because the tools that
+  skill orchestrates are no longer bound.
+- **pentest** (solo assessment): 18 → 14 bound (visible 11 → 7). Removed
+  `list_companies`, `list_task_credentials`, `run_verifier`, `shodan_query`;
+  kept the seven skill-gated tools (`ghidra`, `ingest_bbot`,
+  `ingest_scan_output`, `js_harvest`, `mpa_spider`, `route_extract`,
+  `wayback_cdx`) because they are schema-deferred and unlocked by the skills
+  pentest can see.
+- One-shot migration: `trimMainPentestToolsV1` (applies the same trim map to
+  existing DBs, adds the mainagent loot/blackboard bindings, disables
+  `finding-evidence` for mainagent).
+
 ## Evaluation baseline (production, 30 days)
 
 The audit endpoint is the baseline for future tool-design changes. A snapshot
