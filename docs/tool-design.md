@@ -211,6 +211,28 @@ and after a change:
 - `skills` / `missing_skills`: which playbooks are used and which names agents
   wished existed.
 
+Snapshot after the consolidation deploy (`0.7.1-701-gb09923c7`, 30-day window;
+`is_error` was added in this deploy, so historical rows read as 0 errors and
+error rates become meaningful from the next calls onward):
+
+| Agent | Bound | Unused in 30d |
+|---|---:|---:|
+| worker | 38 | 5 |
+| planner | 30 | 1 |
+| auto | 22 | 5 |
+| mainagent | 23 | 20 |
+| pentest | 18 | 12 |
+| reporter | 14 | 2 |
+| loot_verifier | 3 | 1 |
+
+Top tools by calls: `submit_intent_handoff` 15,026; `record_coverage` 14,656;
+`traffic_search` 12,659; `shodan_query` 9,780; `list_assets` 4,701;
+`get_task_worker_trace` 4,437; `network_access` 4,339; `record_fact` 4,036.
+
+Skills: `ai-key-valuation` 238, `api-recon` 189; the remaining eight used
+skills were called 1–3 times each. `mainagent` and `pentest` have the largest
+unused-bound sets — the next trim candidates.
+
 ## Future work
 
 - Add a task-level evaluation harness that records tool-selection accuracy per
