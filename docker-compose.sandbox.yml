@@ -69,6 +69,13 @@ services:
     image: safeguard-worker:local
     profiles: ["build-only"]
 
+  safeguard-worker-full:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker-full
+    image: safeguard-worker-full:local
+    profiles: ["worker-full"]
+
   safeguard-egress-proxy:
     build:
       context: .

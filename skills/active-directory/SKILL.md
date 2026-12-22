@@ -15,10 +15,13 @@ or run lockout-prone spraying unless the program explicitly permits it.
 
 Run `command -v` before relying on a tool. The stock strict-sandbox worker
 ships `nmap` (TCP-connect shim), `curl`, `python3`, `ssh`, `nc`, `dig`, and
-`git`, but not Impacket, NetExec, BloodHound, Certipy, or Kerbrute. If a tool
-is missing, use the Python/HTTP fallbacks below, an authorized MCP server, or
-record a capability gap with `report_capability_gap` — do not download binaries
-from the internet at runtime.
+`git`, but not Impacket, NetExec, BloodHound, Certipy, or Kerbrute. The optional
+`safeguard-worker-full` image adds Impacket (`impacket-*`), Certipy,
+`bloodhound-python`, `ldapsearch`, `smbclient`, `rpcclient`, and `kinit`;
+NetExec and Kerbrute are still not included. If a tool is missing, use the
+Python/HTTP fallbacks below, an authorized MCP server, or record a capability
+gap with `report_capability_gap` — do not download binaries from the internet
+at runtime.
 
 Useful checks:
 

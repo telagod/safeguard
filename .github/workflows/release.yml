@@ -165,6 +165,7 @@ jobs:
         include:
           - { name: runner, dockerfile: Dockerfile.runner }
           - { name: worker, dockerfile: Dockerfile.worker }
+          - { name: worker-full, dockerfile: Dockerfile.worker-full }
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
           - { name: egress-router, dockerfile: Dockerfile.egress-router }
     steps:

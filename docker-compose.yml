@@ -196,6 +196,16 @@ services:
     image: safeguard-worker:local
     profiles: ["build-only"]
 
+  # Optional full worker: bbot, Impacket, Hashcat/Hydra/John, Node/Playwright.
+  # Build with: docker compose --profile worker-full build safeguard-worker-full
+  # Then set SAFEGUARD_WORKER_IMAGE=safeguard-worker-full:local in .env.
+  safeguard-worker-full:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker-full
+    image: safeguard-worker-full:local
+    profiles: ["worker-full"]
+
   safeguard-egress-proxy:
     build:
       context: .

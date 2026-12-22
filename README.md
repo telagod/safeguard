@@ -357,7 +357,10 @@ worker remains confined to the intent it claimed.
   prompt/playbook material. The worker image ships the pinned web-scanner toolchain (`nuclei` with
   baked templates, `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`, `ffuf`); the shipped skills
   cover Active Directory, cloud, Kubernetes/containers, browser exploitation, mobile, exploit
-  development, C2/pivoting, CI/CD supply chain, and code-informed pentesting.
+  development, C2/pivoting, CI/CD supply chain, and code-informed pentesting. An optional
+  `safeguard-worker-full` image adds `bbot`, Impacket, Hashcat/Hydra/John, Node/Playwright and
+  Chromium for engagements that need them inside the strict sandbox; see
+  [`docs/SANDBOX.md`](docs/SANDBOX.md#optional-full-worker-image).
 - **Evidence-backed attack paths and cross-task memory**: `record_attack_edge` / `list_attack_paths`
   (and `GET /api/tasks/{id}/attack-paths`) derive kill-chain paths whose `evidence_backed` flag is
   true only when every edge cites evidence; `memory_search` / `memory_record` share reusable

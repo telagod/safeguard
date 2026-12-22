@@ -406,5 +406,6 @@ table.
   binding-copy migration and legacy approval coverage.
 - Add a dedicated UI view for attack paths and cross-task memory; the APIs and
   agent tools are in place.
-- Add optional full-worker images for bbot, Impacket, Hashcat/Hydra/John, and
-  Node/Playwright if operators want them inside the strict sandbox.
+- Optional full-worker image (`Dockerfile.worker-full`, `safeguard-worker-full`)
+  is available for bbot, Impacket, Hashcat/Hydra/John, and Node/Playwright; see
+  `docs/SANDBOX.md`.

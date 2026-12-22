@@ -165,6 +165,13 @@ services:
     image: ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.7.1}
     profiles: ["build-only"]
 
+  # Optional full worker (bbot, Impacket, Hashcat/Hydra/John, Node/Playwright).
+  # Pull with: docker compose -f docker-compose.ghcr.yml --profile worker-full pull
+  # Then set SAFEGUARD_WORKER_IMAGE=ghcr.io/telagod/safeguard-worker-full:<tag>.
+  safeguard-worker-full:
+    image: ghcr.io/telagod/safeguard-worker-full:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    profiles: ["worker-full"]
+
   safeguard-egress-proxy:
     image: ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.7.1}
     profiles: ["build-only"]

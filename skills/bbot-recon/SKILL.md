@@ -18,11 +18,13 @@ the image (`./wordlists/` locally): `common.txt`, `api.txt`, `subdomains.txt`,
 
 **Tool availability check (strict sandbox).** The stock `safeguard-worker`
 image ships `nuclei`, `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`, and
-`ffuf`, but not `bbot`. Run `command -v bbot` first. If it is missing, do not
-try to install it at runtime: use the single-purpose tools above (passive
-`subfinder`/`httpx` for discovery, `katana` for crawling, `nuclei` for template
-checks, `ffuf` for content discovery), record the fallback in a fact, and call
-`report_capability_gap` if breadth-first recon is still blocked.
+`ffuf`, but not `bbot`. The optional `safeguard-worker-full` image includes
+`bbot` 3.0.2 with a seeded cache/tools directory. Run `command -v bbot` first.
+If it is missing, do not try to install it at runtime: use the single-purpose
+tools above (passive `subfinder`/`httpx` for discovery, `katana` for crawling,
+`nuclei` for template checks, `ffuf` for content discovery), record the fallback
+in a fact, and call `report_capability_gap` if breadth-first recon is still
+blocked.
 
 ## Hard gates (read before running anything)
 

@@ -183,9 +183,52 @@ runtime dependency downloads initiated inside the worker; scanners must use the
 worker's `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and CA environment rather than
 bypassing the recording proxy. `bbot`, Node/npm, `playwright-cli`, Impacket,
 Hashcat, Hydra, John, and other heavier post-exploitation tools are not in the
-stock worker image; they remain available in the full panel image or can be
-added to a custom worker image, and a skill that needs one should check
-`command -v` and record a capability gap instead of assuming it is present.
+stock worker image; they remain available in the full panel image or in the
+optional full worker image described below, and a skill that needs one should
+check `command -v` and record a capability gap instead of assuming it is
+present.
+
+### Optional full worker image
+
+The stock worker is intentionally lean. For engagements that need the heavier
+toolchain inside the strict per-task sandbox, build the optional full worker:
+
+```bash
+docker compose --profile worker-full build safeguard-worker-full
+# then point the runner at it in .env:
+SAFEGUARD_WORKER_IMAGE=safeguard-worker-full:local
+docker compose up -d safeguard-runner
+```
+
+With the prebuilt GHCR images:
+
+```bash
+docker compose -f docker-compose.ghcr.yml --profile worker-full pull
+# .env: SAFEGUARD_WORKER_IMAGE=ghcr.io/telagod/safeguard-worker-full:<tag>
+```
+
+The full worker keeps the same isolation contract (uid/gid 10001, read-only
+rootfs, `cap_drop ALL`, `no-new-privileges`, per-task internal network and
+egress proxy) and adds:
+
+- `bbot` 3.0.2 in a Python 3.12 venv with module dependencies and a seeded
+  cache/tools directory, so `bbot -y --no-deps ...` works as uid 10001;
+- Impacket (pip 0.13.1, with both `GetUserSPNs.py` and `impacket-GetUserSPNs`
+  names), Paramiko, Scapy, Certipy, BloodHound Python (`bloodhound-python`),
+  `ldapsearch`, `smbclient`, `rpcclient`, and `kinit`;
+- Hashcat, Hydra, John, Ncrack, ssh-audit, sshpass, whois, arp-scan, arping,
+  fping, netdiscover, net-tools, nfs-common, rpcbind, sqlite3, xxd;
+- `jadx` 1.5.0 with a headless JRE;
+- Node 22, `playwright-cli`, `playwright-mcp`, and Chromium.
+
+The image is much larger (about 4.6 GB) and takes longer to build. The task
+egress proxy still enforces scope: tools that do not honor `HTTP_PROXY`/SOCKS5
+(for example Impacket and Hydra) cannot reach an external target through the
+strict proxy; use them for offline/local work or an explicitly authorized
+deployment. Chromium runs with `--no-sandbox` in this image because the worker
+has no setuid helper, same as the panel image. `bbot`'s cache is copied into
+the writable `/home/exec` tmpfs on first use; its tools directory is read-only
+and shared from `/opt/bbot-home/tools`.
 
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/safeguard-nmap](../cmd/safeguard-nmap), installed as `/usr/local/bin/nmap`). The

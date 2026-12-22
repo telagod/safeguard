@@ -32,9 +32,10 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
 ## Before requesting the download
 1. Prefer approaches that need no third-party code (the tools already in the stock worker image:
    nuclei, httpx, ffuf, sqlmap, katana, dalfox, subfinder; or a short script you write yourself).
-   Check `command -v <tool>` first: bbot, Node/npm, playwright-cli, and the heavier post-exploitation
-   tools are not in the stock strict-sandbox worker; record a capability gap if a needed tool is
-   absent instead of downloading it.
+   Check `command -v <tool>` first: bbot, Node/npm, playwright-cli, Impacket, Hashcat, Hydra, and
+   John are not in the stock strict-sandbox worker, but are included in the optional
+   `safeguard-worker-full` image. Record a capability gap if a needed tool is absent instead of
+   downloading it.
 2. If you still need it, state in plain text, before the call: the exact URL, why you need it, and
    what you expect it to do.
 

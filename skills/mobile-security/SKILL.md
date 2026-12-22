@@ -15,7 +15,9 @@ store protections, or access real user data.
 
 The stock strict-sandbox worker has `python3`, `unzip`, `strings`, `curl`,
 `git`, and the recording proxy, but not `apktool`, `jadx`, `aapt`, `adb`, or
-`frida`. The platform's `ghidra` sidecar and `rea` MCP can analyze native
+`frida`. The optional `safeguard-worker-full` image adds `jadx` (with a JRE)
+and Node/Playwright; `apktool`, `aapt`, `adb`, and `frida` are still not
+included. The platform's `ghidra` sidecar and `rea` MCP can analyze native
 libraries and packaged artifacts. If a tool is missing, use Python/zip/strings
 and the platform tools, or record a capability gap with
 `report_capability_gap`; do not download binaries at runtime.
