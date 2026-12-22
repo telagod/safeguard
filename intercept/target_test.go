@@ -535,7 +535,7 @@ func TestExtractUnknownToolScansStringLeaves(t *testing.T) {
 		{TargetIP, "127.0.0.1", 8080}, {TargetIP, "203.0.113.7", 0},
 		{TargetDomain, "app.example.com", 443}, {TargetDomain, "files.example.com", 21},
 	}
-	for _, tool := range []string{"mcp__scan__run", "my_custom_http_tool", "SomeToolAddedLater", "create_mcp", "create_custom_tool"} {
+	for _, tool := range []string{"mcp__scan__run", "my_custom_http_tool", "SomeToolAddedLater", "manage_mcp", "manage_custom_tool"} {
 		wantTargets(t, tool, targetsOf(tool, input), want...)
 	}
 	wantTargets(t, "input that is not JSON", ExtractTargets("mcp__scan__run", []byte("https://app.example.com/")))

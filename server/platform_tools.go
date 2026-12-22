@@ -20,21 +20,16 @@ func (s *Server) platformTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		s.toolMCPStatus(),
 		s.toolAskOperator(),
-		s.toolCreateSkill(),
-		s.toolUpdateSkillFile(),
-		s.toolCreateCustomTool(),
-		s.toolUpdateCustomTool(),
-		s.toolCreateMCP(),
-		s.toolUpdateMCP(),
+		s.toolManageSkill(),
+		s.toolManageCustomTool(),
+		s.toolManageMCP(),
 		s.toolDeleteAssetsByHost(),
 	}
 }
 
 // platformToolKeys are the tool keys the Auto agent gets bound by default.
 var platformToolKeys = []string{
-	"create_skill", "update_skill_file",
-	"create_custom_tool", "update_custom_tool",
-	"create_mcp", "update_mcp",
+	"manage_skill", "manage_custom_tool", "manage_mcp",
 	"delete_assets_by_host",
 }
 
@@ -81,97 +76,102 @@ func (s *Server) toolDeleteAssetsByHost() actool.CoreTool {
 
 // ---- skills ----
 
-func (s *Server) toolCreateSkill() actool.CoreTool {
-	return wrTool("create_skill",
-		"Create a new skill (writes SKILL.md, agentskills.io spec). name is lowercase letters/digits/hyphens.",
+// toolManageSkill consolidates create_skill + update_skill_file into one
+// action-enum tool (fewer, higher-level tools; see docs/tool-design.md).
+func (s *Server) toolManageSkill() actool.CoreTool {
+	return wrTool("manage_skill",
+		"Create a skill or write/overwrite one file inside an existing skill. action=create writes SKILL.md (agentskills.io spec; name is lowercase letters/digits/hyphens; description required; instructions optional). action=write_file writes a file inside an existing skill (file defaults to SKILL.md; use for scripts/references; content required).",
 		objSchema(map[string]any{
+			"action":       map[string]any{"type": "string", "enum": []string{"create", "write_file"}, "description": "create = new skill (SKILL.md); write_file = write/overwrite one file inside an existing skill"},
 			"name":         strParam("skill name (starts with a lowercase letter; letters/digits/hyphens)"),
-			"description":  strParam("skill description (required; what it does / when to use it)"),
-			"instructions": strParam("Markdown body instructions (optional)"),
-		}, "name", "description"),
+			"description":  strParam("skill description (required for action=create; what it does / when to use it)"),
+			"instructions": strParam("Markdown body instructions (optional for action=create)"),
+			"file":         strParam("relative path for action=write_file (optional, SKILL.md by default, e.g. scripts/run.py)"),
+			"content":      strParam("full file content (required for action=write_file)"),
+		}, "action", "name"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			var a struct{ Name, Description, Instructions string }
+			var a struct {
+				Action       string `json:"action"`
+				Name         string `json:"name"`
+				Description  string `json:"description"`
+				Instructions string `json:"instructions"`
+				File         string `json:"file"`
+				Content      string `json:"content"`
+			}
 			_ = json.Unmarshal(in, &a)
-			if !validSkillName(a.Name) {
-				return actool.Errorf("invalid skill name (must start with a lowercase letter, only letters/digits/hyphens, max 64)"), nil
+			switch a.Action {
+			case "create":
+				if !validSkillName(a.Name) {
+					return actool.Errorf("invalid skill name (must start with a lowercase letter, only letters/digits/hyphens, max 64)"), nil
+				}
+				if strings.TrimSpace(a.Description) == "" {
+					return actool.Errorf("description is required for action=create"), nil
+				}
+				dirCP, err := resolveSkillDir(s.skillDir, a.Name)
+				if err != nil {
+					return actool.Errorf("invalid skill path"), nil
+				}
+				if dirCP.exists {
+					return actool.Errorf("skill already exists: " + a.Name), nil
+				}
+				path := filepath.Join(s.skillDir, a.Name)
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					return actool.Errorf(safeFSErr(err)), nil
+				}
+				var b strings.Builder
+				b.WriteString("---\n")
+				fmt.Fprintf(&b, "name: %s\n", a.Name)
+				fmt.Fprintf(&b, "description: %s\n", a.Description)
+				b.WriteString("---\n")
+				if strings.TrimSpace(a.Instructions) != "" {
+					b.WriteString(a.Instructions)
+				} else {
+					fmt.Fprintf(&b, "## %s\n\n1. \n2. \n3. \n", a.Name)
+				}
+				if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte(b.String()), 0o644); err != nil {
+					_ = os.RemoveAll(path)
+					return actool.Errorf(safeFSErr(err)), nil
+				}
+				return actool.Text("skill created: " + a.Name), nil
+			case "write_file":
+				if !validSkillName(a.Name) {
+					return actool.Errorf("invalid skill name"), nil
+				}
+				rel := strings.TrimSpace(a.File)
+				if rel == "" {
+					rel = "SKILL.md"
+				}
+				clean, msg := skillRelPath(rel)
+				if msg != "" {
+					return actool.Errorf("illegal path: " + msg), nil
+				}
+				skillExists, cp, err := resolveSkillFile(s.skillDir, a.Name, clean)
+				if err != nil {
+					return actool.Errorf("illegal path: invalid path"), nil
+				}
+				if !skillExists {
+					return actool.Errorf("skill does not exist: " + a.Name), nil
+				}
+				if cp.realPath == cp.realRoot {
+					return actool.Errorf("illegal path: invalid path"), nil
+				}
+				if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
+					return actool.Errorf(safeFSErr(err)), nil
+				}
+				if err := os.WriteFile(cp.realPath, []byte(a.Content), 0o644); err != nil {
+					return actool.Errorf(safeFSErr(err)), nil
+				}
+				return actool.Text("skill file written: " + a.Name + "/" + clean), nil
+			default:
+				return actool.Errorf("action must be create or write_file"), nil
 			}
-			if strings.TrimSpace(a.Description) == "" {
-				return actool.Errorf("description is required"), nil
-			}
-			dirCP, err := resolveSkillDir(s.skillDir, a.Name)
-			if err != nil {
-				return actool.Errorf("invalid skill path"), nil
-			}
-			if dirCP.exists {
-				return actool.Errorf("skill already exists: " + a.Name), nil
-			}
-			path := filepath.Join(s.skillDir, a.Name)
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				return actool.Errorf(safeFSErr(err)), nil
-			}
-			var b strings.Builder
-			b.WriteString("---\n")
-			fmt.Fprintf(&b, "name: %s\n", a.Name)
-			fmt.Fprintf(&b, "description: %s\n", a.Description)
-			b.WriteString("---\n")
-			if strings.TrimSpace(a.Instructions) != "" {
-				b.WriteString(a.Instructions)
-			} else {
-				fmt.Fprintf(&b, "## %s\n\n1. \n2. \n3. \n", a.Name)
-			}
-			if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte(b.String()), 0o644); err != nil {
-				_ = os.RemoveAll(path)
-				return actool.Errorf(safeFSErr(err)), nil
-			}
-			return actool.Text("skill created: " + a.Name), nil
-		})
-}
-
-func (s *Server) toolUpdateSkillFile() actool.CoreTool {
-	return wrTool("update_skill_file",
-		"Write/overwrite one file inside a skill (SKILL.md by default). Used to modify skill content or add scripts/references.",
-		objSchema(map[string]any{
-			"name":    strParam("skill name"),
-			"file":    strParam("relative path (optional, SKILL.md by default, e.g. scripts/run.py)"),
-			"content": strParam("full file content"),
-		}, "name", "content"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			var a struct{ Name, File, Content string }
-			_ = json.Unmarshal(in, &a)
-			if !validSkillName(a.Name) {
-				return actool.Errorf("invalid skill name"), nil
-			}
-			rel := strings.TrimSpace(a.File)
-			if rel == "" {
-				rel = "SKILL.md"
-			}
-			clean, msg := skillRelPath(rel)
-			if msg != "" {
-				return actool.Errorf("illegal path: " + msg), nil
-			}
-			skillExists, cp, err := resolveSkillFile(s.skillDir, a.Name, clean)
-			if err != nil {
-				return actool.Errorf("illegal path: invalid path"), nil
-			}
-			if !skillExists {
-				return actool.Errorf("skill does not exist: " + a.Name), nil
-			}
-			if cp.realPath == cp.realRoot {
-				return actool.Errorf("illegal path: invalid path"), nil
-			}
-			if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
-				return actool.Errorf(safeFSErr(err)), nil
-			}
-			if err := os.WriteFile(cp.realPath, []byte(a.Content), 0o644); err != nil {
-				return actool.Errorf(safeFSErr(err)), nil
-			}
-			return actool.Text("skill file written: " + a.Name + "/" + clean), nil
 		})
 }
 
 // ---- custom tools ----
 
 type customToolToolInput struct {
+	Action      string          `json:"action"`
 	Key         string          `json:"key"`
 	Description string          `json:"description"`
 	Kind        string          `json:"kind"`
@@ -184,6 +184,7 @@ type customToolToolInput struct {
 
 func customToolSchema(keyDesc string) map[string]any {
 	return objSchema(map[string]any{
+		"action":      map[string]any{"type": "string", "enum": []string{"create", "update"}, "description": "create = register a new custom tool; update = replace an existing custom tool"},
 		"key":         strParam(keyDesc),
 		"description": strParam("description shown to the model"),
 		"kind":        strParam("shell | command | script (Python only) | http. shell = a bash environment declaration (merely tells the model this tool can be called directly in bash, no exec/schema needed); the other three require exec"),
@@ -192,7 +193,7 @@ func customToolSchema(keyDesc string) map[string]any {
 		"agents":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "agent keys to bind (optional)"},
 		"deferred":    map[string]any{"type": "boolean", "description": "whether to defer (no effect for the shell kind; enable only for rarely used command/script/http tools)"},
 		"enabled":     map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
-	}, "key", "kind")
+	}, "action", "key", "kind")
 }
 
 func toDBTool(a customToolToolInput) *db.Tool {
@@ -206,60 +207,59 @@ func toDBTool(a customToolToolInput) *db.Tool {
 	}
 }
 
-func (s *Server) toolCreateCustomTool() actool.CoreTool {
-	return wrTool("create_custom_tool", "Register a new custom tool (shell, command, script, or http) so agents can invoke it. Use kind=shell for a bash-environment tool (requires key, description, and agents only; no exec/schema); kind=http requires a non-empty parameter JSON Schema.",
+// toolManageCustomTool consolidates create_custom_tool + update_custom_tool.
+func (s *Server) toolManageCustomTool() actool.CoreTool {
+	return wrTool("manage_custom_tool",
+		"Create or replace a custom tool (shell, command, script, or http) so agents can invoke it. action=create registers a new key (fails if the key exists); action=update replaces an existing custom tool (built-in/system tools cannot be modified). Use kind=shell for a bash-environment declaration (requires key, description, agents; no exec/schema); kind=http requires a non-empty parameter JSON Schema. Masked secret placeholders preserve existing stored secrets on update.",
 		customToolSchema("tool key (starts with a lowercase letter; letters/digits/underscores)"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a customToolToolInput
 			_ = json.Unmarshal(in, &a)
 			a.Key = strings.TrimSpace(a.Key)
-			if !reToolKey.MatchString(a.Key) {
-				return actool.Errorf("key must start with a lowercase letter and contain only lowercase letters/digits/underscores"), nil
+			switch a.Action {
+			case "create":
+				if !reToolKey.MatchString(a.Key) {
+					return actool.Errorf("key must start with a lowercase letter and contain only lowercase letters/digits/underscores"), nil
+				}
+				if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
+					return actool.Errorf("kind must be shell / command / script / http"), nil
+				}
+				if a.Kind == "http" && !hasSchemaProps(a.Schema) {
+					return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
+				}
+				if exist, _ := s.m.pg.GetTool(a.Key); exist != nil {
+					return actool.Errorf("this key already exists: " + a.Key), nil
+				}
+				var err error
+				if a.Exec, err = unmaskToolExec("", nil, a.Kind, a.Exec); err != nil { // nothing stored: a placeholder is refused
+					return actool.Errorf(err.Error()), nil
+				}
+				if err := s.m.pg.CreateCustomTool(toDBTool(a)); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text("custom tool created: " + a.Key), nil
+			case "update":
+				existing, _ := s.m.pg.GetTool(a.Key)
+				if existing == nil || existing.System {
+					return actool.Errorf("only custom tools can be modified: " + a.Key), nil
+				}
+				if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
+					return actool.Errorf("kind must be shell / command / script / http"), nil
+				}
+				if a.Kind == "http" && !hasSchemaProps(a.Schema) {
+					return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
+				}
+				var err error
+				if a.Exec, err = unmaskToolExec(existing.Kind, existing.Exec, a.Kind, a.Exec); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if err := s.m.pg.UpdateCustomTool(toDBTool(a)); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text("custom tool updated: " + a.Key), nil
+			default:
+				return actool.Errorf("action must be create or update"), nil
 			}
-			if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
-				return actool.Errorf("kind must be shell / command / script / http"), nil
-			}
-			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
-				return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
-			}
-			if exist, _ := s.m.pg.GetTool(a.Key); exist != nil {
-				return actool.Errorf("this key already exists: " + a.Key), nil
-			}
-			var err error
-			if a.Exec, err = unmaskToolExec("", nil, a.Kind, a.Exec); err != nil { // nothing stored: a placeholder is refused
-				return actool.Errorf(err.Error()), nil
-			}
-			if err := s.m.pg.CreateCustomTool(toDBTool(a)); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			return actool.Text("custom tool created: " + a.Key), nil
-		})
-}
-
-func (s *Server) toolUpdateCustomTool() actool.CoreTool {
-	return wrTool("update_custom_tool", "Replace the configuration of an existing custom tool identified by key. Built-in/system tools cannot be modified; kind=http requires a non-empty parameter JSON Schema, and masked secret placeholders preserve existing stored secrets.",
-		customToolSchema("the key of the custom tool to modify"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			var a customToolToolInput
-			_ = json.Unmarshal(in, &a)
-			existing, _ := s.m.pg.GetTool(a.Key)
-			if existing == nil || existing.System {
-				return actool.Errorf("only custom tools can be modified: " + a.Key), nil
-			}
-			if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
-				return actool.Errorf("kind must be shell / command / script / http"), nil
-			}
-			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
-				return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
-			}
-			var err error
-			if a.Exec, err = unmaskToolExec(existing.Kind, existing.Exec, a.Kind, a.Exec); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			if err := s.m.pg.UpdateCustomTool(toDBTool(a)); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			return actool.Text("custom tool updated: " + a.Key), nil
 		})
 }
 
@@ -315,6 +315,7 @@ func enabledWord(b bool) string {
 // ---- MCP ----
 
 type mcpToolInput struct {
+	Action    string          `json:"action"`
 	ID        int64           `json:"id"`
 	Name      string          `json:"name"`
 	Transport string          `json:"transport"`
@@ -326,8 +327,10 @@ type mcpToolInput struct {
 	Insecure  *bool           `json:"insecure"`
 }
 
-func mcpSchema(withID bool) map[string]any {
-	props := map[string]any{
+func mcpSchema() map[string]any {
+	return objSchema(map[string]any{
+		"action":    map[string]any{"type": "string", "enum": []string{"create", "update"}, "description": "create = add a new MCP server; update = replace the server identified by id"},
+		"id":        map[string]any{"type": "integer", "description": "id of the MCP server to modify (required for action=update)"},
 		"name":      strParam("MCP server name"),
 		"transport": strParam("stdio | http / sse"),
 		"command":   strParam("launch command for stdio (e.g. npx)"),
@@ -336,13 +339,7 @@ func mcpSchema(withID bool) map[string]any {
 		"url":       strParam("URL for http/sse"),
 		"enabled":   map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
 		"insecure":  map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
-	}
-	required := []string{"name", "transport"}
-	if withID {
-		props["id"] = map[string]any{"type": "integer", "description": "id of the MCP server to modify"}
-		required = []string{"id", "name", "transport"}
-	}
-	return objSchema(props, required...)
+	}, "action", "name", "transport")
 }
 
 func (a mcpToolInput) toDB() *db.MCPServer {
@@ -360,42 +357,44 @@ func (a mcpToolInput) toDB() *db.MCPServer {
 	}
 }
 
-func (s *Server) toolCreateMCP() actool.CoreTool {
-	return wrTool("create_mcp", "Create an MCP server (stdio/http/sse). Its tools must be authorized per agent visibility after creation.",
-		mcpSchema(false),
+// toolManageMCP consolidates create_mcp + update_mcp.
+func (s *Server) toolManageMCP() actool.CoreTool {
+	return wrTool("manage_mcp",
+		"Create or replace an MCP server (stdio/http/sse). action=create adds a server; action=update replaces the server identified by id. Its tools must be authorized per agent visibility after creation. When SAFEGUARD_SANDBOX=required, stdio MCP runtime profiles must be registered by an administrator via the MCP management page.",
+		mcpSchema(),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput
 			_ = json.Unmarshal(in, &a)
-			a.ID = 0
-			if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Transport) == "" {
-				return actool.Errorf("name / transport are required"), nil
+			switch a.Action {
+			case "create":
+				a.ID = 0
+				if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Transport) == "" {
+					return actool.Errorf("name / transport are required"), nil
+				}
+				if sandboxBlocksStdioMCP(a.toDB()) {
+					return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while SAFEGUARD_SANDBOX=required; use the MCP management page to register the profile name"), nil
+				}
+				id, err := s.m.pg.SaveMCP(a.toDB())
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text(fmt.Sprintf("mcp created: id=%d name=%s", id, a.Name)), nil
+			case "update":
+				if a.ID == 0 {
+					return actool.Errorf("id is required for action=update"), nil
+				}
+				if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Transport) == "" {
+					return actool.Errorf("name / transport are required"), nil
+				}
+				if sandboxBlocksStdioMCP(a.toDB()) {
+					return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while SAFEGUARD_SANDBOX=required; use the MCP management page to register the profile name"), nil
+				}
+				if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
+			default:
+				return actool.Errorf("action must be create or update"), nil
 			}
-			if sandboxBlocksStdioMCP(a.toDB()) {
-				return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while SAFEGUARD_SANDBOX=required; use the MCP management page to register the profile name"), nil
-			}
-			id, err := s.m.pg.SaveMCP(a.toDB())
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			return actool.Text(fmt.Sprintf("mcp created: id=%d name=%s", id, a.Name)), nil
-		})
-}
-
-func (s *Server) toolUpdateMCP() actool.CoreTool {
-	return wrTool("update_mcp", "Replace the configuration of an existing MCP server identified by id. When SAFEGUARD_SANDBOX=required, stdio MCP runtime profiles must be registered by an administrator via the MCP management page.",
-		mcpSchema(true),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			var a mcpToolInput
-			_ = json.Unmarshal(in, &a)
-			if a.ID == 0 {
-				return actool.Errorf("id is required"), nil
-			}
-			if sandboxBlocksStdioMCP(a.toDB()) {
-				return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while SAFEGUARD_SANDBOX=required; use the MCP management page to register the profile name"), nil
-			}
-			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
 		})
 }

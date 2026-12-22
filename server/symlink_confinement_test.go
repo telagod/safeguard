@@ -936,24 +936,24 @@ func TestSkillDeleteAndMetaAndListSymlinkConfinement(t *testing.T) {
 		}
 	})
 
-	// toolUpdateSkillFile rejects escaping symlinks and allows inside symlinks.
-	t.Run("tool_update_skill_file_confinement", func(t *testing.T) {
-		tl := s.toolUpdateSkillFile()
+	// manage_skill(action=write_file) rejects escaping symlinks and allows inside symlinks.
+	t.Run("manage_skill_write_file_confinement", func(t *testing.T) {
+		tl := s.toolManageSkill()
 		for _, badFile := range []string{"out-file.md", "out-dir/new.md", "broken-out.md", "loop-a", "references/rel-escape-file.md"} {
-			in, _ := json.Marshal(map[string]string{"name": "demo", "file": badFile, "content": "EVIL"})
+			in, _ := json.Marshal(map[string]string{"action": "write_file", "name": "demo", "file": badFile, "content": "EVIL"})
 			res, err := tl.Call(context.Background(), in, nil)
 			if err != nil {
-				t.Fatalf("toolUpdateSkillFile(%q) returned err: %v", badFile, err)
+				t.Fatalf("manage_skill write_file(%q) returned err: %v", badFile, err)
 			}
 			if !res.IsError {
-				t.Fatalf("toolUpdateSkillFile(%q) should fail, got %+v", badFile, res)
+				t.Fatalf("manage_skill write_file(%q) should fail, got %+v", badFile, res)
 			}
 			assertNoAbsPathLeak(t, res.Flatten(), f.skillDir, f.outside)
 		}
-		in, _ := json.Marshal(map[string]string{"name": "demo", "file": "in-dir-rel/tool-ok.md", "content": "TOOL_OK"})
+		in, _ := json.Marshal(map[string]string{"action": "write_file", "name": "demo", "file": "in-dir-rel/tool-ok.md", "content": "TOOL_OK"})
 		res, err := tl.Call(context.Background(), in, nil)
 		if err != nil || res.IsError {
-			t.Fatalf("toolUpdateSkillFile(in-dir-rel/tool-ok.md) failed: err=%v res=%+v", err, res)
+			t.Fatalf("manage_skill write_file(in-dir-rel/tool-ok.md) failed: err=%v res=%+v", err, res)
 		}
 		if got, _ := os.ReadFile(filepath.Join(f.skillRoot, "references", "tool-ok.md")); string(got) != "TOOL_OK" {
 			t.Fatalf("tool-ok.md = %q, want TOOL_OK", got)

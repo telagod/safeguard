@@ -1346,7 +1346,7 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 // are never touched. Runs once per flag so DBs seeded or restored by an older
 // image don't stay stale across restarts.
 func (s *Server) refreshBuiltinDefaultPrompts() {
-	const flag = "builtin_prompt_refresh_v3"
+	const flag = "builtin_prompt_refresh_v4"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1490,6 +1490,47 @@ func (s *Server) trimDefaultToolBindingsV1() {
 				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
 				return // on error the flag is not set; retried on next startup
 			}
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidatePlatformToolsV1 replaces the six create/update platform tools with
+// three action-enum tools (manage_skill, manage_custom_tool, manage_mcp). Runs
+// once on existing DBs: new rows are seeded by seedOrchestrationTools; bindings
+// on the old rows are copied to the replacement; old rows are deleted (their
+// handlers are gone from code).
+func (s *Server) consolidatePlatformToolsV1() {
+	const flag = "platform_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	pairs := []struct{ oldKey, newKey string }{
+		{"create_skill", "manage_skill"},
+		{"update_skill_file", "manage_skill"},
+		{"create_custom_tool", "manage_custom_tool"},
+		{"update_custom_tool", "manage_custom_tool"},
+		{"create_mcp", "manage_mcp"},
+		{"update_mcp", "manage_mcp"},
+	}
+	for _, p := range pairs {
+		oldRow, err := s.m.pg.GetTool(p.oldKey)
+		if err != nil {
+			log.Printf("[tools] consolidate %s: %v", p.oldKey, err)
+			return // flag not set; retried on next startup
+		}
+		if oldRow == nil {
+			continue
+		}
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{p.newKey}); err != nil {
+				log.Printf("[tools] consolidate bind %s -> %s: %v", p.oldKey, p.newKey, err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, p.oldKey); err != nil {
+			log.Printf("[tools] consolidate delete %s: %v", p.oldKey, err)
+			return
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

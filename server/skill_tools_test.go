@@ -53,8 +53,8 @@ func TestParseSkillToolMeta(t *testing.T) {
 // hostToolKeysForTest are the host tools that live in server/ (not in
 // agent.BuiltinToolSeeds) but are still valid skill `tools:` entries.
 var hostToolKeysForTest = []string{
-	"add_task_hint", "ask_operator", "bind_finding_traffic", "create_custom_tool", "create_mcp",
-	"create_skill", "delegate_agent", "delegate_parallel", "delete_assets_by_host", "dnslog",
+	"add_task_hint", "ask_operator", "bind_finding_traffic", "delegate_agent", "delegate_parallel",
+	"delete_assets_by_host", "dnslog", "manage_custom_tool", "manage_mcp", "manage_skill",
 	"fofa_query", "generate_action_report", "get_finding_retest_context", "get_finding_traffic",
 	"get_task_blackboard", "get_task_graph", "get_task_node_detail", "get_task_worker_trace",
 	"js_harvest", "list_agents", "list_finding_loot", "list_llm_profiles", "list_loot_funnel",
@@ -63,7 +63,7 @@ var hostToolKeysForTest = []string{
 	"report_capability_gap", "run_verifier", "search_task_worker_traces", "shodan_query",
 	"spawn_task", "sync_task_briefing", "traffic_ai_surface", "traffic_blob", "traffic_get",
 	"traffic_messages", "traffic_search", "traffic_signals", "trigger_loot_verify",
-	"update_custom_tool", "update_finding_report", "update_mcp", "update_skill_file", "wayback_cdx",
+	"update_finding_report", "wayback_cdx",
 }
 
 // Every shipped skill's tools:/gated-tools: must name real catalog tools, the

@@ -19,17 +19,17 @@ func (d *DB) seedPersistenceApprovalRules() error {
 	}{
 		{
 			name:    "[built-in] Persistent change: custom tool",
-			pattern: `^(?:create_custom_tool|update_custom_tool)$`,
+			pattern: `^(?:manage_custom_tool|create_custom_tool|update_custom_tool)$`,
 			message: "Approval needed: the agent asks to create or change a custom tool. It is stored on the platform and its code runs on this server in later calls. Approve only code you have read.",
 		},
 		{
 			name:    "[built-in] Persistent change: MCP server",
-			pattern: `^(?:create_mcp|update_mcp)$`,
+			pattern: `^(?:manage_mcp|create_mcp|update_mcp)$`,
 			message: "Approval needed: the agent asks to add or change an MCP server. A stdio entry starts its command on this server; an HTTP or SSE entry sends its headers to its URL.",
 		},
 		{
 			name:    "[built-in] Persistent change: skill",
-			pattern: `^(?:create_skill|update_skill_file)$`,
+			pattern: `^(?:manage_skill|create_skill|update_skill_file)$`,
 			message: "Approval needed: the agent asks to create or change a skill file. Every agent that sees the skill loads its content as instructions.",
 		},
 	}
@@ -47,4 +47,40 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		}
 	}
 	return d.SetSetting("intercept_persistence_rules_v1", "done")
+}
+
+// seedPersistenceApprovalRulesV2 widens the built-in persistence approval rules
+// to cover the consolidated manage_* platform tools. It only rewrites a rule
+// whose pattern is still the exact V1 default, so operator edits survive.
+func (d *DB) seedPersistenceApprovalRulesV2() error {
+	if v, _, _ := d.GetSetting("intercept_persistence_rules_v2"); v == "done" {
+		return nil
+	}
+	rules := []struct {
+		name       string
+		oldPattern string
+		newPattern string
+	}{
+		{
+			name:       "[built-in] Persistent change: custom tool",
+			oldPattern: `^(?:create_custom_tool|update_custom_tool)$`,
+			newPattern: `^(?:manage_custom_tool|create_custom_tool|update_custom_tool)$`,
+		},
+		{
+			name:       "[built-in] Persistent change: MCP server",
+			oldPattern: `^(?:create_mcp|update_mcp)$`,
+			newPattern: `^(?:manage_mcp|create_mcp|update_mcp)$`,
+		},
+		{
+			name:       "[built-in] Persistent change: skill",
+			oldPattern: `^(?:create_skill|update_skill_file)$`,
+			newPattern: `^(?:manage_skill|create_skill|update_skill_file)$`,
+		},
+	}
+	for _, r := range rules {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$3 WHERE name=$1 AND pattern=$2`, r.name, r.oldPattern, r.newPattern); err != nil {
+			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	return d.SetSetting("intercept_persistence_rules_v2", "done")
 }

@@ -58,12 +58,12 @@ func TestSandboxMCPToolGuardsStdioOnly(t *testing.T) {
 
 func TestSandboxCreateMCPRejectsStdio(t *testing.T) {
 	withSandboxRequired(t)
-	tool := (&Server{}).toolCreateMCP()
-	res, err := tool.Call(context.Background(), json.RawMessage(`{"name":"t-stdio","transport":"stdio","command":"sh"}`), nil)
+	tool := (&Server{}).toolManageMCP()
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"action":"create","name":"t-stdio","transport":"stdio","command":"sh"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !res.IsError || !strings.Contains(res.Flatten(), "SAFEGUARD_SANDBOX=required") {
-		t.Fatalf("create_mcp result = %q, want the sandbox refusal", res.Flatten())
+		t.Fatalf("manage_mcp create result = %q, want the sandbox refusal", res.Flatten())
 	}
 }

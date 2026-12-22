@@ -133,13 +133,61 @@ Checklist:
 - Several tools with zero or near-zero calls remained bound (e.g. `ghidra_*`,
   `ingest_*`, `js_harvest`, `mpa_spider`, `route_extract`).
 
+## Platform tool consolidation
+
+The six create/update platform tools were consolidated into three action-enum
+tools (fewer, higher-level tools; one tool per workflow):
+
+| Old tools | New tool | Actions |
+|---|---|---|
+| `create_skill`, `update_skill_file` | `manage_skill` | `create`, `write_file` |
+| `create_custom_tool`, `update_custom_tool` | `manage_custom_tool` | `create`, `update` |
+| `create_mcp`, `update_mcp` | `manage_mcp` | `create`, `update` |
+
+- `consolidatePlatformToolsV1` (server migration) copies bindings from the old
+  rows to the new tools and deletes the old rows; new rows are seeded by
+  `seedOrchestrationTools` with the `auto` binding.
+- The persistence approval rules (`intercept/persistence.go`,
+  `db/intercept_persistence_seed.go`) cover the new `manage_*` names and keep
+  the legacy names listed so a re-enabled/aliased old tool still needs approval.
+  `seedPersistenceApprovalRulesV2` widens existing built-in rules only when
+  their pattern is still the V1 default (operator edits survive).
+- `manage_skill` is in `intercept.noTargetTools` (like the old skill tools);
+  `manage_custom_tool` / `manage_mcp` remain target-scanned.
+- The Auto prompt is refreshed once via `builtin_prompt_refresh_v4`.
+
+## Naming convention
+
+New tools use a resource/verb prefix and an explicit `action` enum when one
+workflow has several modes:
+
+- `manage_<resource>` for platform administration (`manage_skill`,
+  `manage_custom_tool`, `manage_mcp`).
+- `traffic_*`, `ghidra_*`, `loot_*` for existing namespaced families.
+- Prefer one tool per workflow over thin create/update/list wrappers; existing
+  heavily-used keys are not renamed to avoid breaking prompts, skills, and
+  historical `tool_usage` rows.
+
+## Evaluation and guardrails
+
+- `tool_usage` and `skill_usage` ledgers record every call (agent, task,
+  intent, tool/skill) without arguments or output; `/api/tools` and
+  `/api/skills` expose the aggregates.
+- `server/tool_design_test.go` enforces catalog invariants: action enums +
+  descriptions on consolidated tools, unique host tool keys, non-empty
+  descriptions.
+- `server/skill_tools_test.go` enforces that shipped skills only reference real
+  tools and that every gated tool has a default binding.
+- `server/skill_gating_test.go` covers deferral, unlock, and the declared-tools
+  guidance block.
+- `db/intercept_persistence_seed_test.go` covers the V2 approval-rule upgrade
+  and preserves operator edits.
+
 ## Future work
 
-- Consolidate platform create/update pairs (`create_skill` + `update_skill_file`,
-  `create_custom_tool` + `update_custom_tool`, `create_mcp` + `update_mcp`) into
-  action-enum tools, with a compatibility migration.
-- Introduce consistent resource prefixes for new tools (e.g. `asset_*`,
-  `finding_*`, `traffic_*`) without renaming existing keys.
-- Add an evaluation harness that records tool-selection accuracy, call counts,
-  and token usage per agent, so description/hint changes are measured rather
-  than guessed.
+- Add an evaluation harness that records tool-selection accuracy per agent on
+  representative tasks, so description/hint changes are measured rather than
+  guessed.
+- Consider consolidating other overlapping families after usage data justifies
+  it (e.g. `delegate_agent` / `delegate_parallel`), always with a binding-copy
+  migration and legacy approval coverage.

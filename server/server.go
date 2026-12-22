@@ -353,7 +353,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if err := s.seedDNSLog(); err != nil {
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}
-		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.seedOrchestrationTools()     // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
+		s.consolidatePlatformToolsV1() // one-time: replace create/update platform tools with manage_* action tools
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
 		}

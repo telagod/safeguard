@@ -6,7 +6,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-const customToolApproval = `^(?:create_custom_tool|update_custom_tool)$`
+const customToolApproval = `^(?:manage_custom_tool|create_custom_tool|update_custom_tool)$`
 
 func builtinAsk(enabled bool) db.InterceptRule {
 	return db.InterceptRule{
@@ -16,9 +16,11 @@ func builtinAsk(enabled bool) db.InterceptRule {
 	}
 }
 
-func TestPersistenceToolsAreSixNamedTools(t *testing.T) {
-	if len(PersistenceTools) != 6 {
-		t.Fatalf("got %d persistence tools, want 6", len(PersistenceTools))
+func TestPersistenceToolsAreNamedTools(t *testing.T) {
+	for _, name := range []string{"manage_custom_tool", "manage_mcp", "manage_skill"} {
+		if !IsPersistenceTool(name) {
+			t.Fatalf("%s not recognised", name)
+		}
 	}
 	for _, name := range PersistenceTools {
 		if !IsPersistenceTool(name) {
@@ -33,7 +35,7 @@ func TestPersistenceToolsAreSixNamedTools(t *testing.T) {
 func TestBuiltinAskAnswersPersistenceCall(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{builtinAsk(true)})
-	dec, ok := ic.MatchPersistence("create_custom_tool", []byte(`{"key":"x"}`))
+	dec, ok := ic.MatchPersistence("manage_custom_tool", []byte(`{"key":"x"}`))
 	if !ok || dec.Action != "ask" {
 		t.Fatalf("got %+v ok=%v, want an ask", dec, ok)
 	}
@@ -54,7 +56,7 @@ func TestPersistenceIgnoresOtherTools(t *testing.T) {
 func TestDisabledBuiltinAskDoesNotApply(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{builtinAsk(false)})
-	if _, ok := ic.MatchPersistence("create_custom_tool", nil); ok {
+	if _, ok := ic.MatchPersistence("manage_custom_tool", nil); ok {
 		t.Fatal("a disabled rule must not answer")
 	}
 }
@@ -67,7 +69,7 @@ func TestUserAllowCannotBypassApproval(t *testing.T) {
 			MatchTarget: "tool_name", MatchType: "regex", Pattern: `.*`, Action: "allow"},
 		builtinAsk(true),
 	})
-	dec, ok := ic.MatchPersistence("update_custom_tool", nil)
+	dec, ok := ic.MatchPersistence("manage_custom_tool", nil)
 	if !ok || dec.Action != "ask" {
 		t.Fatalf("got %+v ok=%v, want the approval to stand", dec, ok)
 	}
@@ -81,7 +83,7 @@ func TestUserDenyWinsOverApproval(t *testing.T) {
 			MatchTarget: "tool_name", MatchType: "regex", Pattern: `custom_tool`, Action: "deny"},
 		builtinAsk(true),
 	})
-	dec, ok := ic.MatchPersistence("create_custom_tool", nil)
+	dec, ok := ic.MatchPersistence("manage_custom_tool", nil)
 	if !ok || dec.Action != "deny" {
 		t.Fatalf("got %+v ok=%v, want deny", dec, ok)
 	}

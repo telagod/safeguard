@@ -13,6 +13,9 @@ import (
 // ("[built-in] Persistent change: ..."). Nothing an agent can call edits those rules;
 // only the console can disable them.
 var PersistenceTools = []string{
+	"manage_custom_tool", "manage_mcp", "manage_skill",
+	// Legacy names stay listed so a re-enabled/aliased old tool still requires
+	// operator approval.
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
 	"create_skill", "update_skill_file",

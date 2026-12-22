@@ -245,7 +245,7 @@ func TestIsolationSelfTestDetectsReplaceableParentAsRoot(t *testing.T) {
 }
 
 // A skill tree an agent process can write fails the self-test: a skill written there
-// directly would skip the approval of create_skill and update_skill_file. A tree
+// directly would skip the approval of manage_skill and manage_skill (action=write_file). A tree
 // only root can write passes.
 func TestIsolationSelfTestDetectsWritableSkillsAsRoot(t *testing.T) {
 	f := newIsolationRootFixture(t)

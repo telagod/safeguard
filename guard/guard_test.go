@@ -313,7 +313,7 @@ func TestUnreadableRuleStoreBlocksCalls(t *testing.T) {
 		for _, call := range []struct{ tool, input string }{
 			{"Bash", `{"command":"ls -la"}`},
 			{"Monitor", `{"command":"tail -f /dev/null"}`},
-			{"create_mcp", `{"name":"x","command":"sh"}`},
+			{"manage_mcp", `{"action":"create","name":"x","command":"sh"}`},
 		} {
 			block, msg := pre(g, context.Background(), call.tool, call.input)
 			if !block || !strings.HasPrefix(msg, "[SAFEGUARD platform control, not destination defense]") ||

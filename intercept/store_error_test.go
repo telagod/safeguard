@@ -46,7 +46,7 @@ func TestStoreErrorFailsClosed(t *testing.T) {
 	} {
 		tool := "Bash"
 		if name == "MatchPersistence" {
-			tool = "create_mcp"
+			tool = "manage_mcp"
 		}
 		dec, ok := match(tool, input)
 		if !ok || dec.Action != "deny" || !strings.Contains(dec.Message, "could not be loaded") {

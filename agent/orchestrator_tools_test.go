@@ -240,7 +240,14 @@ func TestAutoBuiltinSeedsAndPromptContract(t *testing.T) {
 			t.Errorf("autoDefaultTmpl missing %q", want)
 		}
 	}
-	if strings.Contains(autoPrompt, "update_skill ") || strings.Contains(autoPrompt, "update_skill to") {
-		t.Errorf("autoDefaultTmpl references stale tool name update_skill instead of update_skill_file")
+	for _, want := range []string{"manage_skill", "manage_custom_tool", "manage_mcp"} {
+		if !strings.Contains(autoPrompt, want) {
+			t.Errorf("autoDefaultTmpl missing %q", want)
+		}
+	}
+	for _, stale := range []string{"create_skill", "update_skill_file", "create_custom_tool", "update_custom_tool", "create_mcp", "update_mcp"} {
+		if strings.Contains(autoPrompt, stale) {
+			t.Errorf("autoDefaultTmpl still references consolidated tool %q", stale)
+		}
 	}
 }

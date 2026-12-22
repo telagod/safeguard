@@ -185,7 +185,7 @@ func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	// can create an entry there can plant a key, a config or a whole data tree that
 	// the server uses at its next start.
 	// The skill directory too: a skill an agent process writes there directly would
-	// skip the approval of create_skill (see skillTreeFailures).
+	// skip the approval of manage_skill (see skillTreeFailures).
 	for _, dir := range []string{t.DataDir, t.KeyDir, configDir(t.ConfigPath), t.SkillDir} {
 		if dir != "" && !slices.Contains(spec.Unwritable, dir) {
 			spec.Unwritable = append(spec.Unwritable, dir)
@@ -291,8 +291,8 @@ const skillTreeMaxFailures = 20
 
 // skillTreeFailures reports each file and directory under the skill directory that
 // an agent process could change: agents load skill files as instructions, so a skill
-// written there directly would bypass the operator approval that create_skill and
-// update_skill_file need (intercept/persistence.go). It decides from the owners and
+// written there directly would bypass the operator approval that manage_skill and
+// manage_skill (action=write_file) need (intercept/persistence.go). It decides from the owners and
 // mode bits, without writing anything: an entry owned by the executor uid, or
 // writable by the executor gid or by others, is reported. A symlink is judged by its
 // destination and not descended. The probe checks the directory itself for writes and

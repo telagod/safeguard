@@ -226,17 +226,17 @@ func TestPlatformCustomToolPlaceholders(t *testing.T) {
 	s, _, _ := trafficEvidenceServer(t)
 	pg := s.m.PG()
 	t.Cleanup(func() { pg.Exec(`DELETE FROM tools WHERE key LIKE 't_secexec%'`) })
-	in := func(exec string) json.RawMessage {
-		return json.RawMessage(`{"key":"t_secexec_pt","kind":"command","exec":` + exec + `}`)
+	in := func(action, exec string) json.RawMessage {
+		return json.RawMessage(`{"action":"` + action + `","key":"t_secexec_pt","kind":"command","exec":` + exec + `}`)
 	}
-	create, update := s.toolCreateCustomTool(), s.toolUpdateCustomTool()
-	if res, _ := create.Call(context.Background(), in(`{"command":"echo","proxy":"__masked__"}`), nil); !res.IsError {
+	tool := s.toolManageCustomTool()
+	if res, _ := tool.Call(context.Background(), in("create", `{"command":"echo","proxy":"__masked__"}`), nil); !res.IsError {
 		t.Fatalf("create with a placeholder must fail: %s", res.Flatten())
 	}
-	if res, _ := create.Call(context.Background(), in(`{"command":"echo","body":"pt-body-plain"}`), nil); res.IsError {
+	if res, _ := tool.Call(context.Background(), in("create", `{"command":"echo","body":"pt-body-plain"}`), nil); res.IsError {
 		t.Fatalf("create: %s", res.Flatten())
 	}
-	if res, _ := update.Call(context.Background(), in(`{"command":"echo 2","body":"__masked__"}`), nil); res.IsError {
+	if res, _ := tool.Call(context.Background(), in("update", `{"command":"echo 2","body":"__masked__"}`), nil); res.IsError {
 		t.Fatalf("update: %s", res.Flatten())
 	}
 	tl, err := pg.GetTool("t_secexec_pt")
