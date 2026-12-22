@@ -4010,5 +4010,11 @@
   "platform": "Plateforme",
   "lease": "Bail",
   "custom": "Personnalisé",
-  "other": "Autre"
+  "other": "Autre",
+  "Attack paths": "Chemins d'attaque",
+  "Top derived chains": "Principales chaînes dérivées",
+  "Evidence-backed": "Étayé par des preuves",
+  "Hypothesis": "Hypothèse",
+  "edges": "arêtes",
+  "score": "score"
 }

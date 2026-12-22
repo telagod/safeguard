@@ -4010,5 +4010,11 @@
   "platform": "平台",
   "lease": "租约",
   "custom": "自定义",
-  "other": "其他"
+  "other": "其他",
+  "Attack paths": "攻击路径",
+  "Top derived chains": "主要推导链",
+  "Evidence-backed": "证据支持",
+  "Hypothesis": "假设",
+  "edges": "条边",
+  "score": "评分"
 }

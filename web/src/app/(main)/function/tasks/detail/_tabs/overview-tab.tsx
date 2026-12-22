@@ -62,6 +62,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AttackPathsCard } from "../_components/attack-paths-card";
 import { CoverageEvidence } from "../_components/coverage-evidence";
 import type { TaskScopeState } from "../_components/scope-review-dialog";
 import type { TaskTab } from "../_components/task-navigation";
@@ -746,6 +747,7 @@ export function OverviewTab({
         findings={taskFindings}
         onNavigate={onNavigate}
       />
+      <AttackPathsCard taskId={taskId} />
       {/* Blocked intents — errored/blocked intents (e.g. LLM network issues) that can be re-run in one click: set back to open,
           a worker re-claims and re-runs from scratch (data already written to the graph is kept); a terminal/paused task is revived automatically. */}
       {blocked.length > 0 && (

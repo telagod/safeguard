@@ -4010,5 +4010,11 @@
   "platform": "Plataforma",
   "lease": "Locação",
   "custom": "Personalizado",
-  "other": "Outro"
+  "other": "Outro",
+  "Attack paths": "Caminhos de ataque",
+  "Top derived chains": "Principais cadeias derivadas",
+  "Evidence-backed": "Comprovado por evidências",
+  "Hypothesis": "Hipótese",
+  "edges": "arestas",
+  "score": "pontuação"
 }

@@ -4010,5 +4010,11 @@
   "platform": "Nền tảng",
   "lease": "Thuê",
   "custom": "Tùy chỉnh",
-  "other": "Khác"
+  "other": "Khác",
+  "Attack paths": "Đường tấn công",
+  "Top derived chains": "Các chuỗi dẫn xuất hàng đầu",
+  "Evidence-backed": "Được chứng minh bằng bằng chứng",
+  "Hypothesis": "Giả thuyết",
+  "edges": "cạnh",
+  "score": "điểm"
 }

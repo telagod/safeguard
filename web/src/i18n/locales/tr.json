@@ -4010,5 +4010,11 @@
   "platform": "Platform",
   "lease": "Kiralama",
   "custom": "Özel",
-  "other": "Diğer"
+  "other": "Diğer",
+  "Attack paths": "Saldırı yolları",
+  "Top derived chains": "Öne çıkan türetilmiş zincirler",
+  "Evidence-backed": "Kanıtla desteklenen",
+  "Hypothesis": "Hipotez",
+  "edges": "kenar",
+  "score": "puan"
 }
