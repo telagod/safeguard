@@ -112,7 +112,7 @@ func TestBriefingCuratorStoresOnlyConfirmedCards(t *testing.T) {
 	g.s.llmCfg = agent.Config{Format: llm.FormatOpenAI, BaseURL: mockLLM.URL, APIKey: "test-key", Model: "mock-model"}
 	g.s.cfgMu.Unlock()
 
-	curated, remaining, err := g.s.curateBriefingCardsSync(context.Background(), g.m.pg, tk.ID, 0, nil, "zh-CN", 0)
+	curated, remaining, err := g.s.curateBriefingCardsSync(context.Background(), g.m.pg, tk.ID, 0, nil, "zh-CN", 0, nil)
 	if err != nil {
 		t.Fatalf("curate: %v", err)
 	}

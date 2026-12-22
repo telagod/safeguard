@@ -450,7 +450,7 @@ func (s *Server) synthesizeBriefingCardsWithLLM(ctx context.Context, prov llm.Pr
 
 // curateBriefingCardsSync runs the AI curator over pending candidates in scope.
 // limit <= 0 processes every pending candidate until the context ends.
-func (s *Server) curateBriefingCardsSync(ctx context.Context, pg *db.DB, taskID, companyID int64, findingIDs []int64, langCode string, limit int) (curated int, remaining int, err error) {
+func (s *Server) curateBriefingCardsSync(ctx context.Context, pg *db.DB, taskID, companyID int64, findingIDs []int64, langCode string, limit int, progress func(curated, remaining int)) (curated int, remaining int, err error) {
 	if s == nil || pg == nil {
 		return 0, 0, errors.New("database unavailable")
 	}
@@ -493,6 +493,10 @@ func (s *Server) curateBriefingCardsSync(ctx context.Context, pg *db.DB, taskID,
 			return curated, len(cands), err
 		}
 		curated += len(cards)
+		if progress != nil {
+			rem, _ := pg.CountBriefingCurationCandidates(taskID, companyID, findingIDs)
+			progress(curated, rem)
+		}
 		if len(cands) < briefingCuratorBatchSize {
 			break
 		}
@@ -555,10 +559,15 @@ func (q *briefingCuratorQueue) run(scope briefingCurationScope) {
 	defer q.srv.conversationWG.Done()
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-		curated, remaining, err := q.srv.curateBriefingCardsSync(ctx, q.srv.m.pg, scope.TaskID, scope.CompanyID, scope.FindingIDs, scope.Language, scope.Limit)
+		curated, remaining, err := q.srv.curateBriefingCardsSync(ctx, q.srv.m.pg, scope.TaskID, scope.CompanyID, scope.FindingIDs, scope.Language, scope.Limit, func(c, r int) {
+			q.mu.Lock()
+			q.status.Curated = c
+			q.status.Remaining = r
+			q.mu.Unlock()
+		})
 		cancel()
 		q.mu.Lock()
-		q.status.Curated += curated
+		q.status.Curated = curated
 		q.status.Remaining = remaining
 		if err != nil {
 			q.status.LastError = err.Error()

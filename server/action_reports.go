@@ -597,7 +597,7 @@ func (s *Server) buildAndSaveLivingBriefing(ctx context.Context, pg *db.DB, task
 		}
 		if len(cards) == 0 && useLLM {
 			if prov, _, ok := s.globalProvider(); ok && prov != nil {
-				if _, _, cerr := s.curateBriefingCardsSync(ctx, pg, taskID, companyID, findingIDs, repLang, 12); cerr != nil {
+				if _, _, cerr := s.curateBriefingCardsSync(ctx, pg, taskID, companyID, findingIDs, repLang, 12, nil); cerr != nil {
 					log.Printf("[briefing] AI curation failed (scope=%s): %v", in.ScopeKey, cerr)
 					synthNote = "AI curation fallback (deterministic extraction): " + truncateBriefingStr(cerr.Error(), 180)
 				} else if cards, cerr = pg.BriefingCardsForScope(taskID, companyID, findingIDs); cerr != nil {
