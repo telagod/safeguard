@@ -211,22 +211,16 @@ func (d *DB) BriefingCurationCandidates(taskID, companyID int64, findingIDs []in
 	if err != nil {
 		return nil, err
 	}
+	runs := d.loadLatestVerificationRunMap(taskID)
+	traffic := d.loadLootTrafficMap(taskID)
 	out := make([]BriefingCurationCandidate, 0, min(len(findings), limit))
 	for _, f := range findings {
 		if f == nil {
 			continue
 		}
-		run := (*VerificationRun)(nil)
-		if runs, rerr := d.ListVerificationRuns(0, f.ID, "", 1); rerr == nil && len(runs) > 0 {
-			run = runs[0]
-		}
-		var bindings []FindingTrafficBinding
-		if f.TrafficCount > 0 {
-			if ft, ferr := FindingTrafficForRead(d, f.ID); ferr == nil && ft != nil {
-				bindings = ft.Bindings
-			}
-		}
-		poeCount := max(f.TrafficCount, len(bindings))
+		run := runs[f.ID]
+		tr := traffic[f.ID]
+		poeCount := max(f.TrafficCount, tr.Count)
 		rawText := strings.Join([]string{f.Name, f.VulnClass, f.Summary, f.Evidence}, "\n")
 		secrets := verifier.ExtractAllSecrets(rawText)
 		if len(secrets) > 12 {
@@ -243,6 +237,12 @@ func (d *DB) BriefingCurationCandidates(taskID, companyID int64, findingIDs []in
 		}
 		if curated {
 			continue
+		}
+		var bindings []FindingTrafficBinding
+		if f.TrafficCount > 0 {
+			if ft, ferr := FindingTrafficForRead(d, f.ID); ferr == nil && ft != nil {
+				bindings = ft.Bindings
+			}
 		}
 		out = append(out, BriefingCurationCandidate{
 			Finding:     f,
