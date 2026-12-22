@@ -6,7 +6,6 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import {
-  ActivityIcon,
   ArrowUpRightIcon,
   BotIcon,
   ChevronDownIcon,
@@ -15,15 +14,12 @@ import {
   EyeIcon,
   EyeOffIcon,
   FlaskConicalIcon,
-  GaugeIcon,
   Loader2Icon,
   MessageSquareIcon,
-  PlayIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
-  TerminalIcon,
-  WalletIcon,
+  SparklesIcon,
   XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -38,32 +34,108 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { findingCategoryMeta, priorityTierClass } from "@/lib/finding-taxonomy-meta";
-import { lootLivenessBadge, lootOriginBadge, normalizeLootTier } from "@/lib/loot-meta";
-import { lootProviderMeta } from "@/lib/loot-providers";
-import type { LootCategoryBucket, LootFunnelItem, LootFunnelResponse, LootProviderBucket, Task } from "@/lib/types";
+import type { BriefingCard, BriefingCardResponse, Task } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-type FunnelStage = "usable" | "live" | "unverified" | "rejected" | "all";
+const KIND_ORDER = [
+  "credential",
+  "api_key",
+  "token",
+  "exposed_data",
+  "admin_access",
+  "service_exposure",
+  "vulnerability",
+  "info_leak",
+  "other",
+];
 
-const VALID_FUNNEL_STAGES = new Set<FunnelStage>(["usable", "live", "unverified", "rejected", "all"]);
+const KIND_META: Record<string, { label: () => string; badgeClass: string }> = {
+  credential: {
+    label: () => t("Credential"),
+    badgeClass: "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+  },
+  api_key: {
+    label: () => t("API Key"),
+    badgeClass: "border-orange-500/35 bg-orange-500/10 text-orange-600 dark:text-orange-300",
+  },
+  token: {
+    label: () => t("Token"),
+    badgeClass: "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300",
+  },
+  exposed_data: {
+    label: () => t("Exposed Data"),
+    badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+  },
+  admin_access: {
+    label: () => t("Admin Access"),
+    badgeClass: "border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-300",
+  },
+  service_exposure: {
+    label: () => t("Service Exposure"),
+    badgeClass: "border-cyan-500/35 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300",
+  },
+  vulnerability: {
+    label: () => t("Vulnerability"),
+    badgeClass: "border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-300",
+  },
+  info_leak: {
+    label: () => t("Info Leak"),
+    badgeClass: "border-slate-500/35 bg-slate-500/10 text-slate-600 dark:text-slate-300",
+  },
+  other: {
+    label: () => t("Other"),
+    badgeClass: "border-border bg-muted text-muted-foreground",
+  },
+};
 
-function stageCount(
-  b: { usable: number; live: number; limited: number; unverified: number; rejected: number; total: number },
-  stage: FunnelStage,
-): number {
-  switch (stage) {
-    case "usable":
-      return b.usable;
-    case "live":
-      return b.live + b.limited;
-    case "unverified":
-      return b.unverified;
-    case "rejected":
-      return b.rejected;
-    default:
-      return b.total;
-  }
+const VERDICT_META: Record<string, { label: () => string; badgeClass: string }> = {
+  confirmed: {
+    label: () => t("Confirmed"),
+    badgeClass: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300",
+  },
+  limited: {
+    label: () => t("Limited"),
+    badgeClass: "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-300",
+  },
+};
+
+const VALUE_META: Record<string, { label: () => string; badgeClass: string }> = {
+  high: {
+    label: () => t("High value"),
+    badgeClass: "border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-300",
+  },
+  medium: {
+    label: () => t("Medium value"),
+    badgeClass: "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-300",
+  },
+  low: {
+    label: () => t("Low value"),
+    badgeClass: "border-border bg-muted text-muted-foreground",
+  },
+};
+
+function kindMeta(kind: string) {
+  return KIND_META[kind] ?? KIND_META.other;
+}
+
+function verdictMeta(verdict: string) {
+  return VERDICT_META[verdict] ?? VERDICT_META.confirmed;
+}
+
+function valueMeta(value: string) {
+  return VALUE_META[value] ?? VALUE_META.low;
+}
+
+function confidenceLabel(level: string): string {
+  if (level === "high") return t("high");
+  if (level === "medium") return t("medium");
+  return t("low");
+}
+
+function maskSecret(secret: string): string {
+  if (!secret) return "";
+  if (secret.length <= 8) return "••••••••";
+  return `${secret.slice(0, 4)}••••••••${secret.slice(-4)}`;
 }
 
 function triggerFileDownload(filename: string, content: string, mime: string) {
@@ -83,38 +155,30 @@ export function BriefingsWorkbench() {
   const searchParams = useSearchParams();
   const rawFindingParam = searchParams.get("finding_id") ?? "";
   const rawTaskParam = searchParams.get("task_id") ?? "";
-  const rawStageParam = searchParams.get("stage") ?? "";
-  const rawCategoryParam = searchParams.get("category") ?? "";
-  const rawProviderParam = searchParams.get("provider") ?? "";
-  const rawOriginParam = searchParams.get("origin") ?? "";
+  const rawKindParam = searchParams.get("kind") ?? "";
+  const rawValueParam = searchParams.get("value") ?? "";
+  const rawVerdictParam = searchParams.get("verdict") ?? "";
   const rawQueryParam = searchParams.get("q") ?? "";
   const initFindingId = /^\d+$/.test(rawFindingParam) && Number(rawFindingParam) > 0 ? rawFindingParam : "";
   const initTaskId = /^\d+$/.test(rawTaskParam) ? rawTaskParam : "all";
-  function initialStage(): FunnelStage {
-    if (VALID_FUNNEL_STAGES.has(rawStageParam as FunnelStage)) return rawStageParam as FunnelStage;
-    return initFindingId ? "all" : "usable";
-  }
-  const initStage = initialStage();
 
-  const [data, setData] = React.useState<LootFunnelResponse | null>(null);
+  const [data, setData] = React.useState<BriefingCardResponse | null>(null);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [findingIdFilter, setFindingIdFilter] = React.useState<string>(initFindingId);
   const [taskIdFilter, setTaskIdFilter] = React.useState<string>(initTaskId);
-  const [stage, setStage] = React.useState<FunnelStage>(initStage);
-  const [selectedCategory, setSelectedCategory] = React.useState<string>(rawCategoryParam || "all");
-  const [selectedProvider, setSelectedProvider] = React.useState<string>(rawProviderParam || "all");
-  const [selectedOrigin, setSelectedOrigin] = React.useState<string>(rawOriginParam || "all");
+  const [kindFilter, setKindFilter] = React.useState<string>(rawKindParam || "all");
+  const [valueFilter, setValueFilter] = React.useState<string>(rawValueParam || "all");
+  const [verdictFilter, setVerdictFilter] = React.useState<string>(rawVerdictParam || "all");
   const [searchInput, setSearchInput] = React.useState(rawQueryParam);
   const [debouncedQuery, setDebouncedQuery] = React.useState(rawQueryParam.trim());
   const [loading, setLoading] = React.useState(true);
-  const [sweeping, setSweeping] = React.useState(false);
+  const [curating, setCurating] = React.useState(false);
   const [chattingKey, setChattingKey] = React.useState<string | null>(null);
   const [pendingKeys, setPendingKeys] = React.useState<Set<string>>(() => new Set());
   const [revealedKeys, setRevealedKeys] = React.useState<Set<string>>(() => new Set());
-  const [expandedProofs, setExpandedProofs] = React.useState<Set<string>>(() => new Set());
+  const [expandedEvidence, setExpandedEvidence] = React.useState<Set<string>>(() => new Set());
   const [deepenTarget, setDeepenTarget] = React.useState<FindingDeepenTarget | null>(null);
 
-  const stageTouchedRef = React.useRef(Boolean(rawStageParam || initFindingId));
   const searchKey = searchParams.toString();
   const prevSearchKeyRef = React.useRef(searchKey);
 
@@ -122,26 +186,13 @@ export function BriefingsWorkbench() {
     if (prevSearchKeyRef.current === searchKey) return;
     prevSearchKeyRef.current = searchKey;
     const fRaw = searchParams.get("finding_id") ?? "";
-    const fNext = /^\d+$/.test(fRaw) && Number(fRaw) > 0 ? fRaw : "";
+    setFindingIdFilter(/^\d+$/.test(fRaw) && Number(fRaw) > 0 ? fRaw : "");
     const tRaw = searchParams.get("task_id") ?? "";
-    const tNext = /^\d+$/.test(tRaw) ? tRaw : "all";
-    const sRaw = searchParams.get("stage") ?? "";
-    const cRaw = searchParams.get("category") ?? "";
-    const pRaw = searchParams.get("provider") ?? "";
-    const oRaw = searchParams.get("origin") ?? "";
+    setTaskIdFilter(/^\d+$/.test(tRaw) ? tRaw : "all");
+    setKindFilter(searchParams.get("kind") || "all");
+    setValueFilter(searchParams.get("value") || "all");
+    setVerdictFilter(searchParams.get("verdict") || "all");
     const qRaw = searchParams.get("q") ?? "";
-    setFindingIdFilter(fNext);
-    setTaskIdFilter(tNext);
-    if (VALID_FUNNEL_STAGES.has(sRaw as FunnelStage)) {
-      stageTouchedRef.current = true;
-      setStage(sRaw as FunnelStage);
-    } else if (fNext) {
-      stageTouchedRef.current = true;
-      setStage("all");
-    }
-    setSelectedCategory(cRaw || "all");
-    setSelectedProvider(pRaw || "all");
-    setSelectedOrigin(oRaw || "all");
     setSearchInput(qRaw);
     setDebouncedQuery(qRaw.trim());
   }, [searchKey, searchParams]);
@@ -162,106 +213,72 @@ export function BriefingsWorkbench() {
     (silent = false) => {
       if (!silent) setLoading(true);
       api
-        .lootFunnel({
+        .briefingCards({
           task_id: taskIdFilter !== "all" ? Number(taskIdFilter) : undefined,
           finding_id: findingIdFilter ? Number(findingIdFilter) : undefined,
-          stage,
-          category: selectedCategory !== "all" ? selectedCategory : undefined,
-          provider: selectedProvider !== "all" ? selectedProvider : undefined,
-          origin: selectedOrigin !== "all" ? selectedOrigin : undefined,
+          kind: kindFilter !== "all" ? kindFilter : undefined,
+          value: valueFilter !== "all" ? valueFilter : undefined,
+          verdict: verdictFilter !== "all" ? verdictFilter : undefined,
           q: debouncedQuery || undefined,
         })
-        .then((res) => {
-          setData(res);
-          if (
-            !stageTouchedRef.current &&
-            stage === "usable" &&
-            res.summary.usable_total === 0 &&
-            res.summary.unique_items > 0
-          ) {
-            stageTouchedRef.current = true;
-            setStage("all");
-          }
-        })
+        .then((res) => setData(res))
         .catch((e) => toast.error((e as Error).message))
         .finally(() => {
           if (!silent) setLoading(false);
         });
     },
-    [taskIdFilter, findingIdFilter, stage, selectedCategory, selectedProvider, selectedOrigin, debouncedQuery],
+    [taskIdFilter, findingIdFilter, kindFilter, valueFilter, verdictFilter, debouncedQuery],
   );
 
   React.useEffect(() => {
     load(false);
   }, [load]);
 
-  const queueTotal = (data?.agent_queue?.running ?? 0) + (data?.agent_queue?.queued ?? 0);
+  const queueRunning = Boolean(data?.queue?.running);
   React.useEffect(() => {
-    if (queueTotal <= 0 && pendingKeys.size === 0) return;
-    const timer = setInterval(() => {
-      load(true);
-    }, 3500);
+    if (!curating && !queueRunning) return;
+    const timer = setInterval(() => load(true), 3000);
     return () => clearInterval(timer);
-  }, [queueTotal, pendingKeys.size, load]);
+  }, [curating, queueRunning, load]);
 
-  function selectStage(next: FunnelStage) {
-    stageTouchedRef.current = true;
-    setStage(next);
-    setSelectedProvider("all");
-  }
+  React.useEffect(() => {
+    if (curating && data && !data.queue?.running) {
+      setCurating(false);
+      load(true);
+    }
+  }, [curating, data, load]);
 
-  function selectCategory(cat: string) {
-    setSelectedCategory(cat);
-    setSelectedProvider("all");
-  }
-
-  function selectOrigin(origin: string) {
-    setSelectedOrigin(origin);
-    setSelectedProvider("all");
-  }
-
-  async function runAgentSweep() {
-    setSweeping(true);
+  async function runCurate() {
+    setCurating(true);
     try {
-      const tid = taskIdFilter !== "all" ? Number(taskIdFilter) : undefined;
-      const res = await api.sweepLootWithAgent({
-        task_id: tid,
-        stage,
-        category: selectedCategory !== "all" ? selectedCategory : undefined,
-        provider: selectedProvider !== "all" ? selectedProvider : undefined,
-        limit: 30,
+      const res = await api.curateBriefings({
+        task_id: taskIdFilter !== "all" ? Number(taskIdFilter) : undefined,
+        finding_id: findingIdFilter ? Number(findingIdFilter) : undefined,
       });
-      toast.success(
-        t("Agent verification queued {queued} of {candidates} candidates", {
-          queued: res.queued ?? 0,
-          candidates: res.candidates ?? 0,
-        }),
-      );
+      toast.success(t("AI curation started"));
+      if (res.queue && !res.queue.running) setCurating(false);
       load(true);
     } catch (e) {
+      setCurating(false);
       toast.error((e as Error).message);
-    } finally {
-      setSweeping(false);
     }
   }
 
-  async function verifyWithAgent(it: LootFunnelItem) {
+  async function verifyWithAgent(card: BriefingCard) {
     setPendingKeys((prev) => {
       const next = new Set(prev);
-      next.add(it.dedup_key);
+      next.add(card.dedup_key);
       return next;
     });
     try {
       const res = await api.verifyLootItem({
-        finding_id: it.finding_id,
-        secret_sha16: it.secret_sha16 ? it.secret_sha16 : undefined,
-        dedup_key: it.dedup_key,
+        finding_id: card.finding_id,
+        secret_sha16: card.secret_sha16 ? card.secret_sha16 : undefined,
+        dedup_key: card.dedup_key,
         mode: "agent",
       });
       toast.success(
-        t("Agent verification {status}", {
-          status: res.status || "queued",
-        }),
+        t("Agent verification {status}", { status: res.status || "queued" }),
         res.conversation_id
           ? {
               action: {
@@ -277,24 +294,24 @@ export function BriefingsWorkbench() {
     } finally {
       setPendingKeys((prev) => {
         const next = new Set(prev);
-        next.delete(it.dedup_key);
+        next.delete(card.dedup_key);
         return next;
       });
     }
   }
 
-  async function openFindingChat(it: LootFunnelItem) {
-    setChattingKey(it.dedup_key);
+  async function openFindingChat(card: BriefingCard) {
+    setChattingKey(card.dedup_key);
     try {
-      const res = await api.startFindingChat(it.finding_id, {
-        secret_sha16: it.secret_sha16 ? it.secret_sha16 : undefined,
-        dedup_key: it.dedup_key,
+      const res = await api.startFindingChat(card.finding_id, {
+        secret_sha16: card.secret_sha16 ? card.secret_sha16 : undefined,
+        dedup_key: card.dedup_key,
       });
       router.push(`/chat?c=${res.conversation.id}`);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
-      setChattingKey((prev) => (prev === it.dedup_key ? null : prev));
+      setChattingKey((prev) => (prev === card.dedup_key ? null : prev));
     }
   }
 
@@ -307,8 +324,8 @@ export function BriefingsWorkbench() {
     });
   }
 
-  function toggleProof(key: string) {
-    setExpandedProofs((prev) => {
+  function toggleEvidence(key: string) {
+    setExpandedEvidence((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -316,458 +333,283 @@ export function BriefingsWorkbench() {
     });
   }
 
-  const visibleCategories: LootCategoryBucket[] = React.useMemo(() => {
-    return (data?.categories ?? []).filter((c) => stageCount(c, stage) > 0);
-  }, [data?.categories, stage]);
+  const cards = data?.cards ?? [];
+  const summary = data?.summary;
 
-  const visibleProviders: { category: string; bucket: LootProviderBucket }[] = React.useMemo(() => {
-    const out: { category: string; bucket: LootProviderBucket }[] = [];
-    const cats =
-      selectedCategory === "all" ? visibleCategories : visibleCategories.filter((c) => c.category === selectedCategory);
-    for (const c of cats) {
-      for (const p of c.providers ?? []) {
-        if (stageCount(p, stage) > 0) {
-          out.push({ category: c.category, bucket: p });
-        }
-      }
+  const kindTabs = React.useMemo(() => {
+    const byKind = summary?.by_kind ?? {};
+    const present = KIND_ORDER.filter((k) => (byKind[k] ?? 0) > 0);
+    for (const k of Object.keys(byKind)) {
+      if ((byKind[k] ?? 0) > 0 && !present.includes(k)) present.push(k);
     }
-    return out;
-  }, [visibleCategories, selectedCategory, stage]);
+    return present;
+  }, [summary]);
 
-  const groupedItems = React.useMemo(() => {
-    const byCat = new Map<string, Map<string, LootFunnelItem[]>>();
-    for (const it of data?.items ?? []) {
-      let provMap = byCat.get(it.category);
-      if (!provMap) {
-        provMap = new Map<string, LootFunnelItem[]>();
-        byCat.set(it.category, provMap);
-      }
-      const list = provMap.get(it.provider) ?? [];
-      list.push(it);
-      provMap.set(it.provider, list);
-    }
-    const result: {
-      category: string;
-      total: number;
-      groups: { provider: string; items: LootFunnelItem[] }[];
-    }[] = [];
-    const orderedCats = data?.categories?.map((c) => c.category) ?? [];
-    for (const ck of orderedCats) {
-      const pm = byCat.get(ck);
-      if (!pm || pm.size === 0) continue;
-      const groups: { provider: string; items: LootFunnelItem[] }[] = [];
-      let catTotal = 0;
-      for (const [prov, items] of pm.entries()) {
-        groups.push({ provider: prov, items });
-        catTotal += items.length;
-      }
-      groups.sort((a, b) => {
-        const oa = lootProviderMeta(a.provider, ck).order;
-        const ob = lootProviderMeta(b.provider, ck).order;
-        if (oa !== ob) return oa - ob;
-        return b.items.length - a.items.length;
-      });
-      result.push({ category: ck, total: catTotal, groups });
-      byCat.delete(ck);
-    }
-    for (const [ck, pm] of byCat.entries()) {
-      const groups: { provider: string; items: LootFunnelItem[] }[] = [];
-      let catTotal = 0;
-      for (const [prov, items] of pm.entries()) {
-        groups.push({ provider: prov, items });
-        catTotal += items.length;
-      }
-      result.push({ category: ck, total: catTotal, groups });
-    }
-    return result;
-  }, [data?.items, data?.categories]);
-
-  function exportClean(format: "txt" | "json") {
-    const items = data?.items ?? [];
-    if (items.length === 0) {
+  function exportCards(format: "txt" | "json") {
+    if (cards.length === 0) {
       toast.info(t("Nothing to export in the current view"));
       return;
     }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     if (format === "json") {
-      const payload = items.map((it) => ({
-        category: it.category,
-        provider: it.provider,
-        origin: it.origin || undefined,
-        value_tier: it.value_tier,
-        liveness: it.liveness,
-        billing_tier: it.billing_tier || undefined,
-        actual_concurrency: it.actual_concurrency || undefined,
-        actual_request: it.actual_request || undefined,
-        actual_response: it.actual_response || undefined,
-        secret: it.secret_plain || undefined,
-        target: it.target || undefined,
-        metric: it.metric || undefined,
-        verify_cmd: it.verify_cmd || undefined,
-        verified_by: it.verified_by || undefined,
-        finding_ids: it.finding_ids,
+      const payload = cards.map((c) => ({
+        finding_id: c.finding_id,
+        verdict: c.verdict,
+        kind: c.kind,
+        category: c.category || undefined,
+        provider: c.provider || undefined,
+        title: c.title,
+        what: c.what,
+        capability: c.capability,
+        evidence: c.evidence,
+        target: c.target || undefined,
+        secret: c.secret_plain || undefined,
+        verify_cmd: c.verify_cmd || undefined,
+        value: c.value,
+        value_reason: c.value_reason || undefined,
+        confidence: c.confidence,
+        next_step: c.next_step || undefined,
       }));
-      triggerFileDownload(`loot-funnel-${stamp}.json`, JSON.stringify(payload, null, 2), "application/json");
+      triggerFileDownload(`briefing-cards-${stamp}.json`, JSON.stringify(payload, null, 2), "application/json");
       return;
     }
     const lines: string[] = [];
-    for (const catGroup of groupedItems) {
-      const cmeta = findingCategoryMeta(catGroup.category);
-      lines.push(`=== ${cmeta.label} (${catGroup.total}) ===`);
-      for (const pg of catGroup.groups) {
-        const pmeta = lootProviderMeta(pg.provider, catGroup.category);
-        lines.push(`[${pmeta.label}]`);
-        for (const it of pg.items) {
-          const val = it.secret_plain || it.target || it.finding_name;
-          const metaPart = [
-            it.value_tier,
-            it.liveness,
-            it.billing_tier || it.metric,
-            it.actual_concurrency,
-            it.actual_request,
-          ]
-            .filter(Boolean)
-            .join(" | ");
-          const refs = it.finding_ids.map((id) => `#${id}`).join(",");
-          lines.push(`- ${val}  [${metaPart}]  (${refs})`);
-        }
-        lines.push("");
-      }
+    for (const c of cards) {
+      lines.push(
+        `[${verdictMeta(c.verdict).label()} · ${kindMeta(c.kind).label()} · ${valueMeta(c.value).label()}] ${c.title}`,
+      );
+      if (c.what) lines.push(`  ${t("What it is")}: ${c.what}`);
+      if (c.capability) lines.push(`  ${t("What it can do")}: ${c.capability}`);
+      if (c.evidence) lines.push(`  ${t("Evidence")}: ${c.evidence}`);
+      if (c.target) lines.push(`  ${t("Target")}: ${c.target}`);
+      if (c.secret_plain) lines.push(`  ${t("Secret")}: ${c.secret_plain}`);
+      if (c.verify_cmd) lines.push(`  ${t("Verify command")}: ${c.verify_cmd}`);
+      if (c.next_step) lines.push(`  ${t("Next step")}: ${c.next_step}`);
+      lines.push(`  #${c.finding_id}`);
+      lines.push("");
     }
-    triggerFileDownload(`loot-funnel-${stamp}.txt`, lines.join("\n"), "text/plain;charset=utf-8");
+    triggerFileDownload(`briefing-cards-${stamp}.txt`, lines.join("\n"), "text/plain;charset=utf-8");
   }
 
-  const summary = data?.summary;
-  const stageCards: { key: FunnelStage; label: string; count: number; tone: string }[] = [
-    {
-      key: "usable",
-      label: t("Usable Loot"),
-      count: summary?.usable_total ?? 0,
-      tone: "border-emerald-500/35 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300",
-    },
-    {
-      key: "live",
-      label: t("Verified Live"),
-      count: (summary?.verified_live ?? 0) + (summary?.verified_limited ?? 0),
-      tone: "border-sky-500/35 bg-sky-500/8 text-sky-700 dark:text-sky-300",
-    },
-    {
-      key: "unverified",
-      label: t("Pending Probe"),
-      count: summary?.unverified ?? 0,
-      tone: "border-amber-500/35 bg-amber-500/8 text-amber-700 dark:text-amber-300",
-    },
-    {
-      key: "rejected",
-      label: t("Rejected / Dead"),
-      count: summary?.rejected_dead ?? 0,
-      tone: "border-rose-500/30 bg-rose-500/8 text-rose-700 dark:text-rose-300",
-    },
-  ];
-
-  function renderResults() {
-    if (loading && !data)
+  function renderCards() {
+    if (loading && !data) {
       return (
         <Card className="p-8 text-center text-muted-foreground text-sm">
           <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
-          {t("Loading loot funnel...")}
+          {t("Loading briefing cards...")}
         </Card>
       );
-    if (groupedItems.length === 0)
+    }
+    if (cards.length === 0) {
       return (
         <Card className="p-8 text-center text-muted-foreground text-sm">
-          {t("No matching items in this funnel stage. Try switching stage filters or running Agent Verify Sweep.")}
+          {t("No confirmed results yet. Click AI Curate to review findings.")}
         </Card>
       );
+    }
     return (
-      <div className="space-y-5">
-        {groupedItems.map((catGroup) => {
-          const cmeta = findingCategoryMeta(catGroup.category);
+      <div className="space-y-3">
+        {cards.map((card) => {
+          const vm = verdictMeta(card.verdict);
+          const km = kindMeta(card.kind);
+          const vam = valueMeta(card.value);
+          const isSecret = Boolean(card.secret_plain);
+          const revealed = revealedKeys.has(card.dedup_key);
+          const evidenceExpanded = expandedEvidence.has(card.dedup_key);
+          const evidenceLong = card.evidence.length > 320;
+          const isVerifying = Boolean(pendingKeys.has(card.dedup_key));
           return (
-            <section key={catGroup.category} className="space-y-2.5">
-              <div className="flex items-center gap-2 border-b pb-1.5">
-                <Badge variant="outline" className={cn("font-medium text-xs", cmeta.badgeClass)}>
-                  {cmeta.label}
-                </Badge>
-                <span className="font-mono text-muted-foreground text-xs">{catGroup.total}</span>
+            <Card key={card.dedup_key} className="overflow-hidden">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b bg-muted/20 px-4 py-3">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="outline" className={cn("shrink-0 text-[10px]", vm.badgeClass)}>
+                      {vm.label()}
+                    </Badge>
+                    <Badge variant="outline" className={cn("shrink-0 text-[10px]", km.badgeClass)}>
+                      {km.label()}
+                    </Badge>
+                    <Badge variant="outline" className={cn("shrink-0 text-[10px]", vam.badgeClass)}>
+                      {vam.label()}
+                    </Badge>
+                    {card.provider && (
+                      <span className="font-mono text-[11px] text-muted-foreground">{card.provider}</span>
+                    )}
+                    {card.confidence && (
+                      <span className="text-[10px] text-muted-foreground">
+                        {t("Confidence")}: {confidenceLabel(card.confidence)}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-semibold text-sm leading-snug [overflow-wrap:anywhere]">{card.title}</h3>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Link
+                    href={`/function/findings/detail?id=${card.finding_id}`}
+                    className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
+                  >
+                    #{card.finding_id}
+                    <ArrowUpRightIcon className="size-2.5" />
+                  </Link>
+                  <CopyButton
+                    text={card.secret_plain || card.target || card.title}
+                    label=""
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-1.5"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-3">
-                {catGroup.groups.map((pg) => {
-                  const pmeta = lootProviderMeta(pg.provider, catGroup.category);
-                  const vendorSecrets = pg.items.map((it) => it.secret_plain).filter((s): s is string => Boolean(s));
-                  const liveCnt = pg.items.filter((i) => i.liveness === "live" || i.liveness === "limited").length;
-                  return (
-                    <Card key={`${catGroup.category}:${pg.provider}`} className="overflow-hidden">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-3 py-1.5">
-                        <div className="flex items-center gap-2">
-                          <Badge variant="outline" className={cn("font-semibold text-xs", pmeta.badgeClass)}>
-                            {pmeta.label}
-                          </Badge>
-                          <span className="font-mono text-muted-foreground text-xs">{pg.items.length}</span>
-                          {liveCnt > 0 && (
-                            <span className="font-medium text-[11px] text-emerald-600 dark:text-emerald-300">
-                              {liveCnt} {t("verified")}
-                            </span>
-                          )}
-                        </div>
-                        {vendorSecrets.length > 1 && (
-                          <CopyButton
-                            text={vendorSecrets.join("\n")}
-                            label={t("Copy {count} Keys", { count: vendorSecrets.length })}
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-2 text-[11px]"
-                          />
+              <div className="space-y-3 px-4 py-3 text-xs">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <div className="mb-0.5 font-medium text-[10px] text-muted-foreground uppercase tracking-wide">
+                      {t("What it is")}
+                    </div>
+                    <p className="leading-relaxed [overflow-wrap:anywhere]">{card.what || "—"}</p>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="mb-0.5 font-medium text-[10px] text-muted-foreground uppercase tracking-wide">
+                      {t("What it can do")}
+                    </div>
+                    <p className="leading-relaxed [overflow-wrap:anywhere]">{card.capability || "—"}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-md border bg-muted/25 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[10px] text-muted-foreground uppercase tracking-wide">
+                      {t("Evidence")}
+                    </span>
+                    {evidenceLong && (
+                      <button
+                        type="button"
+                        onClick={() => toggleEvidence(card.dedup_key)}
+                        className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline"
+                      >
+                        {evidenceExpanded ? t("Collapse") : t("Expand")}
+                        {evidenceExpanded ? (
+                          <ChevronUpIcon className="size-2.5" />
+                        ) : (
+                          <ChevronDownIcon className="size-2.5" />
                         )}
-                      </div>
+                      </button>
+                    )}
+                  </div>
+                  <p
+                    className={cn(
+                      "whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground leading-relaxed",
+                      !evidenceExpanded && evidenceLong && "line-clamp-4",
+                    )}
+                  >
+                    {card.evidence || "—"}
+                  </p>
 
-                      <div className="divide-y">
-                        {pg.items.map((it) => {
-                          const lv = lootLivenessBadge(it.liveness);
-                          const isSecret = Boolean(it.secret_plain);
-                          const revealed = revealedKeys.has(it.dedup_key);
-                          function itemDisplayValue() {
-                            if (isSecret) return revealed ? it.secret_plain : it.secret_masked || it.secret_plain;
-                            return it.target || it.finding_name;
-                          }
-                          const displayValue = itemDisplayValue();
-                          const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
-                          const proofExpanded = expandedProofs.has(it.dedup_key);
-                          const billingText = it.billing_tier || it.metric;
-                          const billingLabel = it.billing_tier ? t("Billing Tier") : t("Metric");
-                          function renderVerifier() {
-                            if (it.agent_conv_id && it.agent_conv_id > 0)
-                              return (
-                                <Link
-                                  href={`/chat?c=${it.agent_conv_id}`}
-                                  className="inline-flex items-center gap-1 rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 font-medium text-[10px] text-violet-600 hover:underline dark:text-violet-300"
-                                  title={t("View verification session")}
-                                >
-                                  {isVerifying ? (
-                                    <Loader2Icon className="size-2.5 animate-spin" />
-                                  ) : (
-                                    <BotIcon className="size-2.5" />
-                                  )}
-                                  Agent
-                                </Link>
-                              );
-                            if (it.verified_by === "agent")
-                              return (
-                                <Badge
-                                  variant="outline"
-                                  className="gap-1 border-violet-500/35 bg-violet-500/10 text-[10px] text-violet-600 dark:text-violet-300"
-                                >
-                                  <BotIcon className="size-2.5" />
-                                  Agent
-                                </Badge>
-                              );
-                            return null;
-                          }
+                  {card.target && (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 text-[10px] text-muted-foreground">{t("Target")}:</span>
+                      <code className="min-w-0 flex-1 truncate rounded bg-background/70 px-1.5 py-0.5 font-mono text-[11px]">
+                        {card.target}
+                      </code>
+                      <CopyButton text={card.target} label="" size="sm" variant="ghost" className="h-6 px-1.5" />
+                    </div>
+                  )}
+                  {isSecret && (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 text-[10px] text-muted-foreground">{t("Secret")}:</span>
+                      <code className="min-w-0 flex-1 select-all truncate rounded bg-background/70 px-1.5 py-0.5 font-mono text-[11px]">
+                        {revealed ? card.secret_plain : maskSecret(card.secret_plain ?? "")}
+                      </code>
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-6 shrink-0"
+                        onClick={() => toggleReveal(card.dedup_key)}
+                        title={revealed ? t("Mask") : t("Reveal")}
+                      >
+                        {revealed ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
+                      </Button>
+                      <CopyButton
+                        text={card.secret_plain ?? ""}
+                        label=""
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5"
+                      />
+                    </div>
+                  )}
+                  {card.verify_cmd && (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 text-[10px] text-muted-foreground">{t("Verify command")}:</span>
+                      <code className="min-w-0 flex-1 truncate rounded bg-background/70 px-1.5 py-0.5 font-mono text-[11px]">
+                        {card.verify_cmd}
+                      </code>
+                      <CopyButton text={card.verify_cmd} label="" size="sm" variant="ghost" className="h-6 px-1.5" />
+                    </div>
+                  )}
+                </div>
 
-                          return (
-                            <div key={it.dedup_key} className="space-y-1.5 px-3 py-2.5 text-xs">
-                              {/* Line 1: Tier, Liveness, Secret/Target, Actions */}
-                              <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                                  <Badge
-                                    variant="outline"
-                                    className={cn(
-                                      "shrink-0 font-mono text-[10px]",
-                                      priorityTierClass(normalizeLootTier(it.value_tier)),
-                                    )}
-                                  >
-                                    {normalizeLootTier(it.value_tier)}
-                                  </Badge>
-                                  <Badge variant="outline" className={cn("shrink-0 text-[10px]", lv.badgeClass)}>
-                                    {lv.label()}
-                                  </Badge>
-                                  {it.origin &&
-                                    (() => {
-                                      const om = lootOriginBadge(it.origin);
-                                      return (
-                                        <Badge
-                                          variant="outline"
-                                          className={cn("shrink-0 text-[10px]", om.badgeClass)}
-                                          title={t("Key origin")}
-                                        >
-                                          {om.label()}
-                                        </Badge>
-                                      );
-                                    })()}
-                                  {renderVerifier()}
-
-                                  <div className="flex min-w-0 max-w-full items-center gap-1">
-                                    <code className="max-w-md select-all truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
-                                      {displayValue}
-                                    </code>
-                                    {isSecret && (
-                                      <Button
-                                        type="button"
-                                        size="icon-sm"
-                                        variant="ghost"
-                                        className="size-6 shrink-0"
-                                        onClick={() => toggleReveal(it.dedup_key)}
-                                        title={revealed ? t("Mask") : t("Reveal")}
-                                      >
-                                        {revealed ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
-                                      </Button>
-                                    )}
-                                    <CopyButton
-                                      text={it.secret_plain || it.target || it.finding_name}
-                                      label=""
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-6 px-1.5"
-                                    />
-                                  </div>
-
-                                  {isSecret && it.target && (
-                                    <span className="max-w-56 truncate font-mono text-[11px] text-muted-foreground">
-                                      @ {it.target}
-                                    </span>
-                                  )}
-                                  {!isSecret && it.target && it.finding_name && it.target !== it.finding_name && (
-                                    <span className="max-w-60 truncate text-[11px] text-muted-foreground">
-                                      {it.finding_name}
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex shrink-0 flex-wrap items-center gap-1">
-                                  {it.verify_cmd && (
-                                    <CopyButton
-                                      text={it.verify_cmd}
-                                      label={t("Verify Cmd")}
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-6 px-2 text-[11px]"
-                                    />
-                                  )}
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    className="h-6 px-2 text-[11px]"
-                                    disabled={isVerifying}
-                                    onClick={() => verifyWithAgent(it)}
-                                  >
-                                    {isVerifying ? (
-                                      <Loader2Icon className="size-3 animate-spin" />
-                                    ) : (
-                                      <BotIcon className="size-3" />
-                                    )}
-                                    {isVerifying ? t("Verifying...") : t("Agent Verify")}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    disabled={chattingKey === it.dedup_key}
-                                    onClick={() => openFindingChat(it)}
-                                  >
-                                    {chattingKey === it.dedup_key ? (
-                                      <Loader2Icon className="size-3 animate-spin" />
-                                    ) : (
-                                      <MessageSquareIcon className="size-3" />
-                                    )}
-                                    {t("Chat")}
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 px-2 text-[11px]"
-                                    onClick={() =>
-                                      setDeepenTarget({
-                                        finding_id: String(it.finding_id),
-                                        task_id: it.task_id ? String(it.task_id) : undefined,
-                                        name: it.finding_name,
-                                        vulnclass: it.vulnclass,
-                                        finding_category: it.category,
-                                      })
-                                    }
-                                  >
-                                    <FlaskConicalIcon className="size-3" />
-                                    {t("Deepen")}
-                                  </Button>
-
-                                  <div className="flex items-center gap-0.5 pl-1">
-                                    {it.finding_ids.slice(0, 3).map((fid) => (
-                                      <Link
-                                        key={fid}
-                                        href={`/function/findings/detail?id=${fid}`}
-                                        className="inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:underline"
-                                      >
-                                        #{fid}
-                                        <ArrowUpRightIcon className="size-2.5" />
-                                      </Link>
-                                    ))}
-                                    {it.finding_ids.length > 3 && (
-                                      <span className="px-1 font-mono text-[10px] text-muted-foreground">
-                                        +{it.finding_ids.length - 3}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Line 2: Structured Per-Key Annotations — Billing Tier · Actual Concurrency · Actual Request */}
-                              <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] lg:grid-cols-3">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <WalletIcon className="size-3 shrink-0 text-amber-500" />
-                                  <span className="shrink-0 text-muted-foreground">{billingLabel}:</span>
-                                  <span className="truncate font-medium" title={billingText || undefined}>
-                                    {billingText || "—"}
-                                  </span>
-                                </div>
-
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  <GaugeIcon className="size-3 shrink-0 text-sky-500" />
-                                  <span className="shrink-0 text-muted-foreground">{t("Concurrency")}:</span>
-                                  <span className="truncate font-mono" title={it.actual_concurrency || undefined}>
-                                    {it.actual_concurrency || "—"}
-                                  </span>
-                                </div>
-
-                                <div className="flex min-w-0 items-center justify-between gap-1.5">
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <TerminalIcon className="size-3 shrink-0 text-emerald-500" />
-                                    <span className="shrink-0 text-muted-foreground">{t("Actual Request")}:</span>
-                                    <span className="truncate font-mono" title={it.actual_request || undefined}>
-                                      {it.actual_request || "—"}
-                                    </span>
-                                  </div>
-                                  {it.actual_response && (
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleProof(it.dedup_key)}
-                                      className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-primary hover:underline"
-                                    >
-                                      <ActivityIcon className="size-2.5" />
-                                      {t("Proof")}
-                                      {proofExpanded ? (
-                                        <ChevronUpIcon className="size-2.5" />
-                                      ) : (
-                                        <ChevronDownIcon className="size-2.5" />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-
-                              {proofExpanded && it.actual_response && (
-                                <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all rounded border bg-muted/40 p-2 font-mono text-[10px] text-muted-foreground">
-                                  {it.actual_response}
-                                </pre>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </Card>
-                  );
-                })}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                    {card.value_reason && (
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        <span className="font-medium">{t("Value reason")}:</span> {card.value_reason}
+                      </span>
+                    )}
+                    {card.next_step && (
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        <span className="font-medium">{t("Next step")}:</span> {card.next_step}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={isVerifying}
+                      onClick={() => verifyWithAgent(card)}
+                    >
+                      {isVerifying ? <Loader2Icon className="size-3 animate-spin" /> : <BotIcon className="size-3" />}
+                      {isVerifying ? t("Verifying...") : t("Agent Verify")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={chattingKey === card.dedup_key}
+                      onClick={() => openFindingChat(card)}
+                    >
+                      {chattingKey === card.dedup_key ? (
+                        <Loader2Icon className="size-3 animate-spin" />
+                      ) : (
+                        <MessageSquareIcon className="size-3" />
+                      )}
+                      {t("Chat")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() =>
+                        setDeepenTarget({
+                          finding_id: String(card.finding_id),
+                          task_id: card.task_id ? String(card.task_id) : undefined,
+                          name: card.finding_name || card.title,
+                          vulnclass: card.category || "",
+                          finding_category: card.category,
+                        })
+                      }
+                    >
+                      <FlaskConicalIcon className="size-3" />
+                      {t("Deepen")}
+                    </Button>
+                  </div>
+                </div>
               </div>
-            </section>
+            </Card>
           );
         })}
       </div>
@@ -776,44 +618,35 @@ export function BriefingsWorkbench() {
 
   return (
     <div className="space-y-4 pb-8">
-      {/* Compact Header & Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="flex items-center gap-2 font-semibold text-xl">
               <ShieldCheckIcon className="size-5 text-emerald-500" />
-              {t("Verified Loot Funnel")}
+              {t("Action Briefings")}
             </h1>
-            {queueTotal > 0 && (
+            {(curating || queueRunning) && (
               <Badge
                 variant="outline"
                 className="gap-1.5 border-sky-500/40 bg-sky-500/10 text-sky-600 text-xs dark:text-sky-300"
               >
                 <Loader2Icon className="size-3 animate-spin" />
-                {t("Agent verifying: {running} running · {queued} queued", {
-                  running: data?.agent_queue?.running ?? 0,
-                  queued: data?.agent_queue?.queued ?? 0,
+                {t("AI curating… {curated} done · {remaining} left", {
+                  curated: data?.queue?.curated ?? 0,
+                  remaining: data?.queue?.remaining ?? summary?.pending_curation ?? 0,
                 })}
               </Badge>
             )}
           </div>
           <p className="mt-0.5 text-muted-foreground text-xs">
-            {summary
-              ? t("{total} findings → {usable} usable · {pending} pending · {filtered} dead or noise filtered", {
-                  total: summary.total_findings,
-                  usable: summary.usable_total,
-                  pending: summary.unverified,
-                  filtered: summary.rejected_dead + summary.excluded_noise,
-                })
-              : t(
-                  "Agent-verified credentials and surfaces tagged with billing tier, concurrency, and real request proofs",
-                )}
+            {t("AI-curated confirmed results only. Unverified items are excluded.")}
           </p>
           {summary && (
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {t("{official} official keys · {gateway} gateway/platform keys", {
-                official: summary.official_keys ?? 0,
-                gateway: summary.gateway_keys ?? 0,
+              {t("{confirmed} confirmed · {limited} limited · {pending} pending curation", {
+                confirmed: summary.confirmed,
+                limited: summary.limited,
+                pending: summary.pending_curation,
               })}
             </p>
           )}
@@ -838,7 +671,7 @@ export function BriefingsWorkbench() {
             <Input
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={t("Filter vendor, key, host, #id...")}
+              placeholder={t("Filter title, target, provider, #id...")}
               className="h-8 pl-8 text-xs"
             />
           </div>
@@ -857,16 +690,20 @@ export function BriefingsWorkbench() {
             </SelectContent>
           </Select>
 
-          <Button size="sm" onClick={runAgentSweep} disabled={sweeping}>
-            {sweeping ? <Loader2Icon className="size-3.5 animate-spin" /> : <PlayIcon className="size-3.5" />}
-            {t("Agent Verify Sweep")}
+          <Button size="sm" onClick={runCurate} disabled={curating || queueRunning}>
+            {curating || queueRunning ? (
+              <Loader2Icon className="size-3.5 animate-spin" />
+            ) : (
+              <SparklesIcon className="size-3.5" />
+            )}
+            {t("AI Curate")}
           </Button>
 
-          <Button size="sm" variant="outline" onClick={() => exportClean("txt")}>
+          <Button size="sm" variant="outline" onClick={() => exportCards("txt")}>
             <DownloadIcon className="size-3.5" />
             TXT
           </Button>
-          <Button size="sm" variant="outline" onClick={() => exportClean("json")}>
+          <Button size="sm" variant="outline" onClick={() => exportCards("json")}>
             <DownloadIcon className="size-3.5" />
             JSON
           </Button>
@@ -879,73 +716,78 @@ export function BriefingsWorkbench() {
 
       <PlaintextNotice />
 
-      {/* Funnel Stage Filter Bar */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-        {stageCards.map((sc) => {
-          const active = stage === sc.key;
+      {/* Semantic filters: AI kind + value + verdict (no mechanical funnel layers) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setKindFilter("all")}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
+            kindFilter === "all"
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-border bg-card text-muted-foreground hover:bg-muted/60",
+          )}
+        >
+          {t("All kinds")}
+          <span className="font-mono text-[11px] opacity-80">
+            {(summary?.confirmed ?? 0) + (summary?.limited ?? 0)}
+          </span>
+        </button>
+        {kindTabs.map((kind) => {
+          const meta = kindMeta(kind);
+          const active = kindFilter === kind;
           return (
             <button
-              key={sc.key}
+              key={kind}
               type="button"
-              onClick={() => selectStage(sc.key)}
+              onClick={() => setKindFilter(kind)}
               className={cn(
-                "flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-all",
-                active ? `${sc.tone} ring-1 ring-current/35` : "border-border bg-card hover:bg-muted/40",
+                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
+                active ? `${meta.badgeClass} ring-1 ring-current/30` : "border-border bg-card hover:bg-muted/60",
               )}
             >
-              <div>
-                <div className="font-medium text-[11px] text-muted-foreground">{sc.label}</div>
-                <div className="font-mono font-semibold text-lg leading-tight">{sc.count}</div>
-              </div>
-              {sc.key === "rejected" && (summary?.excluded_noise ?? 0) > 0 && (
-                <span className="text-[10px] text-muted-foreground">
-                  +{summary?.excluded_noise} {t("noise")}
-                </span>
-              )}
+              <span>{meta.label()}</span>
+              <span className="font-mono text-[11px] opacity-80">{summary?.by_kind?.[kind] ?? 0}</span>
             </button>
           );
         })}
-        <button
-          type="button"
-          onClick={() => selectStage("all")}
-          className={cn(
-            "flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-all",
-            stage === "all"
-              ? "border-primary/45 bg-primary/10 text-primary ring-1 ring-primary/25"
-              : "border-border bg-card hover:bg-muted/40",
-          )}
-        >
-          <div>
-            <div className="font-medium text-[11px] text-muted-foreground">{t("All Candidates")}</div>
-            <div className="font-mono font-semibold text-lg leading-tight">{summary?.unique_items ?? 0}</div>
-          </div>
-          {(summary?.with_poe ?? 0) > 0 && (
-            <span className="text-[10px] text-muted-foreground">POE {summary?.with_poe}</span>
-          )}
-        </button>
       </div>
 
-      {/* Origin Separation: official vendor keys vs self-hosted gateways/platforms */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {["all", "official", "gateway", "agent_platform", "cloud_iam"].map((origin) => {
-          const active = selectedOrigin === origin;
-          const label = origin === "all" ? t("All Origins") : lootOriginBadge(origin).label();
-          function originTone() {
-            if (origin === "all")
-              return active
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-muted-foreground hover:bg-muted/60";
-            return active
-              ? `${lootOriginBadge(origin).badgeClass} ring-1 ring-current/30`
-              : "border-border bg-card text-muted-foreground hover:bg-muted/60";
-          }
-          const tone = originTone();
+        {(["all", "confirmed", "limited"] as const).map((v) => {
+          const active = verdictFilter === v;
+          const label = v === "all" ? t("All verdicts") : verdictMeta(v).label();
           return (
             <button
-              key={origin}
+              key={v}
               type="button"
-              onClick={() => selectOrigin(origin)}
-              className={cn("rounded-md border px-2.5 py-1 font-medium text-xs transition-colors", tone)}
+              onClick={() => setVerdictFilter(v)}
+              className={cn(
+                "rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-muted-foreground hover:bg-muted/60",
+              )}
+            >
+              {label}
+            </button>
+          );
+        })}
+        <span className="mx-1 h-4 w-px bg-border" />
+        {(["all", "high", "medium", "low"] as const).map((v) => {
+          const active = valueFilter === v;
+          const label = v === "all" ? t("All values") : valueMeta(v).label();
+          return (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setValueFilter(v)}
+              className={cn(
+                "rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-muted-foreground hover:bg-muted/60",
+              )}
             >
               {label}
             </button>
@@ -953,82 +795,7 @@ export function BriefingsWorkbench() {
         })}
       </div>
 
-      {/* Layer 1: Top-Level Categories */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => selectCategory("all")}
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
-            selectedCategory === "all"
-              ? "border-primary bg-primary text-primary-foreground"
-              : "border-border bg-card text-muted-foreground hover:bg-muted/60",
-          )}
-        >
-          {t("All Categories")}
-          <span className="font-mono text-[11px] opacity-80">{data?.total_items ?? 0}</span>
-        </button>
-
-        {visibleCategories.map((c) => {
-          const meta = findingCategoryMeta(c.category);
-          const count = stageCount(c, stage);
-          const active = selectedCategory === c.category;
-          return (
-            <button
-              key={c.category}
-              type="button"
-              onClick={() => selectCategory(c.category)}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors",
-                active ? `${meta.badgeClass} ring-1 ring-current/30` : "border-border bg-card hover:bg-muted/60",
-              )}
-            >
-              <span>{meta.label}</span>
-              <span className="font-mono text-[11px] opacity-80">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Layer 2: Vendor / Provider Pills */}
-      {visibleProviders.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/20 px-2.5 py-2">
-          <button
-            type="button"
-            onClick={() => setSelectedProvider("all")}
-            className={cn(
-              "rounded px-2 py-0.5 font-medium text-xs transition-colors",
-              selectedProvider === "all" ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted",
-            )}
-          >
-            {t("All Vendors")}
-          </button>
-          {visibleProviders.map(({ category, bucket }) => {
-            const pmeta = lootProviderMeta(bucket.provider, category);
-            const active = selectedProvider === bucket.provider;
-            const cnt = stageCount(bucket, stage);
-            return (
-              <button
-                key={`${category}:${bucket.provider}`}
-                type="button"
-                onClick={() => setSelectedProvider(active ? "all" : bucket.provider)}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded border px-2 py-0.5 font-medium text-xs transition-colors",
-                  active
-                    ? `${pmeta.badgeClass} ring-1 ring-current/30`
-                    : "border-border/70 bg-background hover:bg-muted/60",
-                )}
-              >
-                <span>{pmeta.label}</span>
-                <span className="font-mono text-[10px] opacity-75">{cnt}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Categorized & Vendor-Grouped Result Tables */}
-      {renderResults()}
+      {renderCards()}
 
       <FindingDeepenDialog
         open={deepenTarget !== null}

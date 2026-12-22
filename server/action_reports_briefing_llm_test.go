@@ -277,8 +277,21 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 	if sawTemp {
 		t.Fatal("completeBriefingLLM must not send temperature field to openai-responses reasoning models")
 	}
-	if len(userTexts) < 2 || strings.Contains(userTexts[0], "two dead legacy") {
-		t.Fatalf("expected dead legacy finding filtered from det_loot before LLM payload, userTexts=%v", userTexts)
+	if len(userTexts) < 2 {
+		t.Fatalf("expected curator + briefing LLM payloads, userTexts=%v", userTexts)
+	}
+	sawSynthesis := false
+	for _, ut := range userTexts {
+		if !strings.Contains(ut, `"det_loot"`) {
+			continue
+		}
+		sawSynthesis = true
+		if strings.Contains(ut, "two dead legacy") {
+			t.Fatalf("expected dead legacy finding filtered from det_loot before LLM payload, userTexts=%v", userTexts)
+		}
+	}
+	if !sawSynthesis {
+		t.Fatalf("expected a briefing synthesis payload with det_loot, userTexts=%v", userTexts)
 	}
 }
 

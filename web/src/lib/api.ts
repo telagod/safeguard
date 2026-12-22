@@ -2181,6 +2181,31 @@ export const api = {
     const qs = sp.toString();
     return get<import("@/lib/types").LootFunnelResponse>(`/loot/funnel${qs ? `?${qs}` : ""}`);
   },
+  briefingCards: (params?: {
+    task_id?: number;
+    finding_id?: number;
+    kind?: string;
+    value?: string;
+    verdict?: string;
+    q?: string;
+    include_excluded?: boolean;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.task_id) sp.set("task_id", String(params.task_id));
+    if (params?.finding_id) sp.set("finding_id", String(params.finding_id));
+    if (params?.kind && params.kind !== "all") sp.set("kind", params.kind);
+    if (params?.value && params.value !== "all") sp.set("value", params.value);
+    if (params?.verdict && params.verdict !== "all") sp.set("verdict", params.verdict);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.include_excluded) sp.set("include_excluded", "true");
+    const qs = sp.toString();
+    return get<import("@/lib/types").BriefingCardResponse>(`/briefings/cards${qs ? `?${qs}` : ""}`);
+  },
+  curateBriefings: (body?: { task_id?: number; finding_id?: number; limit?: number }) =>
+    post<{ status: string; queue?: import("@/lib/types").BriefingCurationQueueStatus }>(
+      "/briefings/curate",
+      body ?? {},
+    ),
   verifyLootItem: (body: { finding_id: number; secret_sha16?: string; dedup_key?: string; mode?: "agent" | "fast" }) =>
     post<{
       status: string;

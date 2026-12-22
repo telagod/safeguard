@@ -560,7 +560,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
-		"finding_retests": true, "verification_runs": true, "action_reports": true,
+		"finding_retests": true, "verification_runs": true, "action_reports": true, "briefing_cards": true,
 		"side_question_sessions": true, "side_question_requests": true,
 	}
 	if !allowed[table] {

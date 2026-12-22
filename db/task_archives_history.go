@@ -21,6 +21,8 @@ var archiveFindingQueries = []struct{ name, query string }{
  WHERE f.task_id=$1 ORDER BY r.id`},
 	{"action_reports", `SELECT r.* FROM action_reports r JOIN findings f ON f.id=r.finding_id
  WHERE f.task_id=$1 ORDER BY r.id`},
+	{"briefing_cards", `SELECT r.* FROM briefing_cards r JOIN findings f ON f.id=r.finding_id
+ WHERE f.task_id=$1 ORDER BY r.id`},
 	{"conversation_links", `SELECT r.id,r.finding_id,r.created_at FROM conversations r
  WHERE r.finding_id IN (SELECT id FROM findings WHERE task_id=$1)
  OR r.id IN (SELECT t.conversation_id FROM finding_retests t JOIN findings f ON f.id=t.finding_id
@@ -57,7 +59,7 @@ func checkArchiveFindingDependencies(tx *sql.Tx) error {
                      'action_reports'::regclass,'finding_traffic_bindings'::regclass)
  AND NOT (c.confrelid='findings'::regclass AND cardinality(c.conkey)=1 AND (
     (c.confdeltype='c' AND a.attname='finding_id' AND c.conrelid IN
-     ('finding_retests'::regclass,'verification_runs'::regclass,'action_reports'::regclass,'finding_traffic_bindings'::regclass))
+     ('finding_retests'::regclass,'verification_runs'::regclass,'action_reports'::regclass,'finding_traffic_bindings'::regclass,'briefing_cards'::regclass))
  OR (c.confdeltype='n' AND a.attname='finding_id' AND c.conrelid='conversations'::regclass)
  OR (c.confdeltype='n' AND a.attname='source_finding_id' AND c.conrelid='capability_handles'::regclass)
  )) LIMIT 1`).Scan(&table, &column)
@@ -117,6 +119,11 @@ func ValidateArchiveFindingHistory(snapshot *TaskArchiveSnapshot) error {
 	for _, q := range archiveFindingQueries {
 		raw, present := snapshot.Tables[q.name]
 		n, ok := snapshot.DataCounts[q.name]
+		if q.name == "briefing_cards" && !present && !ok {
+			// Briefing cards were added after archive format 4; older v4
+			// archives predate the table and restore with no cards.
+			continue
+		}
 		if snapshot.FormatVersion < TaskArchiveHistoryVersion {
 			// Historical packages may omit later tables. Validate every
 			// advertised row and apply the same ownership rules throughout.
@@ -295,7 +302,7 @@ func restoreArchiveFindingHistory(tx *sql.Tx, snapshot *TaskArchiveSnapshot, tab
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"finding_retests", "verification_runs", "action_reports"} {
+	for _, name := range []string{"finding_retests", "verification_runs", "action_reports", "briefing_cards"} {
 		if err := insertArchiveRows(tx, name, tables[name]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", name, err)
 		}

@@ -276,7 +276,7 @@ func (s *Server) generateLivingBriefingHandler(w http.ResponseWriter, r *http.Re
 	if req.UseLLM != nil {
 		useLLM = *req.UseLLM
 	}
-	genCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 120*time.Second)
+	genCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 240*time.Second)
 	defer cancel()
 	rep, err := s.buildAndSaveLivingBriefing(genCtx, pg, req.TaskID, req.CompanyID, req.FindingIDs, req.Title, req.Audience, repLang, useLLM)
 	if errors.Is(err, db.ErrBriefingScope) {
@@ -583,8 +583,34 @@ func (s *Server) buildAndSaveLivingBriefing(ctx context.Context, pg *db.DB, task
 	if err != nil {
 		return nil, err
 	}
-	rep := db.BuildDeterministicLivingBriefingLang(in, audience, repLang)
+	detRep := db.BuildDeterministicLivingBriefingLang(in, audience, repLang)
+	rep := detRep
 	var synthNote string
+	// AI-curated cards are the authoritative briefing loot: only cards the AI
+	// judged confirmed/limited enter. When none exist yet and an LLM is
+	// available, curate the scope first; otherwise keep the deterministic
+	// fallback.
+	if len(in.Findings) > 0 {
+		cards, cerr := pg.BriefingCardsForScope(taskID, companyID, findingIDs)
+		if cerr != nil {
+			log.Printf("[briefing] load curated cards failed (scope=%s): %v", in.ScopeKey, cerr)
+		}
+		if len(cards) == 0 && useLLM {
+			if prov, _, ok := s.globalProvider(); ok && prov != nil {
+				if _, _, cerr := s.curateBriefingCardsSync(ctx, pg, taskID, companyID, findingIDs, repLang, 12); cerr != nil {
+					log.Printf("[briefing] AI curation failed (scope=%s): %v", in.ScopeKey, cerr)
+					synthNote = "AI curation fallback (deterministic extraction): " + truncateBriefingStr(cerr.Error(), 180)
+				} else if cards, cerr = pg.BriefingCardsForScope(taskID, companyID, findingIDs); cerr != nil {
+					log.Printf("[briefing] reload curated cards failed (scope=%s): %v", in.ScopeKey, cerr)
+				}
+			}
+		}
+		if len(cards) > 0 {
+			cardRep := db.BuildLivingBriefingWithLootLang(in, audience, repLang, db.BriefingCardsToLootItems(cards))
+			cardRep.POESnapshotIDs = detRep.POESnapshotIDs
+			rep = cardRep
+		}
+	}
 	if useLLM && len(in.Findings) > 0 {
 		if prov, cfg, ok := s.globalProvider(); ok && prov != nil {
 			synthesized, serr := s.synthesizeBriefingWithLLM(ctx, prov, cfg, in, rep, repLang)

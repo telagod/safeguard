@@ -834,8 +834,22 @@ func BuildDeterministicLivingBriefing(in *BriefingInputs, audience string) *Acti
 }
 
 func BuildDeterministicLivingBriefingLang(in *BriefingInputs, audience, langCode string) *ActionReport {
-	d := actionReportDictFor(langCode)
 	loot := ExtractDeterministicLootLang(in.Findings, in.Runs, in.Bindings, langCode)
+	return buildLivingBriefingWithLoot(in, audience, langCode, loot)
+}
+
+// BuildLivingBriefingWithLootLang builds the living briefing from an explicit
+// loot list (e.g. AI-curated briefing cards) instead of the mechanical
+// extraction. A nil loot list falls back to the deterministic extraction.
+func BuildLivingBriefingWithLootLang(in *BriefingInputs, audience, langCode string, loot []VerifiedLootItem) *ActionReport {
+	if loot == nil {
+		loot = ExtractDeterministicLootLang(in.Findings, in.Runs, in.Bindings, langCode)
+	}
+	return buildLivingBriefingWithLoot(in, audience, langCode, loot)
+}
+
+func buildLivingBriefingWithLoot(in *BriefingInputs, audience, langCode string, loot []VerifiedLootItem) *ActionReport {
+	d := actionReportDictFor(langCode)
 	liveCount, limitedCount, unverifiedCount := 0, 0, 0
 	var snapSet = map[string]bool{}
 	var snapIDs []string

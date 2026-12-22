@@ -210,6 +210,7 @@ type Server struct {
 	scopeJudgeCacheMu     sync.Mutex
 	scopeJudgeCache       map[string]scopeJudgeCacheEntry
 	lootVerify            *lootVerifyQueue
+	briefingCurator       *briefingCuratorQueue
 	allowVerifierLoopback bool
 }
 
@@ -255,6 +256,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.lootVerify = newLootVerifyQueue(s)
+	s.briefingCurator = newBriefingCuratorQueue(s)
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -1103,6 +1105,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/loot/funnel", perm.Authenticated, s.lootFunnelHandler)
 	s.handle(mux, "POST /api/loot/verify", perm.Authenticated, s.lootVerifyHandler)
 	s.handle(mux, "POST /api/loot/sweep", perm.Authenticated, s.lootSweepHandler)
+	s.handle(mux, "GET /api/briefings/cards", perm.Authenticated, s.briefingCardsHandler)
+	s.handle(mux, "POST /api/briefings/curate", perm.Authenticated, s.briefingCurateHandler)
 	s.handle(mux, "GET /api/funnels/stats", perm.Authenticated, s.funnelStatsHandler)
 	s.handle(mux, "GET /api/funnels/runs", perm.Authenticated, s.funnelRunsHandler)
 	s.handle(mux, "POST /api/funnels/sweep", perm.Authenticated, s.funnelSweepHandler)

@@ -3122,3 +3122,59 @@ export interface LootFunnelResponse {
   total_items: number;
   agent_queue?: LootAgentQueueStatus;
 }
+
+export interface BriefingCard {
+  id: number;
+  finding_id: number;
+  dedup_key: string;
+  secret_sha16?: string;
+  verdict: "confirmed" | "limited" | "rejected" | "unverified" | string;
+  kind: string;
+  category?: string;
+  provider?: string;
+  title: string;
+  what: string;
+  capability: string;
+  evidence: string;
+  target?: string;
+  secret_plain?: string;
+  verify_cmd?: string;
+  value: "high" | "medium" | "low" | string;
+  value_reason?: string;
+  confidence: "high" | "medium" | "low" | string;
+  next_step?: string;
+  reason?: string;
+  model?: string;
+  language?: string;
+  curated_at: string;
+  updated_at: string;
+  finding_name?: string;
+  task_id?: number;
+  task_name?: string;
+}
+
+export interface BriefingCurationQueueStatus {
+  running: boolean;
+  curated: number;
+  remaining: number;
+  last_error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface BriefingCardSummary {
+  confirmed: number;
+  limited: number;
+  rejected: number;
+  unverified: number;
+  total: number;
+  pending_curation: number;
+  by_kind: Record<string, number>;
+  by_value: Record<string, number>;
+}
+
+export interface BriefingCardResponse {
+  summary: BriefingCardSummary;
+  cards: BriefingCard[];
+  queue?: BriefingCurationQueueStatus;
+}
