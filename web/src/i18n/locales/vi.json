@@ -273,7 +273,7 @@
   "All agents": "Mọi agent",
   "All agents' <b>destination traffic</b> egresses through this proxy (hide the source IP / use a jump host). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> authentication. Empty = direct connection.": "Toàn bộ <b>lưu lượng tới mục tiêu</b> của mọi agent đều đi ra qua proxy này (ẩn IP nguồn / dùng máy nhảy). Hỗ trợ <b>http / https / socks5</b>, tùy chọn xác thực bằng <code>user:pass</code>. Để trống = kết nối trực tiếp.",
   "All assets": "Mọi tài sản",
-  "All categories": "Mọi danh mục",
+  "All categories": "Tất cả danh mục",
   "All channels": "Mọi kênh",
   "All classified assets": "Tất cả tài sản đã phân loại",
   "All companies": "Mọi công ty",
@@ -3998,5 +3998,17 @@
   "Unused: {tools}": "Chưa dùng: {tools}",
   "{skills} skills called · {missing} missing": "{skills} kỹ năng được gọi · {missing} thiếu",
   "Highest error rates: {list}": "Tỷ lệ lỗi cao nhất: {list}",
-  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Kiểm tra các khóa đã gắn bằng list_loot, xác minh trạng thái hoạt động, bậc thanh toán và mức đồng thời an toàn, rồi lưu kết quả qua record_loot_verification."
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Kiểm tra các khóa đã gắn bằng list_loot, xác minh trạng thái hoạt động, bậc thanh toán và mức đồng thời an toàn, rồi lưu kết quả qua record_loot_verification.",
+  "asset": "Tài sản",
+  "finding": "Phát hiện",
+  "graph": "Đồ thị",
+  "traffic": "Lưu lượng",
+  "loot": "Chiến lợi phẩm",
+  "credential": "Thông tin xác thực",
+  "recon": "Trinh sát",
+  "analysis": "Phân tích",
+  "platform": "Nền tảng",
+  "lease": "Thuê",
+  "custom": "Tùy chỉnh",
+  "other": "Khác"
 }

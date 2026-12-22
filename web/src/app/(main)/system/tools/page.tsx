@@ -251,6 +251,11 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
             {t("Custom · {kind}", { kind: tool.kind ?? "" })}
           </Badge>
         )}
+        {tool.category && (
+          <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+            {t(tool.category)}
+          </Badge>
+        )}
         {tool.deferred && (
           <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
             {t("deferred")}
@@ -291,6 +296,7 @@ export default function ToolsPage() {
   const { query } = state;
   const { selectedKey, customEdit } = state.editing;
   const [audit, setAudit] = React.useState<ToolAuditResponse | null>(null);
+  const [category, setCategory] = React.useState("all");
 
   const reload = React.useCallback(() => {
     api
@@ -315,8 +321,13 @@ export default function ToolsPage() {
   }, [reload]);
 
   const selected = tools.find((t) => t.key === selectedKey) ?? null;
+  const categories = React.useMemo(
+    () => Array.from(new Set(tools.map((t) => t.category).filter((c): c is string => !!c))).sort(),
+    [tools],
+  );
   const matchTool = React.useCallback(
     (t: Tool) => {
+      if (category !== "all" && t.category !== category) return false;
       const q = query.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -325,7 +336,7 @@ export default function ToolsPage() {
         t.agents.some((a) => a.toLowerCase().includes(q))
       );
     },
-    [query],
+    [query, category],
   );
   const systemTools = tools.filter((t) => t.system && matchTool(t));
   const customTools = tools.filter((t) => !t.system && matchTool(t));
@@ -341,14 +352,29 @@ export default function ToolsPage() {
             {t("Descriptions/bindings for system tools, plus custom tools (command/script/http)")}
           </p>
         </div>
-        <div className="relative w-64">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="h-8 pl-8 text-sm"
-            placeholder={t("Search tool name, description, agent…")}
-            value={query}
-            onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={category} onValueChange={setCategory}>
+            <SelectTrigger className="h-8 w-40 text-sm" aria-label={t("Category")}>
+              <SelectValue placeholder={t("All categories")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("All categories")}</SelectItem>
+              {categories.map((c) => (
+                <SelectItem key={c} value={c}>
+                  {t(c)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <div className="relative w-64">
+            <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              className="h-8 pl-8 text-sm"
+              placeholder={t("Search tool name, description, agent…")}
+              value={query}
+              onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
+            />
+          </div>
         </div>
       </div>
 

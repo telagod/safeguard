@@ -194,6 +194,12 @@ workflow has several modes:
   bound/visible/deferred counts, unused visible/deferred tools in the window,
   per-tool calls/errors/error rate/error kinds, skill usage, and missing-skill
   gaps. The Tools page renders a compact version of this audit.
+- `GET /api/tasks/{id}/tool-audit` returns the task-level tool selection view:
+  per tool/agent calls, errors, error kinds, and totals for one task.
+- Tools carry code-owned `category` metadata (`asset`, `finding`, `graph`,
+  `traffic`, `loot`, `credential`, `recon`, `analysis`, `platform`, `lease`,
+  `custom`, `other`); the Tools page shows category badges and a category
+  filter.
 - `/api/tools` and `/api/skills` expose the all-time call aggregates.
 - `server/tool_design_test.go` enforces catalog invariants: action enums +
   descriptions on consolidated tools, unique host tool keys, non-empty
@@ -251,6 +257,9 @@ workflow has several modes:
 - Planner skill visibility was narrowed to the 13 core planning playbooks
   (`trimPlannerSkillsV1`), reducing its routing block; niche playbooks remain
   visible to worker/pentest.
+- Low-frequency defaults trimmed (`trimLowFreqToolsV1`): planner
+  `record_capability` / `add_task_scope`, auto `list_llm_profiles`; `kill_work`
+  stays because the planner prompt depends on it for stopping off-track work.
 
 ## Context and prompt optimizations
 

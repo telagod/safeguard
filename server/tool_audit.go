@@ -190,3 +190,68 @@ func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
 		MissingSkills: missing,
 	})
 }
+
+type taskToolAuditAgent struct {
+	AgentKey string `json:"agent_key"`
+	Calls    int    `json:"calls"`
+	Errors   int    `json:"errors"`
+}
+
+type taskToolAuditResponse struct {
+	TaskID    int64                  `json:"task_id"`
+	Calls     int                    `json:"calls"`
+	Errors    int                    `json:"errors"`
+	ErrorRate float64                `json:"error_rate"`
+	Tools     []db.ToolUsageTaskStat `json:"tools"`
+	Agents    []taskToolAuditAgent   `json:"agents"`
+}
+
+// taskToolAudit reports per-task tool selection/usage: which tools each agent
+// called, error counts/kinds, and totals. It is the task-level evaluation view
+// over the tool_usage ledger.
+func (s *Server) taskToolAudit(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	tid, ok := pathInt(r, "id")
+	if !ok {
+		writeErr(w, 400, "invalid task id")
+		return
+	}
+	if t, err := pg.GetTask(tid); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	} else if t == nil {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	stats, err := pg.ToolUsageTaskStats(tid)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	resp := taskToolAuditResponse{TaskID: tid, Tools: stats, Agents: []taskToolAuditAgent{}}
+	byAgent := map[string]*taskToolAuditAgent{}
+	var order []string
+	for _, st := range stats {
+		resp.Calls += st.Calls
+		resp.Errors += st.Errors
+		a := byAgent[st.AgentKey]
+		if a == nil {
+			a = &taskToolAuditAgent{AgentKey: st.AgentKey}
+			byAgent[st.AgentKey] = a
+			order = append(order, st.AgentKey)
+		}
+		a.Calls += st.Calls
+		a.Errors += st.Errors
+	}
+	if resp.Calls > 0 {
+		resp.ErrorRate = float64(resp.Errors) / float64(resp.Calls)
+	}
+	for _, k := range order {
+		resp.Agents = append(resp.Agents, *byAgent[k])
+	}
+	sort.Slice(resp.Agents, func(i, j int) bool { return resp.Agents[i].AgentKey < resp.Agents[j].AgentKey })
+	writeJSON(w, 200, resp)
+}

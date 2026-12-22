@@ -3998,5 +3998,17 @@
   "Unused: {tools}": "Kullanılmayan: {tools}",
   "{skills} skills called · {missing} missing": "{skills} beceri çağrıldı · {missing} eksik",
   "Highest error rates: {list}": "En yüksek hata oranları: {list}",
-  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Takılı ganimet anahtarlarını list_loot ile inceleyin, canlı durumu, faturalandırma katmanını ve güvenli eşzamanlılığı doğrulayın ve sonucu record_loot_verification ile kaydedin."
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Takılı ganimet anahtarlarını list_loot ile inceleyin, canlı durumu, faturalandırma katmanını ve güvenli eşzamanlılığı doğrulayın ve sonucu record_loot_verification ile kaydedin.",
+  "asset": "Varlıklar",
+  "finding": "Bulgular",
+  "graph": "Grafik",
+  "traffic": "Trafik",
+  "loot": "Ganimet",
+  "credential": "Kimlik bilgileri",
+  "recon": "Keşif",
+  "analysis": "Analiz",
+  "platform": "Platform",
+  "lease": "Kiralama",
+  "custom": "Özel",
+  "other": "Diğer"
 }

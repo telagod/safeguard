@@ -3998,5 +3998,17 @@
   "Unused: {tools}": "未使用：{tools}",
   "{skills} skills called · {missing} missing": "{skills} 个 Skill 被调用 · {missing} 个缺失",
   "Highest error rates: {list}": "错误率最高：{list}",
-  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "使用 list_loot 检查当前挂载的战果密钥，核验存活状态、付费层级与安全并发能力，并通过 record_loot_verification 将核验结果写回战果漏斗。"
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "使用 list_loot 检查当前挂载的战果密钥，核验存活状态、付费层级与安全并发能力，并通过 record_loot_verification 将核验结果写回战果漏斗。",
+  "asset": "资产",
+  "finding": "漏洞发现",
+  "graph": "探索图",
+  "traffic": "流量",
+  "loot": "战果",
+  "credential": "凭据",
+  "recon": "侦察",
+  "analysis": "分析",
+  "platform": "平台",
+  "lease": "租约",
+  "custom": "自定义",
+  "other": "其他"
 }

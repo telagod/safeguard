@@ -372,6 +372,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.trimMainPentestToolsV1()    // one-time: trim mainagent/pentest defaults + bind mainagent loot/blackboard tools
 		s.trimOtherAgentsV1()         // one-time: trim auto/planner/reporter defaults
 		s.trimPlannerSkillsV1()       // one-time: narrow planner skill visibility to core playbooks
+		s.trimLowFreqToolsV1()        // one-time: trim remaining low-frequency defaults
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)
@@ -1244,6 +1245,7 @@ func (s *Server) apiRoutes() *apiMux {
 	// built-in tool catalog (description/param defaults editable, bound per agent; key and handler live in code)
 	s.handle(mux, "GET /api/tools", perm.Authenticated, s.pgListTools)
 	s.handle(mux, "GET /api/tools/audit", perm.Authenticated, s.pgToolAudit)
+	s.handle(mux, "GET /api/tasks/{id}/tool-audit", perm.Authenticated, s.taskToolAudit)
 	s.handle(mux, "PUT /api/tools/{key}", perm.Authenticated, s.pgUpdateTool)
 	s.handle(mux, "POST /api/tools/custom", perm.Authenticated, s.pgCreateCustomTool)
 	s.handle(mux, "POST /api/tools/custom/test", perm.Authenticated, s.pgTestCustomTool)

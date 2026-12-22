@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/agent"
 )
 
 // Consolidated platform tools must expose an action enum and say what each
@@ -58,5 +59,8 @@ func TestHostToolCatalogUniqueAndDescribed(t *testing.T) {
 			t.Errorf("duplicate host tool key %q", tool.Name())
 		}
 		seen[tool.Name()] = true
+		if c := agent.ToolCategory(tool.Name()); c == "" || c == "other" {
+			t.Errorf("host tool %q has no category (got %q)", tool.Name(), c)
+		}
 	}
 }

@@ -3998,5 +3998,17 @@
   "Unused: {tools}": "Não usadas: {tools}",
   "{skills} skills called · {missing} missing": "{skills} skills chamadas · {missing} ausentes",
   "Highest error rates: {list}": "Maiores taxas de erro: {list}",
-  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspecione as chaves montadas com list_loot, verifique o status ativo, o nível de cobrança e a concorrência segura, e salve o resultado com record_loot_verification."
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspecione as chaves montadas com list_loot, verifique o status ativo, o nível de cobrança e a concorrência segura, e salve o resultado com record_loot_verification.",
+  "asset": "Ativos",
+  "finding": "Achados",
+  "graph": "Grafo",
+  "traffic": "Tráfego",
+  "loot": "Espólio",
+  "credential": "Credenciais",
+  "recon": "Reconhecimento",
+  "analysis": "Análise",
+  "platform": "Plataforma",
+  "lease": "Locação",
+  "custom": "Personalizado",
+  "other": "Outro"
 }

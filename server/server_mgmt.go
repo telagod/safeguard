@@ -960,6 +960,9 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 	for _, tool := range ts {
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
+			tool.Category = "custom"
+		} else {
+			tool.Category = agent.ToolCategory(tool.Key)
 		}
 	}
 	// Usage is best-effort decoration. Runtime tool resolution keeps using the plain

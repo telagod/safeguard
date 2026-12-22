@@ -1784,6 +1784,25 @@ export interface ToolAuditResponse {
   }[];
 }
 
+export interface TaskToolAuditResponse {
+  task_id: number;
+  calls: number;
+  errors: number;
+  error_rate: number;
+  tools: {
+    tool_key: string;
+    agent_key: string;
+    calls: number;
+    errors: number;
+    error_kinds?: Record<string, number>;
+  }[];
+  agents: {
+    agent_key: string;
+    calls: number;
+    errors: number;
+  }[];
+}
+
 // ---- Skills ----
 // Fields align with the agentskills.io open specification.
 // description covers both "what the skill does" and "when to use it".
@@ -1835,6 +1854,7 @@ export interface Tool {
   exec?: Record<string, unknown>; // custom tool execution spec (kind!=builtin)
   deferred?: boolean; // schema deferred (SearchExtraTools/ExecuteExtraTool)
   calls?: number; // persistent runtime invocation count (older APIs may omit it)
+  category?: string; // code-owned UI/audit grouping (asset, finding, graph, traffic, ...)
 }
 
 // ---- Stats ----

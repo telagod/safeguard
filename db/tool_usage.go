@@ -132,3 +132,61 @@ FROM tool_usage WHERE is_error AND error_kind <> ''`
 	}
 	return out, rows.Err()
 }
+
+// ToolUsageTaskStat is one (tool, agent) aggregate for a single task.
+type ToolUsageTaskStat struct {
+	ToolKey    string         `json:"tool_key"`
+	AgentKey   string         `json:"agent_key"`
+	Calls      int            `json:"calls"`
+	Errors     int            `json:"errors"`
+	ErrorKinds map[string]int `json:"error_kinds,omitempty"`
+}
+
+// ToolUsageTaskStats aggregates the ledger for one task: per tool/agent calls,
+// errors, and classified error kinds. Used by the task-level tool evaluation
+// endpoint.
+func (d *DB) ToolUsageTaskStats(taskID int64) ([]ToolUsageTaskStat, error) {
+	rows, err := d.Query(`
+SELECT tool_key, COALESCE(agent_key,''), COALESCE(error_kind,''), COUNT(*), COUNT(*) FILTER (WHERE is_error)
+FROM tool_usage
+WHERE task_id=$1
+GROUP BY 1,2,3
+ORDER BY 1,2,3`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type key struct{ tool, agent string }
+	byKey := map[key]*ToolUsageTaskStat{}
+	var order []key
+	for rows.Next() {
+		var tool, agent, kind string
+		var calls, errs int
+		if err := rows.Scan(&tool, &agent, &kind, &calls, &errs); err != nil {
+			return nil, err
+		}
+		k := key{tool, agent}
+		st := byKey[k]
+		if st == nil {
+			st = &ToolUsageTaskStat{ToolKey: tool, AgentKey: agent}
+			byKey[k] = st
+			order = append(order, k)
+		}
+		st.Calls += calls
+		st.Errors += errs
+		if kind != "" && errs > 0 {
+			if st.ErrorKinds == nil {
+				st.ErrorKinds = map[string]int{}
+			}
+			st.ErrorKinds[kind] += errs
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]ToolUsageTaskStat, 0, len(order))
+	for _, k := range order {
+		out = append(out, *byKey[k])
+	}
+	return out, nil
+}

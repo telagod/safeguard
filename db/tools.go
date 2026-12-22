@@ -16,10 +16,11 @@ type Tool struct {
 	Schema      json.RawMessage `json:"schema"`
 	Agents      []string        `json:"agents"`
 	Enabled     bool            `json:"enabled"`
-	Kind        string          `json:"kind"`     // builtin | command | script | http
-	Exec        json.RawMessage `json:"exec"`     // custom tool execution spec (kind!=builtin)
-	Deferred    bool            `json:"deferred"` // deferred schema (via SearchExtraTools/ExecuteExtraTool)
-	Calls       int             `json:"calls"`    // runtime ledger aggregate; not stored in tools
+	Kind        string          `json:"kind"`               // builtin | command | script | http
+	Exec        json.RawMessage `json:"exec"`               // custom tool execution spec (kind!=builtin)
+	Deferred    bool            `json:"deferred"`           // deferred schema (via SearchExtraTools/ExecuteExtraTool)
+	Calls       int             `json:"calls"`              // runtime ledger aggregate; not stored in tools
+	Category    string          `json:"category,omitempty"` // code-owned UI/audit grouping; not stored in tools
 }
 
 const toolCols = `key, system, description, schema, agents, enabled, kind, exec, deferred`

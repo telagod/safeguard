@@ -1637,6 +1637,29 @@ func (s *Server) consolidateDelegateToolsV1() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
+// trimLowFreqToolsV1 removes the remaining low-frequency defaults ONCE on
+// existing DBs: planner record_capability/add_task_scope, auto list_llm_profiles.
+func (s *Server) trimLowFreqToolsV1() {
+	const flag = "low_freq_tools_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	trims := map[string][]string{
+		"record_capability": {"planner"},
+		"add_task_scope":    {"planner"},
+		"list_llm_profiles": {"auto"},
+	}
+	for toolKey, agents := range trims {
+		for _, agentKey := range agents {
+			if err := s.m.pg.RemoveAgentFromTool(agentKey, toolKey); err != nil {
+				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
+				return
+			}
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
 // trimPlannerSkillsV1 narrows the planner's default skill visibility to the core
 // planning playbooks ONCE on existing DBs (fresh DBs get the same from
 // builtinSkillVisibility). Niche playbooks remain visible to worker/pentest.
