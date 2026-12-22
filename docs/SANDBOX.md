@@ -221,7 +221,7 @@ egress proxy) and adds:
 - `jadx` 1.5.0 with a headless JRE;
 - Node 22, `playwright-cli`, `playwright-mcp`, and Chromium.
 
-The image is much larger (about 4.6 GB) and takes longer to build. The task
+The image is much larger (roughly 5 GB) and takes longer to build. The task
 egress proxy still enforces scope: tools that do not honor `HTTP_PROXY`/SOCKS5
 (for example Impacket and Hydra) cannot reach an external target through the
 strict proxy; use them for offline/local work or an explicitly authorized
