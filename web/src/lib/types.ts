@@ -1761,6 +1761,7 @@ export interface ToolAuditTool {
   calls: number;
   errors: number;
   error_rate: number;
+  error_kinds?: Record<string, number>;
 }
 
 export interface ToolAuditResponse {

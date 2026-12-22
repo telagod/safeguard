@@ -13,10 +13,10 @@ func TestToolAuditEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM tool_usage WHERE session_id='audit-test'`) })
-	if _, err := pg.Exec(`INSERT INTO tool_usage(tool_key, agent_key, session_id, is_error) VALUES
-		('record_fact','worker','audit-test',false),
-		('record_fact','worker','audit-test',true),
-		('list_assets','planner','audit-test',false)`); err != nil {
+	if _, err := pg.Exec(`INSERT INTO tool_usage(tool_key, agent_key, session_id, is_error, error_kind) VALUES
+		('record_fact','worker','audit-test',false,''),
+		('record_fact','worker','audit-test',true,'validation'),
+		('list_assets','planner','audit-test',false,'')`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,6 +72,9 @@ func TestToolAuditEndpoint(t *testing.T) {
 	}
 	if rate, _ := recordFact["error_rate"].(float64); rate <= 0 {
 		t.Errorf("record_fact error_rate = %v, want > 0", recordFact["error_rate"])
+	}
+	if kinds, _ := recordFact["error_kinds"].(map[string]any); kinds["validation"] == nil {
+		t.Errorf("record_fact error_kinds missing validation: %v", recordFact["error_kinds"])
 	}
 
 	if code, _ := g.do(t, "GET", "/api/tools/audit?days=0", ""); code != 400 {

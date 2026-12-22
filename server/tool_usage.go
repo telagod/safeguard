@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
 
@@ -42,10 +44,12 @@ func (m *meteredTool) AcceptsRawInput() bool {
 }
 
 func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (res actool.Result, err error) {
-	// Record after the call so the ledger carries the error flag. A panic leaves
-	// isError=true and the deferred insert still runs; the panic itself propagates
-	// to guardPanic, which turns it into an ordinary tool error.
+	// Record after the call so the ledger carries the error flag and a coarse
+	// error kind. A panic leaves isError=true/errorKind=internal and the deferred
+	// insert still runs; the panic itself propagates to guardPanic, which turns
+	// it into an ordinary tool error.
 	isError := true
+	errorKind := "internal"
 	defer func() {
 		if rerr := m.recorder.InsertToolUsage(&db.ToolUsage{
 			ToolKey:       m.toolKey,
@@ -55,11 +59,52 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 			IntentID:      m.ri.IntentID,
 			SessionID:     m.ri.SessionID,
 			IsError:       isError,
+			ErrorKind:     errorKind,
 		}); rerr != nil {
 			log.Printf("[toolusage] insert %s: %v", m.toolKey, rerr)
 		}
 	}()
 	res, err = m.CoreTool.Call(ctx, input, tc)
 	isError = err != nil || res.IsError
+	errorKind = ""
+	if isError {
+		errorKind = classifyToolError(err, res)
+	}
 	return res, err
+}
+
+// classifyToolError maps a failed tool result to a coarse category for audits.
+func classifyToolError(err error, res actool.Result) string {
+	if err != nil {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return "timeout"
+		case errors.Is(err, context.Canceled):
+			return "canceled"
+		default:
+			return "internal"
+		}
+	}
+	if !res.IsError {
+		return ""
+	}
+	text := strings.ToLower(res.Flatten())
+	hasAny := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(text, w) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case hasAny("invalid", "required", "must be", "must contain", "unknown field", "malformed", "parse", "expected", "schema", "missing"):
+		return "validation"
+	case hasAny("permission", "denied", "not allowed", "approval", "intercept", "blocked", "unauthorized", "forbidden", "scope"):
+		return "permission"
+	case hasAny("timeout", "unavailable", "connection", "network", "proxy", "egress", "dns", "tls", "refused", "deadline"):
+		return "network"
+	default:
+		return "tool"
+	}
 }

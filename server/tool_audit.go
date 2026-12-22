@@ -29,12 +29,13 @@ type toolAuditAgent struct {
 }
 
 type toolAuditTool struct {
-	Key       string   `json:"key"`
-	Agents    []string `json:"agents"`
-	Enabled   bool     `json:"enabled"`
-	Calls     int      `json:"calls"`
-	Errors    int      `json:"errors"`
-	ErrorRate float64  `json:"error_rate"`
+	Key        string         `json:"key"`
+	Agents     []string       `json:"agents"`
+	Enabled    bool           `json:"enabled"`
+	Calls      int            `json:"calls"`
+	Errors     int            `json:"errors"`
+	ErrorRate  float64        `json:"error_rate"`
+	ErrorKinds map[string]int `json:"error_kinds,omitempty"`
 }
 
 type toolAuditResponse struct {
@@ -65,6 +66,18 @@ func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	errorKinds, err := pg.ToolUsageErrorKinds(since)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	errorKindsByTool := map[string]map[string]int{}
+	for _, ek := range errorKinds {
+		if errorKindsByTool[ek.ToolKey] == nil {
+			errorKindsByTool[ek.ToolKey] = map[string]int{}
+		}
+		errorKindsByTool[ek.ToolKey][ek.ErrorKind] += ek.Calls
 	}
 	tools, err := pg.ListTools()
 	if err != nil {
@@ -155,6 +168,7 @@ func (s *Server) pgToolAudit(w http.ResponseWriter, r *http.Request) {
 		outTools = append(outTools, toolAuditTool{
 			Key: t.Key, Agents: agents, Enabled: t.Enabled,
 			Calls: calls, Errors: errs, ErrorRate: rate,
+			ErrorKinds: errorKindsByTool[t.Key],
 		})
 	}
 	sort.Slice(outTools, func(i, j int) bool { return outTools[i].Key < outTools[j].Key })

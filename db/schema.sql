@@ -1030,7 +1030,8 @@ CREATE TABLE IF NOT EXISTS tool_usage (
     exploration_id BIGINT,
     intent_id      BIGINT,
     session_id     TEXT,
-    is_error       BOOLEAN NOT NULL DEFAULT false
+    is_error       BOOLEAN NOT NULL DEFAULT false,
+    error_kind     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tool_usage_tool ON tool_usage(tool_key, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_tool_usage_task ON tool_usage(task_id);

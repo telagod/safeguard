@@ -26,7 +26,7 @@ func TestToolUsageLedger(t *testing.T) {
 		{ToolKey: toolA, AgentKey: "worker", TaskID: 991, ExplorationID: 5, IntentID: 7},
 		{ToolKey: toolA, AgentKey: "planner", TaskID: 992, ExplorationID: 6},
 		{ToolKey: toolA, AgentKey: "chatbot", SessionID: "conv-1"},
-		{ToolKey: toolB, AgentKey: "worker", TaskID: 991, IsError: true},
+		{ToolKey: toolB, AgentKey: "worker", TaskID: 991, IsError: true, ErrorKind: "validation"},
 	}
 	for _, row := range rows {
 		if err := d.InsertToolUsage(row); err != nil {
@@ -60,6 +60,20 @@ func TestToolUsageLedger(t *testing.T) {
 	}
 	if st := byKey[toolB+"/worker"]; st.Calls != 1 || st.Errors != 1 {
 		t.Errorf("%s/worker stats = %+v, want 1 call 1 error", toolB, st)
+	}
+
+	kinds, err := d.ToolUsageErrorKinds(time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundKind := false
+	for _, k := range kinds {
+		if k.ToolKey == toolB && k.ErrorKind == "validation" && k.Calls == 1 {
+			foundKind = true
+		}
+	}
+	if !foundKind {
+		t.Errorf("error kind aggregate missing: %+v", kinds)
 	}
 
 	// A row older than the window is excluded.

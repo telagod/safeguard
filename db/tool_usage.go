@@ -14,16 +14,17 @@ type ToolUsage struct {
 	IntentID      int64  `json:"intent_id"`
 	SessionID     string `json:"session_id"`
 	IsError       bool   `json:"is_error"`
+	ErrorKind     string `json:"error_kind,omitempty"`
 }
 
 // InsertToolUsage appends one ledger row. Runtime callers treat metering as
 // best-effort so a statistics failure never interrupts the tool itself.
 func (d *DB) InsertToolUsage(u *ToolUsage) error {
 	_, err := d.Exec(`
-INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id, is_error)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7)`,
+INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id, is_error, error_kind)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
 		u.ToolKey, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID, u.IsError)
+		nullIfZero(u.IntentID), u.SessionID, u.IsError, u.ErrorKind)
 	return err
 }
 
@@ -91,6 +92,40 @@ FROM tool_usage`
 	for rows.Next() {
 		var s ToolUsageStat
 		if err := rows.Scan(&s.ToolKey, &s.AgentKey, &s.Calls, &s.Errors); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ToolUsageErrorKindStat is one (tool, agent, error_kind) aggregate.
+type ToolUsageErrorKindStat struct {
+	ToolKey   string `json:"tool_key"`
+	AgentKey  string `json:"agent_key"`
+	ErrorKind string `json:"error_kind"`
+	Calls     int    `json:"calls"`
+}
+
+// ToolUsageErrorKinds aggregates classified tool errors since the given time.
+func (d *DB) ToolUsageErrorKinds(since time.Time) ([]ToolUsageErrorKindStat, error) {
+	q := `SELECT tool_key, COALESCE(agent_key,''), error_kind, COUNT(*)
+FROM tool_usage WHERE is_error AND error_kind <> ''`
+	var args []any
+	if !since.IsZero() {
+		q += ` AND ts >= $1`
+		args = append(args, since)
+	}
+	q += ` GROUP BY tool_key, agent_key, error_kind ORDER BY COUNT(*) DESC, tool_key, error_kind`
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ToolUsageErrorKindStat{}
+	for rows.Next() {
+		var s ToolUsageErrorKindStat
+		if err := rows.Scan(&s.ToolKey, &s.AgentKey, &s.ErrorKind, &s.Calls); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

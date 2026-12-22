@@ -371,6 +371,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.bindSkillGatedToolsV1()     // one-time: bind skill-gated tools (schema withheld until the skill loads)
 		s.trimMainPentestToolsV1()    // one-time: trim mainagent/pentest defaults + bind mainagent loot/blackboard tools
 		s.trimOtherAgentsV1()         // one-time: trim auto/planner/reporter defaults
+		s.trimPlannerSkillsV1()       // one-time: narrow planner skill visibility to core playbooks
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)

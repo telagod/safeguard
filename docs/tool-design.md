@@ -64,8 +64,11 @@ MCP tools use the same mechanism through the skill's `mcps:` field.
 ### 2. Skill visibility
 
 - Worker and pentest see the shipped playbooks (they execute them).
-- Planner sees the shipped playbooks so it can route workers to the right skill
-  and load one itself when planning a specialist phase.
+- Planner sees the 13 core planning playbooks (finding-evidence, deep-penetration,
+  post-exploit-getshell, lateral-movement, business-logic-exploit, api-recon,
+  api-security, ai-app-security, ai-key-valuation, bbot-recon, nuclei-scan,
+  codeaudit, ghidra) so it can route workers and load one itself; niche
+  playbooks stay visible to the executors (worker/pentest).
 - Reporter sees `finding-evidence` because it writes finding reports;
   mainagent no longer does (its record/report tools were trimmed).
 - `playwright-cli` and `scopesentry` remain opt-in (they need a browser/MCP
@@ -184,11 +187,13 @@ workflow has several modes:
 - `tool_usage` and `skill_usage` ledgers record every call (agent, task,
   intent, tool/skill) without arguments or output. `tool_usage.is_error`
   (migration 0060) records whether the call returned an error result or
-  failed/panicked, so audits can report error rates without storing content.
+  failed/panicked; `tool_usage.error_kind` (migration 0062) adds a coarse
+  category (validation / permission / network / internal / timeout / canceled /
+  tool), so audits can report error rates and causes without storing content.
 - `GET /api/tools/audit?days=30` returns the tool-design baseline: per-agent
-  bound/visible/deferred counts, unused bound tools in the window, per-tool
-  calls/errors/error rate, skill usage, and missing-skill gaps. The Tools page
-  renders a compact version of this audit.
+  bound/visible/deferred counts, unused visible/deferred tools in the window,
+  per-tool calls/errors/error rate/error kinds, skill usage, and missing-skill
+  gaps. The Tools page renders a compact version of this audit.
 - `/api/tools` and `/api/skills` expose the all-time call aggregates.
 - `server/tool_design_test.go` enforces catalog invariants: action enums +
   descriptions on consolidated tools, unique host tool keys, non-empty
@@ -243,6 +248,9 @@ workflow has several modes:
   tool is used or is one of the skill-gated/deferred tools.
 - One-shot migration: `trimOtherAgentsV1`; prompt refresh bumped to
   `builtin_prompt_refresh_v6`.
+- Planner skill visibility was narrowed to the 13 core planning playbooks
+  (`trimPlannerSkillsV1`), reducing its routing block; niche playbooks remain
+  visible to worker/pentest.
 
 ## Context and prompt optimizations
 

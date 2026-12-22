@@ -399,7 +399,10 @@ export default function ToolsPage() {
                       .filter((tool) => tool.calls > 0 && tool.errors > 0)
                       .sort((a, b) => b.error_rate - a.error_rate)
                       .slice(0, 5)
-                      .map((tool) => `${tool.key} ${(tool.error_rate * 100).toFixed(0)}%`)
+                      .map((tool) => {
+                        const kind = Object.entries(tool.error_kinds ?? {}).sort((x, y) => y[1] - x[1])[0]?.[0];
+                        return `${tool.key} ${(tool.error_rate * 100).toFixed(0)}%${kind ? ` (${kind})` : ""}`;
+                      })
                       .join(", "),
                   })
                 : ""}

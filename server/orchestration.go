@@ -1637,6 +1637,30 @@ func (s *Server) consolidateDelegateToolsV1() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
+// trimPlannerSkillsV1 narrows the planner's default skill visibility to the core
+// planning playbooks ONCE on existing DBs (fresh DBs get the same from
+// builtinSkillVisibility). Niche playbooks remain visible to worker/pentest.
+func (s *Server) trimPlannerSkillsV1() {
+	const flag = "planner_skills_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	ag, err := s.m.pg.GetAgentByKey("planner")
+	if err != nil || ag == nil {
+		return
+	}
+	for _, skill := range []string{
+		"artex-auth-rce", "edr-bypass-re", "gsc-sast", "iot-protocols", "mqtt-iov",
+		"patch-diff", "rea", "satcom-recon", "third-party-code-review",
+	} {
+		if err := s.m.pg.ToggleSkillVisibility(ag.ID, skill, false); err != nil {
+			log.Printf("[skills] trim planner skill %s failed: %v", skill, err)
+			return // flag not set; retried on next startup
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
 // trimOtherAgentsV1 applies the auto/planner/reporter default-binding trim ONCE
 // on existing DBs (fresh DBs get the same through DefaultToolBindingTrim).
 func (s *Server) trimOtherAgentsV1() {

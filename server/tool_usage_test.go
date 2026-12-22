@@ -72,6 +72,9 @@ func TestMeterToolRecordsErrorResult(t *testing.T) {
 	if len(recorder.rows) != 1 || !recorder.rows[0].IsError {
 		t.Fatalf("error result not recorded: %+v", recorder.rows)
 	}
+	if recorder.rows[0].ErrorKind != "validation" {
+		t.Fatalf("error kind = %q, want validation", recorder.rows[0].ErrorKind)
+	}
 }
 
 func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {

@@ -467,32 +467,34 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 //
-// Planner sees the shipped playbooks so it can route workers to the right skill
-// (and load one itself when planning a specialist phase); reporter and mainagent
-// get finding-evidence because both can record or report findings directly.
+// Planner sees the core playbooks it needs to route workers and plan specialist
+// phases (13 of the 22 shipped skills); niche playbooks stay visible to the
+// executors (worker/pentest) so the planner's routing block stays compact.
+// Reporter gets finding-evidence for report writing; mainagent no longer does
+// (its record/report tools were trimmed).
 var builtinSkillVisibility = map[string][]string{
 	"ai-app-security":         {"pentest", "worker", "planner"},
 	"ai-key-valuation":        {"pentest", "worker", "planner"},
 	"api-recon":               {"pentest", "worker", "planner"},
 	"api-security":            {"pentest", "worker", "planner"},
-	"artex-auth-rce":          {"pentest", "worker", "planner"},
+	"artex-auth-rce":          {"pentest", "worker"},
 	"bbot-recon":              {"pentest", "worker", "planner"},
 	"business-logic-exploit":  {"pentest", "worker", "planner"},
 	"codeaudit":               {"pentest", "worker", "planner"},
 	"deep-penetration":        {"pentest", "worker", "planner"},
-	"edr-bypass-re":           {"pentest", "worker", "planner"},
+	"edr-bypass-re":           {"pentest", "worker"},
 	"finding-evidence":        {"pentest", "worker", "planner", "reporter"},
 	"ghidra":                  {"pentest", "worker", "planner"},
-	"gsc-sast":                {"pentest", "worker", "planner"},
-	"iot-protocols":           {"pentest", "worker", "planner"},
+	"gsc-sast":                {"pentest", "worker"},
+	"iot-protocols":           {"pentest", "worker"},
 	"lateral-movement":        {"pentest", "worker", "planner"},
-	"mqtt-iov":                {"pentest", "worker", "planner"},
+	"mqtt-iov":                {"pentest", "worker"},
 	"nuclei-scan":             {"pentest", "worker", "planner"},
-	"patch-diff":              {"pentest", "worker", "planner"},
+	"patch-diff":              {"pentest", "worker"},
 	"post-exploit-getshell":   {"pentest", "worker", "planner"},
-	"rea":                     {"pentest", "worker", "planner"},
-	"satcom-recon":            {"pentest", "worker", "planner"},
-	"third-party-code-review": {"pentest", "worker", "planner"},
+	"rea":                     {"pentest", "worker"},
+	"satcom-recon":            {"pentest", "worker"},
+	"third-party-code-review": {"pentest", "worker"},
 }
 
 // syncArtexGodSkillVisibility removes legacy skill visibility bindings once on

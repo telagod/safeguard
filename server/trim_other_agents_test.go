@@ -67,3 +67,34 @@ func TestTrimOtherAgentsV1(t *testing.T) {
 	check("wait_for_lease", "planner", false)
 	check("wait_for_lease", "worker", true)
 }
+
+func TestTrimPlannerSkillsV1(t *testing.T) {
+	skipWithoutDSN(t)
+	g := newGateServer(t)
+	pg := g.m.pg
+	ag, err := pg.GetAgentByKey("planner")
+	if err != nil || ag == nil {
+		t.Fatalf("planner missing: %v", err)
+	}
+	orig, _ := pg.AgentSkillNames(ag.ID)
+	t.Cleanup(func() {
+		_ = pg.SetAgentSkillVisibility(ag.ID, orig)
+		_, _ = pg.Exec(`DELETE FROM settings WHERE key='planner_skills_trim_v1'`)
+	})
+	for _, skill := range []string{"rea", "finding-evidence"} {
+		if err := pg.ToggleSkillVisibility(ag.ID, skill, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pg.Exec(`DELETE FROM settings WHERE key='planner_skills_trim_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	g.s.trimPlannerSkillsV1()
+	names, _ := pg.AgentSkillNames(ag.ID)
+	if slices.Contains(names, "rea") {
+		t.Fatalf("planner still sees niche skill rea: %v", names)
+	}
+	if !slices.Contains(names, "finding-evidence") {
+		t.Fatalf("planner lost core skill finding-evidence: %v", names)
+	}
+}
