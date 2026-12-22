@@ -140,6 +140,8 @@ var skillGatedToolDefaultAgents = map[string][]string{
 	"wayback_cdx":        {"worker", "pentest"},
 	"mpa_spider":         {"worker", "pentest"},
 	"route_extract":      {"worker", "pentest"},
+	"traffic_blob":       {"worker", "reporter"},
+	"mcp_status":         {"worker"},
 }
 
 // skillGatedToolsFor builds the tool→skill map for the skills visible to one

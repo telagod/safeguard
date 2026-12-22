@@ -167,11 +167,22 @@ func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
 			t.Fatalf("WorkerTools missing %s", toolName)
 		}
 		var found bool
+		wantAgents := []string{"planner", "worker"}
+		if toolName == "wait_for_lease" {
+			// wait_for_lease is worker-only by default; the planner uses
+			// lease_status/kill_work instead.
+			wantAgents = []string{"worker"}
+		}
 		for _, sd := range BuiltinToolSeeds() {
 			if sd.Key == toolName {
 				found = true
-				if !slices.Contains(sd.Agents, "planner") || !slices.Contains(sd.Agents, "worker") {
-					t.Fatalf("expected %s seeded to planner+worker, got %v", toolName, sd.Agents)
+				for _, a := range wantAgents {
+					if !slices.Contains(sd.Agents, a) {
+						t.Fatalf("expected %s seeded to %v, got %v", toolName, wantAgents, sd.Agents)
+					}
+				}
+				if toolName == "wait_for_lease" && slices.Contains(sd.Agents, "planner") {
+					t.Fatalf("wait_for_lease should not default-bind planner: %v", sd.Agents)
 				}
 			}
 		}

@@ -2,7 +2,7 @@
 name: api-recon
 description: "Discover a web application's API surface from frontend assets and recorded traffic: extract backend API paths, methods, parameters, frontend routes, and UI triggers; use when recon needs to map REST/GraphQL/WebSocket endpoints or analyze JavaScript bundles."
 tools: [traffic_search, traffic_get, traffic_blob, js_harvest, wayback_cdx, mpa_spider, route_extract, insert_assets, record_fact, list_assets]
-gated-tools: [js_harvest, wayback_cdx, mpa_spider, route_extract]
+gated-tools: [js_harvest, wayback_cdx, mpa_spider, route_extract, traffic_blob]
 ---
 
 # API Recon（前端接口侦察）

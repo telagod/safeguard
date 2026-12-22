@@ -103,6 +103,12 @@ var toolHints = map[string]toolHint{
 	"route_extract": {
 		Skill: "api-recon", SkillNote: "load it to unlock this tool and follow the API recon workflow.",
 	},
+	"traffic_blob": {
+		Skill: "finding-evidence", SkillNote: "load it (or api-recon) to unlock this tool and follow the evidence workflow.",
+	},
+	"mcp_status": {
+		Skill: "gsc-sast", SkillNote: "load gsc-sast or rea to unlock this tool and check MCP server health.",
+	},
 }
 
 // withSkillHints wraps tools that have a hint, appending routing guidance and

@@ -54,7 +54,10 @@ Current gated tools:
 | `ghidra` | `ghidra` (action=status\|analyze\|job\|functions\|decompile\|strings\|attack_surface) |
 | `bbot-recon` | `ingest_bbot` |
 | `nuclei-scan` | `ingest_scan_output` |
-| `api-recon` | `js_harvest`, `wayback_cdx`, `mpa_spider`, `route_extract` |
+| `api-recon` | `js_harvest`, `wayback_cdx`, `mpa_spider`, `route_extract`, `traffic_blob` |
+| `finding-evidence` | `traffic_blob` |
+| `gsc-sast` | `mcp_status` |
+| `rea` | `mcp_status` |
 
 MCP tools use the same mechanism through the skill's `mcps:` field.
 
@@ -214,6 +217,15 @@ workflow has several modes:
 - One-shot migration: `trimMainPentestToolsV1` (applies the same trim map to
   existing DBs, adds the mainagent loot/blackboard bindings, disables
   `finding-evidence` for mainagent).
+
+## Worker trim
+
+- **worker**: visible schemas 31 → 29 by moving `traffic_blob` (0 calls in
+  30 days; behind `finding-evidence` / `api-recon`) and `mcp_status` (13 calls;
+  behind `gsc-sast` / `rea`) to skill-gated deferred tools. Both stay bound and
+  are unlocked by loading the matching skill. All other worker tools are either
+  actively used or are skill-gated deferred tools, so no further safe removal
+  was found.
 
 ## Other agents trim
 
