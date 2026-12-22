@@ -88,6 +88,10 @@ func TestBuiltinToolSeeds(t *testing.T) {
 			t.Errorf("%s should not default-bind pentest: %v", k, sd.Agents)
 		}
 	}
+	// wait_for_lease is worker-only (planner uses lease_status/kill_work).
+	if sd := byKey["wait_for_lease"]; slices.Contains(sd.Agents, "planner") || !slices.Contains(sd.Agents, "worker") {
+		t.Errorf("wait_for_lease agents = %v, want worker only", sd.Agents)
+	}
 }
 
 // TestObjDropsBlankRequired: obj never emits a blank required name, and omits the

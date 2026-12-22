@@ -1346,7 +1346,7 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 // are never touched. Runs once per flag so DBs seeded or restored by an older
 // image don't stay stale across restarts.
 func (s *Server) refreshBuiltinDefaultPrompts() {
-	const flag = "builtin_prompt_refresh_v5"
+	const flag = "builtin_prompt_refresh_v6"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1631,6 +1631,30 @@ func (s *Server) consolidateDelegateToolsV1() {
 		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
 			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
 			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// trimOtherAgentsV1 applies the auto/planner/reporter default-binding trim ONCE
+// on existing DBs (fresh DBs get the same through DefaultToolBindingTrim).
+func (s *Server) trimOtherAgentsV1() {
+	const flag = "other_agents_tools_trim_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	trims := map[string][]string{
+		"generate_action_report": {"auto", "reporter"},
+		"list_agents":            {"auto"},
+		"get_finding_traffic":    {"auto"},
+		"wait_for_lease":         {"planner"},
+	}
+	for toolKey, agents := range trims {
+		for _, agentKey := range agents {
+			if err := s.m.pg.RemoveAgentFromTool(agentKey, toolKey); err != nil {
+				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
+				return // flag not set; retried on next startup
+			}
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

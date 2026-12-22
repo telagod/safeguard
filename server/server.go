@@ -369,6 +369,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.trimDefaultToolBindingsV1() // one-time: lean default bindings (specialized tools stay opt-in)
 		s.bindSkillGatedToolsV1()     // one-time: bind skill-gated tools (schema withheld until the skill loads)
 		s.trimMainPentestToolsV1()    // one-time: trim mainagent/pentest defaults + bind mainagent loot/blackboard tools
+		s.trimOtherAgentsV1()         // one-time: trim auto/planner/reporter defaults
 		go s.evidenceStore().RunGC(s.ctx)
 		s.seedPythonInterpreter()
 		s.chatBridges = newChatBridgeRunner(m.pg)

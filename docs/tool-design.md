@@ -215,6 +215,22 @@ workflow has several modes:
   existing DBs, adds the mainagent loot/blackboard bindings, disables
   `finding-evidence` for mainagent).
 
+## Other agents trim
+
+- **auto** (orchestrator): 22 → 19 bound. Removed `generate_action_report`,
+  `list_agents`, and `get_finding_traffic` (not referenced by its prompt; the
+  delegation tool is unbound). The auto prompt was aligned with the actual
+  bindings: removed stale references to `get_task_worker_trace`, `list_assets`,
+  `insert_assets`, `add_company_scope`, and `delete_assets_by_host`.
+- **reporter**: 14 → 13 bound. Removed `generate_action_report` (0 calls; the
+  briefing is generated through the API/UI, not by the report agent).
+- **planner**: 30 → 29 bound. Removed `wait_for_lease` (1 call; the planner has
+  `lease_status`/`kill_work`, the worker keeps `wait_for_lease`).
+- **worker / loot_verifier / goals / retester**: no safe trim — every bound
+  tool is used or is one of the skill-gated/deferred tools.
+- One-shot migration: `trimOtherAgentsV1`; prompt refresh bumped to
+  `builtin_prompt_refresh_v6`.
+
 ## Evaluation baseline (production, 30 days)
 
 The audit endpoint is the baseline for future tool-design changes. A snapshot

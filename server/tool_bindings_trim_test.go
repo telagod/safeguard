@@ -23,6 +23,12 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 	if err := g.m.pg.AddAgentToToolBinding("pentest", []string{"list_companies", "run_verifier"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := g.m.pg.AddAgentToToolBinding("auto", []string{"generate_action_report", "list_agents", "get_finding_traffic"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.pg.AddAgentToToolBinding("planner", []string{"wait_for_lease"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.m.pg.Exec(`DELETE FROM settings WHERE key='tool_bindings_trim_v1'`); err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +60,13 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 	// Pentest trims unused visible tools.
 	check("list_companies", "pentest", false)
 	check("run_verifier", "pentest", false)
+	// Auto/reporter/planner trims.
+	check("generate_action_report", "auto", false)
+	check("generate_action_report", "reporter", false)
+	check("list_agents", "auto", false)
+	check("get_finding_traffic", "auto", false)
+	check("wait_for_lease", "planner", false)
+	check("wait_for_lease", "worker", true)
 	// Untrimmed bindings stay intact.
 	check("list_assets", "worker", true)
 	check("record_fact", "worker", true)
