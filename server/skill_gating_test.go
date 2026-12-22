@@ -100,7 +100,7 @@ func TestBindSkillGatedToolsV1(t *testing.T) {
 
 	// Simulate an old DB where the gated tools were trimmed/unbound.
 	for _, agentKey := range []string{"worker", "pentest"} {
-		if err := g.m.pg.RemoveAgentFromTool(agentKey, "ghidra_status"); err != nil {
+		if err := g.m.pg.RemoveAgentFromTool(agentKey, "ghidra"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -113,13 +113,13 @@ func TestBindSkillGatedToolsV1(t *testing.T) {
 
 	g.s.bindSkillGatedToolsV1()
 
-	row, err := g.m.pg.GetTool("ghidra_status")
+	row, err := g.m.pg.GetTool("ghidra")
 	if err != nil || row == nil {
-		t.Fatalf("get ghidra_status: %v", err)
+		t.Fatalf("get ghidra: %v", err)
 	}
 	for _, agentKey := range []string{"worker", "pentest"} {
 		if !slices.Contains(row.Agents, agentKey) {
-			t.Errorf("ghidra_status not bound to %s after migration: %v", agentKey, row.Agents)
+			t.Errorf("ghidra not bound to %s after migration: %v", agentKey, row.Agents)
 		}
 	}
 }

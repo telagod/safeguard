@@ -1418,7 +1418,7 @@ function ChatView({
                               {
                                 label: t("Verify loot tier & save to funnel"),
                                 prompt: t(
-                                  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.",
+                                  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.",
                                 ),
                               },
                             ]

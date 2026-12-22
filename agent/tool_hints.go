@@ -82,26 +82,8 @@ var toolHints = map[string]toolHint{
 	},
 
 	// Skill-gated tools: loading the skill unlocks the tool.
-	"ghidra_status": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_analyze": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_job": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_functions": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_decompile": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_strings": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
-	},
-	"ghidra_attack_surface": {
-		Skill: "ghidra", SkillNote: "load it to unlock the ghidra_* tools and follow the sidecar workflow.",
+	"ghidra": {
+		Skill: "ghidra", SkillNote: "load it to unlock this tool and follow the sidecar workflow.",
 	},
 	"ingest_bbot": {
 		Skill: "bbot-recon", SkillNote: "load it to unlock this tool and follow the bbot event-graph workflow.",

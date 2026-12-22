@@ -321,7 +321,7 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 		for i := range resp.Items {
 			entry := lootFunnelItemSummary(&resp.Items[i], true)
 			// When a finding holds many keys, keep bulky response/cmd/plain fields only
-			// on the first few entries; remaining keys stay compact and can be read via list_finding_loot.
+			// on the first few entries; remaining keys stay compact and can be read via list_loot.
 			if len(resp.Items) > 5 && i >= maxVerboseLootKeys {
 				delete(entry, "actual_response")
 				delete(entry, "verify_cmd")

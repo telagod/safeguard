@@ -11,7 +11,7 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 
 	// Simulate an old DB: bind a few trimmed tools to the agents they used to
 	// default to.
-	if err := g.m.pg.AddAgentToToolBinding("worker", []string{"compute_totp", "knowledge_lookup", "ghidra_analyze"}); err != nil {
+	if err := g.m.pg.AddAgentToToolBinding("worker", []string{"compute_totp", "knowledge_lookup", "ghidra"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.m.pg.AddAgentToToolBinding("auto", []string{"fofa_query", "report_finding"}); err != nil {
@@ -41,7 +41,7 @@ func TestTrimDefaultToolBindingsV1(t *testing.T) {
 	check("knowledge_lookup", "worker", false)
 	// Skill-gated tools are NOT trimmed: they stay bound and are deferred until
 	// the matching skill loads.
-	check("ghidra_analyze", "worker", true)
+	check("ghidra", "worker", true)
 	check("fofa_query", "auto", false)
 	check("report_finding", "auto", false)
 	check("get_task_blackboard", "mainagent", false)

@@ -51,6 +51,27 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 		got.ExplorationID != 8 || got.IntentID != 9 || got.SessionID != "session-1" {
 		t.Fatalf("unexpected attribution: %+v", got)
 	}
+	if got.IsError {
+		t.Fatalf("successful call recorded as error: %+v", got)
+	}
+}
+
+func TestMeterToolRecordsErrorResult(t *testing.T) {
+	base := actool.Build(actool.Spec{
+		Name: "report_finding",
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Errorf("invalid input"), nil
+		},
+	})
+	recorder := &recordingToolUsage{}
+	wrapped := meterTool(base, recorder, "report_finding", "worker", agent.RunInfo{})
+	res, err := wrapped.Call(context.Background(), nil, nil)
+	if err != nil || !res.IsError {
+		t.Fatalf("result = %+v err=%v", res, err)
+	}
+	if len(recorder.rows) != 1 || !recorder.rows[0].IsError {
+		t.Fatalf("error result not recorded: %+v", recorder.rows)
+	}
 }
 
 func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {

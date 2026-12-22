@@ -16,7 +16,7 @@ func testTool(name, desc string) actool.CoreTool {
 func TestWithSkillHints(t *testing.T) {
 	base := []actool.CoreTool{
 		testTool("record_fact", "orig"),
-		testTool("ghidra_status", "orig"),
+		testTool("ghidra", "orig"),
 		testTool("unrelated", "orig"),
 	}
 	// Skill visible: routing + skill line.
@@ -49,24 +49,24 @@ func TestAugmentToolsDefersOnlyPresentSkillGatedTools(t *testing.T) {
 	SetToolResolve(nil)
 	SetToolAugment(func(context.Context, string) ([]actool.CoreTool, DeferredInfo, func()) {
 		return nil, DeferredInfo{
-			SkillGated:    map[string]string{"ghidra_status": "ghidra", "not_present": "ghidra"},
+			SkillGated:    map[string]string{"ghidra": "ghidra", "not_present": "ghidra"},
 			VisibleSkills: map[string]bool{"ghidra": true},
 		}, nil
 	})
 	base := []actool.CoreTool{
-		testTool("ghidra_status", "orig"),
+		testTool("ghidra", "orig"),
 		testTool("record_fact", "orig"),
 	}
 	out, def, cleanup := AugmentTools(context.Background(), "worker", base)
 	defer cleanup()
-	if !slices.Contains(def.Deferred, "ghidra_status") {
+	if !slices.Contains(def.Deferred, "ghidra") {
 		t.Errorf("present gated tool not deferred: %v", def.Deferred)
 	}
 	if slices.Contains(def.Deferred, "not_present") {
 		t.Errorf("absent gated tool must not be deferred: %v", def.Deferred)
 	}
 	for _, tool := range out {
-		if tool.Name() == "ghidra_status" && !strings.Contains(tool.Description(), "Skill: `ghidra`") {
+		if tool.Name() == "ghidra" && !strings.Contains(tool.Description(), "Skill: `ghidra`") {
 			t.Errorf("gated tool missing skill hint: %q", tool.Description())
 		}
 	}

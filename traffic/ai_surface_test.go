@@ -197,14 +197,14 @@ func TestAISurfaceToolContract(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var found bool
 	for _, tool := range tr.Tools() {
-		if tool.Name() == "traffic_ai_surface" {
+		if tool.Name() == "traffic_analyze" {
 			found = true
 			if !tool.IsReadOnly(nil) {
-				t.Fatal("traffic_ai_surface must be read-only")
+				t.Fatal("traffic_analyze must be read-only")
 			}
 		}
 	}
 	if !found {
-		t.Fatal("traffic_ai_surface missing from Traffic.Tools()")
+		t.Fatal("traffic_analyze missing from Traffic.Tools()")
 	}
 }

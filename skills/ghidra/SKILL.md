@@ -1,15 +1,15 @@
 ---
 name: ghidra
 description: "Static reverse engineering of native binaries through a self-hosted Ghidra sidecar: decompile functions, rank attack surface, extract strings and imports. Invoke when a task has a compiled artifact (ELF, PE, Mach-O, .so/.dll inside an APK or JAR) and needs to know what it does, which functions parse untrusted input, or where secrets and endpoints are embedded."
-tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
-gated-tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
+tools: [ghidra]
+gated-tools: [ghidra]
 ---
 
 # ghidra: static binary analysis through the sidecar
 
-The sidecar (`ghidra-headless-rest`, an optional service enabled with `ARTEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra_*` tools; nothing here executes the uploaded file.
+The sidecar (`ghidra-headless-rest`, an optional service enabled with `ARTEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra` tool (one tool, `action` selects the operation); nothing here executes the uploaded file.
 
-If `ghidra_status` reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
+If `ghidra` with `action=status` reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
 
 ## 1. When it is the right tool
 
@@ -21,28 +21,28 @@ Authorized targets only: the artifact must come from the engagement scope.
 
 ## 2. Lifecycle
 
-1. `ghidra_status` once. It returns health, version and capabilities; if it fails, report it and stop.
-2. Save the artifact inside your run directory (the same working directory your file tools use) and call `ghidra_analyze` with its relative path. It returns `{job_id, status}`. Uploading the same file twice creates two jobs; keep the id.
-3. `ghidra_job` polls that id until `status` is `done`. Analysis of a large binary takes minutes: poll, never re-upload. `failed` and `cancelled` are terminal; `interrupted` means the sidecar restarted and the job must be uploaded again.
+1. `ghidra` with `action=status` once. It returns health, version and capabilities; if it fails, report it and stop.
+2. Save the artifact inside your run directory (the same working directory your file tools use) and call `ghidra` with `action=analyze` and its relative path. It returns `{job_id, status}`. Uploading the same file twice creates two jobs; keep the id.
+3. `ghidra` with `action=job` polls that id until `status` is `done`. Analysis of a large binary takes minutes: poll, never re-upload. `failed` and `cancelled` are terminal; `interrupted` means the sidecar restarted and the job must be uploaded again.
 4. Query the finished job with the read tools below. Each returns the sidecar's JSON, clipped at 96 KB with an explicit truncation note; narrow the query rather than re-reading a clipped page.
 5. Record what you learn as facts and cite the job id and function address in the finding. Close nothing: jobs expire on the sidecar's own retention.
 
 ## 3. The read tools
 
-| Tool | Use |
+| Action | Use |
 |---|---|
-| `ghidra_functions` | list functions, filter by name/display name/address, page with `offset`/`limit` |
-| `ghidra_decompile` | C-like pseudocode of one function by address (`0x401000`) |
-| `ghidra_strings` | printable strings; raise `min_length` instead of dumping everything |
-| `ghidra_attack_surface` | functions ranked by the sidecar's deterministic score (parsing, memory safety, command execution, crypto, indirect calls, JNI), filterable by `band`, `category`, `min_score` |
+| `ghidra` `action=functions` | list functions, filter by name/display name/address, page with `offset`/`limit` |
+| `ghidra` `action=decompile` | C-like pseudocode of one function by address (`0x401000`) |
+| `ghidra` `action=strings` | printable strings; raise `min_length` instead of dumping everything |
+| `ghidra` `action=attack_surface` | functions ranked by the sidecar's deterministic score (parsing, memory safety, command execution, crypto, indirect calls, JNI), filterable by `band`, `category`, `min_score` |
 
-`ghidra_attack_surface` is a review prior, not a verdict. It tells you which functions to read first; it never proves a vulnerability. Confirm every candidate in `ghidra_decompile` (and, where it matters, in the disassembly or with a PoC) before it becomes a finding.
+`ghidra` with `action=attack_surface` is a review prior, not a verdict. It tells you which functions to read first; it never proves a vulnerability. Confirm every candidate with `ghidra` `action=decompile` (and, where it matters, in the disassembly or with a PoC) before it becomes a finding.
 
 ## 4. Reading order that pays off
 
-1. `ghidra_attack_surface` with `band: "critical"` and `band: "high"`, `limit` small.
-2. `ghidra_strings` with `min_length` around 8: endpoints, keys, debug flags, test accounts, SQL fragments, format strings.
-3. `ghidra_decompile` each candidate; follow the arguments back to their source (JNI entry point, exported symbol, HTTP handler) and check the bounds and the error paths, not only the happy path.
+1. `ghidra` `action=attack_surface` with `band: "critical"` and `band: "high"`, `limit` small.
+2. `ghidra` `action=strings` with `min_length` around 8: endpoints, keys, debug flags, test accounts, SQL fragments, format strings.
+3. `ghidra` `action=decompile` each candidate; follow the arguments back to their source (JNI entry point, exported symbol, HTTP handler) and check the bounds and the error paths, not only the happy path.
 4. Only then widen: more functions, imports, xrefs from the interesting string's address.
 
 ## 5. Limits and pitfalls

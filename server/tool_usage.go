@@ -41,16 +41,25 @@ func (m *meteredTool) AcceptsRawInput() bool {
 	return ok && r.AcceptsRawInput()
 }
 
-func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if err := m.recorder.InsertToolUsage(&db.ToolUsage{
-		ToolKey:       m.toolKey,
-		AgentKey:      m.agentKey,
-		TaskID:        m.ri.TaskID,
-		ExplorationID: m.ri.ExplorationID,
-		IntentID:      m.ri.IntentID,
-		SessionID:     m.ri.SessionID,
-	}); err != nil {
-		log.Printf("[toolusage] insert %s: %v", m.toolKey, err)
-	}
-	return m.CoreTool.Call(ctx, input, tc)
+func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (res actool.Result, err error) {
+	// Record after the call so the ledger carries the error flag. A panic leaves
+	// isError=true and the deferred insert still runs; the panic itself propagates
+	// to guardPanic, which turns it into an ordinary tool error.
+	isError := true
+	defer func() {
+		if rerr := m.recorder.InsertToolUsage(&db.ToolUsage{
+			ToolKey:       m.toolKey,
+			AgentKey:      m.agentKey,
+			TaskID:        m.ri.TaskID,
+			ExplorationID: m.ri.ExplorationID,
+			IntentID:      m.ri.IntentID,
+			SessionID:     m.ri.SessionID,
+			IsError:       isError,
+		}); rerr != nil {
+			log.Printf("[toolusage] insert %s: %v", m.toolKey, rerr)
+		}
+	}()
+	res, err = m.CoreTool.Call(ctx, input, tc)
+	isError = err != nil || res.IsError
+	return res, err
 }

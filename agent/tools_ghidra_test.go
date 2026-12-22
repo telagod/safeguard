@@ -228,7 +228,7 @@ func TestDropUnconfiguredGhidraTools(t *testing.T) {
 	t.Setenv("SAFEGUARD_GHIDRA_URL", "")
 	filtered := ts.DropUnconfiguredGhidraTools(all)
 	for _, tool := range filtered {
-		if strings.HasPrefix(tool.Name(), "ghidra_") {
+		if tool.Name() == "ghidra" || strings.HasPrefix(tool.Name(), "ghidra_") {
 			t.Fatalf("unexpected ghidra tool %q when SAFEGUARD_GHIDRA_URL is unset", tool.Name())
 		}
 	}
@@ -293,5 +293,37 @@ func TestClipToolJSONRespectsUTF8RuneBoundary(t *testing.T) {
 	}
 	if !strings.HasPrefix(out, strings.Repeat("a", ghidraMaxToolBytes-1)+"\n") {
 		t.Fatalf("expected cut cleanly before multi-byte rune, got %q", out[ghidraMaxToolBytes-5:ghidraMaxToolBytes+15])
+	}
+}
+
+func TestGhidraUnifiedToolDispatchesAndRejectsUnknownAction(t *testing.T) {
+	t.Setenv("SAFEGUARD_GHIDRA_URL", "")
+	ts := ghidraToolSet(t)
+	tool := ts.ghidra()
+	if tool.Name() != "ghidra" {
+		t.Fatalf("name = %q", tool.Name())
+	}
+
+	// Unknown action is rejected with an actionable error.
+	res := callGuardTool(t, tool, `{"action":"bogus"}`)
+	if !res.IsError || !strings.Contains(res.Flatten(), "action must be one of") {
+		t.Fatalf("unknown action result = %+v", res)
+	}
+
+	// Each known action reaches its handler (which reports the missing sidecar).
+	for _, action := range []string{"status", "analyze", "job", "functions", "decompile", "strings", "attack_surface"} {
+		in := `{"action":"` + action + `","path":"a.bin","job_id":"j1","addr":"0x401000"}`
+		res := callGuardTool(t, tool, in)
+		if !res.IsError || !strings.Contains(res.Flatten(), "SAFEGUARD_GHIDRA_URL") {
+			t.Fatalf("action %s result = %+v", action, res)
+		}
+	}
+
+	// analyze is the only write action; the rest are read-only/concurrent.
+	if tool.IsReadOnly(json.RawMessage(`{"action":"analyze"}`)) {
+		t.Error("analyze must not be read-only")
+	}
+	if !tool.IsReadOnly(json.RawMessage(`{"action":"functions"}`)) {
+		t.Error("functions must be read-only")
 	}
 }

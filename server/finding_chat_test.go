@@ -319,11 +319,10 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		want []string
 		deny []string
 	}{
-		"list_loot_funnel":         {want: []string{"auto", "pentest", "mainagent", "planner", db.LootVerifierAgentKey}},
-		"list_finding_loot":        {want: []string{"auto", "pentest", "mainagent", "planner", db.LootVerifierAgentKey}},
-		"trigger_loot_verify":      {want: []string{"auto", "pentest", "mainagent", "planner"}},
-		"probe_loot_http":          {want: []string{db.LootVerifierAgentKey, "pentest"}, deny: []string{"auto", "mainagent"}},
-		"record_loot_verification": {want: []string{db.LootVerifierAgentKey, "pentest"}, deny: []string{"auto", "mainagent"}},
+		"list_loot":                {want: []string{"auto", "planner", "worker", db.ReporterAgentKey, db.LootVerifierAgentKey}, deny: []string{"pentest", "mainagent"}},
+		"trigger_loot_verify":      {want: []string{"auto"}, deny: []string{"pentest", "mainagent", "planner"}},
+		"probe_loot_http":          {want: []string{db.LootVerifierAgentKey}, deny: []string{"pentest", "auto", "mainagent"}},
+		"record_loot_verification": {want: []string{db.LootVerifierAgentKey}, deny: []string{"pentest", "auto", "mainagent"}},
 	}
 	for toolKey, rule := range wantBindings {
 		tl, terr := m.pg.GetTool(toolKey)
@@ -342,21 +341,20 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		}
 	}
 
-	// 2. list_finding_loot returns the recorded key for the finding, and narrows by secret_sha16.
+	// 2. list_loot(finding_id) returns the recorded key for the finding, and narrows by secret_sha16.
 	tools := s.lootVerifierTools()
 	toolByName := map[string]actool.CoreTool{}
 	for _, tl := range tools {
 		toolByName[tl.Name()] = tl
 	}
-	listTool := toolByName["list_finding_loot"]
-	funnelTool := toolByName["list_loot_funnel"]
+	listTool := toolByName["list_loot"]
 	triggerTool := toolByName["trigger_loot_verify"]
-	if listTool == nil || funnelTool == nil || triggerTool == nil {
+	if listTool == nil || triggerTool == nil {
 		t.Fatalf("missing expected loot tools in %v", toolByName)
 	}
 	res, err := listTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`}`), nil)
 	if err != nil || res.IsError {
-		t.Fatalf("list_finding_loot failed: err=%v res=%s", err, res.Flatten())
+		t.Fatalf("list_loot(finding_id) failed: err=%v res=%s", err, res.Flatten())
 	}
 	var listOut struct {
 		Count int              `json:"count"`
@@ -373,7 +371,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	}
 	resFiltered, err := listTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"secret_sha16":"deadbeef"}`), nil)
 	if err != nil || resFiltered.IsError {
-		t.Fatalf("list_finding_loot filtered failed: err=%v res=%s", err, resFiltered.Flatten())
+		t.Fatalf("list_loot filtered failed: err=%v res=%s", err, resFiltered.Flatten())
 	}
 	var filteredOut struct {
 		Count int `json:"count"`
@@ -383,10 +381,10 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		t.Fatalf("expected 0 items for non-matching sha16, got %+v", filteredOut)
 	}
 
-	// 2b. list_loot_funnel masks secret_plain by default and returns it when include_secrets=true.
-	funnelMaskedRes, err := funnelTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"stage":"usable","provider":"openai"}`), nil)
+	// 2b. list_loot with an explicit stage masks secret_plain by default and returns it when include_secrets=true.
+	funnelMaskedRes, err := listTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"stage":"usable","provider":"openai"}`), nil)
 	if err != nil || funnelMaskedRes.IsError {
-		t.Fatalf("list_loot_funnel masked failed: err=%v res=%s", err, funnelMaskedRes.Flatten())
+		t.Fatalf("list_loot masked failed: err=%v res=%s", err, funnelMaskedRes.Flatten())
 	}
 	var funnelOut struct {
 		Summary    db.LootFunnelSummary    `json:"summary"`
@@ -396,17 +394,17 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		Items      []map[string]any        `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(funnelMaskedRes.Flatten()), &funnelOut); err != nil {
-		t.Fatalf("decode list_loot_funnel output: %v", err)
+		t.Fatalf("decode list_loot output: %v", err)
 	}
 	if funnelOut.Returned != 1 || len(funnelOut.Items) != 1 || funnelOut.Summary.VerifiedLive != 1 {
-		t.Fatalf("unexpected list_loot_funnel output: %+v", funnelOut)
+		t.Fatalf("unexpected list_loot output: %+v", funnelOut)
 	}
 	if _, hasPlain := funnelOut.Items[0]["secret_plain"]; hasPlain {
-		t.Fatalf("list_loot_funnel should redact secret_plain by default: %+v", funnelOut.Items[0])
+		t.Fatalf("list_loot should redact secret_plain by default: %+v", funnelOut.Items[0])
 	}
-	funnelPlainRes, err := funnelTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"stage":"usable","include_secrets":true}`), nil)
+	funnelPlainRes, err := listTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"stage":"usable","include_secrets":true}`), nil)
 	if err != nil || funnelPlainRes.IsError {
-		t.Fatalf("list_loot_funnel include_secrets failed: err=%v res=%s", err, funnelPlainRes.Flatten())
+		t.Fatalf("list_loot include_secrets failed: err=%v res=%s", err, funnelPlainRes.Flatten())
 	}
 	var funnelPlainOut struct {
 		Items []map[string]any `json:"items"`

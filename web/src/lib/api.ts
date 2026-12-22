@@ -134,6 +134,7 @@ import type {
   TokenUsageOverview,
   TokenUsageRange,
   Tool,
+  ToolAuditResponse,
   ToolStat,
   TrafficDetail,
   TrafficEvidenceRef,
@@ -1700,6 +1701,7 @@ export const api = {
 
   // ---- tools (built-in tool catalog) ----
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),
+  toolAudit: (days = 30) => get<ToolAuditResponse>(`/tools/audit?days=${days}`),
   saveTool: (key: string, patch: Pick<Tool, "description" | "schema" | "agents" | "enabled">) =>
     put<{ ok: boolean }>(`/tools/${key}`, patch),
   resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${key}/reset`, {}),

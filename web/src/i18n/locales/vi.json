@@ -3517,7 +3517,6 @@
   "+{count} keys": "+{count} khóa",
   "View loot": "Xem chiến lợi phẩm",
   "Verify loot tier & save to funnel": "Xác minh bậc chiến lợi phẩm & lưu vào phễu",
-  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Kiểm tra các khóa đã gắn bằng list_finding_loot, xác minh trạng thái hoạt động, bậc thanh toán và mức đồng thời an toàn, rồi lưu kết quả qua record_loot_verification.",
   "Finding #{id}": "Phát hiện #{id}",
   "Clear finding filter": "Xóa bộ lọc phát hiện",
   "Loot & Credential Verification": "Xác minh chiến lợi phẩm & thông tin xác thực",
@@ -3991,5 +3990,13 @@
   "low": "thấp",
   "Declared tools": "Công cụ được khai báo",
   "(no declared tools)": "(không có công cụ được khai báo)",
-  "Schema withheld until this skill loads": "Lược đồ bị giữ lại cho đến khi kỹ năng này được tải"
+  "Schema withheld until this skill loads": "Lược đồ bị giữ lại cho đến khi kỹ năng này được tải",
+  "Tool design audit (last {days} days)": "Kiểm toán thiết kế công cụ ({days} ngày qua)",
+  "Bound vs visible tools, unused bound tools, error rates, and skill usage.": "Công cụ được gắn/hiển thị, công cụ gắn nhưng chưa dùng, tỷ lệ lỗi và mức dùng kỹ năng.",
+  "{visible} visible / {bound} bound": "{visible} hiển thị / {bound} được gắn",
+  "{deferred} deferred · {calls} calls · {errors} errors": "{deferred} hoãn · {calls} lần gọi · {errors} lỗi",
+  "Unused: {tools}": "Chưa dùng: {tools}",
+  "{skills} skills called · {missing} missing": "{skills} kỹ năng được gọi · {missing} thiếu",
+  "Highest error rates: {list}": "Tỷ lệ lỗi cao nhất: {list}",
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Kiểm tra các khóa đã gắn bằng list_loot, xác minh trạng thái hoạt động, bậc thanh toán và mức đồng thời an toàn, rồi lưu kết quả qua record_loot_verification."
 }

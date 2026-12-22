@@ -133,19 +133,13 @@ func loadSkillToolMeta(dir string) map[string]skillToolMeta {
 // bindSkillGatedToolsV1 applies this map to existing DBs; BuiltinToolSeeds and
 // seedOrchestrationTools apply it to fresh DBs.
 var skillGatedToolDefaultAgents = map[string][]string{
-	"ghidra_status":         {"worker", "pentest"},
-	"ghidra_analyze":        {"worker", "pentest"},
-	"ghidra_job":            {"worker", "pentest"},
-	"ghidra_functions":      {"worker", "pentest"},
-	"ghidra_decompile":      {"worker", "pentest"},
-	"ghidra_strings":        {"worker", "pentest"},
-	"ghidra_attack_surface": {"worker", "pentest"},
-	"ingest_bbot":           {"worker", "pentest"},
-	"ingest_scan_output":    {"worker", "pentest"},
-	"js_harvest":            {"worker", "pentest"},
-	"wayback_cdx":           {"worker", "pentest"},
-	"mpa_spider":            {"worker", "pentest"},
-	"route_extract":         {"worker", "pentest"},
+	"ghidra":             {"worker", "pentest"},
+	"ingest_bbot":        {"worker", "pentest"},
+	"ingest_scan_output": {"worker", "pentest"},
+	"js_harvest":         {"worker", "pentest"},
+	"wayback_cdx":        {"worker", "pentest"},
+	"mpa_spider":         {"worker", "pentest"},
+	"route_extract":      {"worker", "pentest"},
 }
 
 // skillGatedToolsFor builds the tool→skill map for the skills visible to one

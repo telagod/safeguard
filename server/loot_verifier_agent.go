@@ -369,8 +369,8 @@ func (s *Server) lootVerifySandboxContext(ctx context.Context, convID, sourceTas
 
 func lootToolDefaultAgents(toolKey string) []string {
 	switch toolKey {
-	case "list_loot_funnel", "list_finding_loot":
-		return []string{"auto", "pentest", "mainagent", "planner", db.LootVerifierAgentKey}
+	case "list_loot":
+		return []string{"auto", "planner", "worker", db.ReporterAgentKey, db.LootVerifierAgentKey}
 	case "trigger_loot_verify":
 		return []string{"auto", "pentest", "mainagent", "planner"}
 	case "probe_loot_http", "record_loot_verification":
@@ -430,11 +430,11 @@ func (s *Server) seedLootVerifierAgent() error {
 			agentKey string
 			tools    []string
 		}{
-			{"auto", []string{"list_loot_funnel", "list_finding_loot", "trigger_loot_verify"}},
-			{"planner", []string{"list_loot_funnel", "list_finding_loot"}},
-			{"worker", []string{"list_finding_loot"}},
-			{db.ReporterAgentKey, []string{"list_finding_loot"}},
-			{db.LootVerifierAgentKey, []string{"list_loot_funnel", "list_finding_loot", "probe_loot_http", "record_loot_verification"}},
+			{"auto", []string{"list_loot", "trigger_loot_verify"}},
+			{"planner", []string{"list_loot"}},
+			{"worker", []string{"list_loot"}},
+			{db.ReporterAgentKey, []string{"list_loot"}},
+			{db.LootVerifierAgentKey, []string{"list_loot", "probe_loot_http", "record_loot_verification"}},
 		}
 		for _, rt := range roleTools {
 			if err := s.m.pg.AddAgentToToolBinding(rt.agentKey, rt.tools); err != nil {
@@ -486,7 +486,7 @@ VALUES ($1,1,$2,'built-in default','system') RETURNING id`, id, agent.LootVerifi
 }
 
 // lootFunnelItemSummary flattens a funnel item into the compact agent-facing
-// map shared by list_loot_funnel, list_finding_loot, chat mentions, and capsules.
+// map shared by list_loot, chat mentions, and capsules.
 func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[string]any {
 	entry := map[string]any{
 		"dedup_key":    it.DedupKey,
@@ -545,30 +545,32 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 
 func (s *Server) lootVerifierTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		roTool("list_loot_funnel",
-			"List the classified Loot Funnel (verified API keys, cloud credentials, exposed endpoints, and exploitable weaknesses) across tasks or filtered by task_id, finding_id, stage, category, provider, or keyword q, including summary counts and live verification queue state.",
+		roTool("list_loot",
+			"List classified Loot Funnel items (verified API keys, cloud credentials, exposed endpoints, and exploitable weaknesses) across tasks or filtered by task_id, finding_id, stage, category, provider, origin, or keyword q. With finding_id, returns that finding's loot items across all stages (secrets included by default when stage is omitted) and optionally narrows to one key with secret_sha16; without finding_id, defaults to stage=usable and masks secret_plain unless include_secrets=true. Includes summary counts and live verification queue state.",
 			objSchema(map[string]any{
 				"task_id":         map[string]any{"type": "integer", "description": "Optional task ID filter"},
-				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter"},
-				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable)"},
+				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter; defaults stage=all and (when stage is omitted) include_secrets=true"},
+				"secret_sha16":    strParam("Optional 16-char secret SHA256 prefix to narrow to one key (with finding_id)"),
+				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable; all when finding_id is set)"},
 				"category":        strParam("Optional category filter (e.g. ai_llm_keys, ai_llm_endpoints, cloud_iam_vcs, data_infra_unauth, web_app_vuln, network_other)"),
 				"provider":        strParam("Optional provider/vendor filter (e.g. openai, aistudio, claude, aws_bedrock, vertex_ai, litellm, new_api, dify)"),
 				"origin":          strParam("Optional key origin filter: official | gateway | agent_platform | cloud_iam | infrastructure | unknown"),
 				"q":               strParam("Optional substring filter across provider, target, secret_sha16, #finding_id, billing_tier, or name"),
-				"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50, max 200)"},
-				"include_secrets": map[string]any{"type": "boolean", "description": "Include plaintext secret_plain in returned items (default false)"},
+				"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50; 200 when finding_id is set; max 200)"},
+				"include_secrets": map[string]any{"type": "boolean", "description": "Include plaintext secret_plain in returned items (default false; true when finding_id is set and stage is omitted)"},
 			}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
 					TaskID         int64  `json:"task_id"`
 					FindingID      int64  `json:"finding_id"`
+					SecretSHA16    string `json:"secret_sha16"`
 					Stage          string `json:"stage"`
 					Category       string `json:"category"`
 					Provider       string `json:"provider"`
 					Origin         string `json:"origin"`
 					Query          string `json:"q"`
 					Limit          int    `json:"limit"`
-					IncludeSecrets bool   `json:"include_secrets"`
+					IncludeSecrets *bool  `json:"include_secrets"`
 				}
 				if len(strings.TrimSpace(string(in))) > 0 {
 					if err := json.Unmarshal(in, &a); err != nil {
@@ -578,15 +580,31 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				if s.m == nil || s.m.pg == nil {
 					return actool.Errorf("database unavailable"), nil
 				}
+				if a.FindingID < 0 {
+					return actool.Errorf("finding_id must be positive"), nil
+				}
+				stageExplicit := strings.TrimSpace(a.Stage) != ""
 				stage := strings.TrimSpace(a.Stage)
 				if stage == "" {
-					stage = "usable"
+					if a.FindingID > 0 {
+						stage = "all"
+					} else {
+						stage = "usable"
+					}
 				}
 				limit := a.Limit
 				if limit <= 0 {
-					limit = 50
+					if a.FindingID > 0 {
+						limit = 200
+					} else {
+						limit = 50
+					}
 				} else if limit > 200 {
 					limit = 200
+				}
+				includeSecrets := a.FindingID > 0 && !stageExplicit
+				if a.IncludeSecrets != nil {
+					includeSecrets = *a.IncludeSecrets
 				}
 				resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{
 					TaskID:    a.TaskID,
@@ -606,56 +624,31 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					q := s.lootVerify.Snapshot()
 					snap = &q
 				}
-				capN := min(limit, len(resp.Items))
-				items := make([]map[string]any, 0, capN)
-				for i := 0; i < capN; i++ {
-					items = append(items, lootFunnelItemSummary(&resp.Items[i], a.IncludeSecrets))
+				keyFilter := strings.TrimSpace(a.SecretSHA16)
+				items := make([]map[string]any, 0, min(limit, len(resp.Items)))
+				for i := range resp.Items {
+					it := &resp.Items[i]
+					if keyFilter != "" && !strings.EqualFold(it.SecretSHA16, keyFilter) && it.DedupKey != "sec:"+keyFilter {
+						continue
+					}
+					items = append(items, lootFunnelItemSummary(it, includeSecrets))
+					if len(items) >= limit {
+						break
+					}
 				}
-				return jsonResult(map[string]any{
+				out := map[string]any{
 					"summary":     resp.Summary,
 					"categories":  resp.Categories,
 					"agent_queue": snap,
 					"total_items": resp.TotalItems,
 					"returned":    len(items),
 					"items":       items,
-				})
-			}),
-
-		roTool("list_finding_loot",
-			"List the loot/briefing items (API keys, cloud credentials, exposed endpoints) aggregated for one finding, with funnel stage, liveness, value/billing tier, and verification proof. Optionally narrow to a single key with secret_sha16.",
-			objSchema(map[string]any{
-				"finding_id":   map[string]any{"type": "integer", "description": "Finding ID whose loot keys to list"},
-				"secret_sha16": strParam("Optional 16-char secret SHA256 prefix to narrow to one key"),
-			}, "finding_id"),
-			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-				var a struct {
-					FindingID   int64  `json:"finding_id"`
-					SecretSHA16 string `json:"secret_sha16"`
 				}
-				if err := json.Unmarshal(in, &a); err != nil {
-					return actool.Errorf("invalid input: " + err.Error()), nil
+				if a.FindingID > 0 {
+					out["finding_id"] = a.FindingID
+					out["count"] = len(items)
 				}
-				if a.FindingID <= 0 {
-					return actool.Errorf("finding_id must be positive"), nil
-				}
-				if s.m == nil || s.m.pg == nil {
-					return actool.Errorf("database unavailable"), nil
-				}
-				resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{FindingID: a.FindingID, Stage: "all"})
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				s.overlayLootQueueState(resp.Items)
-				keyFilter := strings.TrimSpace(a.SecretSHA16)
-				items := make([]map[string]any, 0, len(resp.Items))
-				for i := range resp.Items {
-					it := &resp.Items[i]
-					if keyFilter != "" && !strings.EqualFold(it.SecretSHA16, keyFilter) && it.DedupKey != "sec:"+keyFilter {
-						continue
-					}
-					items = append(items, lootFunnelItemSummary(it, true))
-				}
-				return jsonResult(map[string]any{"finding_id": a.FindingID, "count": len(items), "items": items})
+				return jsonResult(out)
 			}),
 
 		wrTool("trigger_loot_verify",

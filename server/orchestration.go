@@ -56,7 +56,7 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	if s.verifierDispatcher != nil {
 		tools = append(tools, s.toolRunVerifier())
 	}
-	tools = append(tools, s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(), s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel(), s.toolGenerateActionReport(), s.toolSyncTaskBriefing())
+	tools = append(tools, s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(), s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegate(), s.toolGenerateActionReport(), s.toolSyncTaskBriefing())
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -792,7 +792,7 @@ func (s *Server) seedOrchestrationTools() {
 		bindings := json.RawMessage(`["worker","planner"]`)
 		_ = s.m.PG().SeedTool(gt.Name(), gt.Description(), schema, bindings)
 	}
-	for _, dt := range []actool.CoreTool{s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel()} {
+	for _, dt := range []actool.CoreTool{s.toolListAgents(), s.toolDelegate()} {
 		schema, _ := json.Marshal(dt.InputSchema())
 		bindings := json.RawMessage(`["auto"]`)
 		if dt.Name() != "list_agents" {
@@ -1268,7 +1268,7 @@ func (s *Server) upgradeReporterPromptForLoot() {
 	if err != nil || a == nil {
 		return
 	}
-	_ = s.m.pg.AddAgentToToolBinding(db.ReporterAgentKey, []string{"list_finding_loot"})
+	_ = s.m.pg.AddAgentToToolBinding(db.ReporterAgentKey, []string{"list_loot"})
 	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && (cur == "" || cur == agent.PreviousReporterDefaultPrompt) {
 		if _, err := s.m.pg.ResetPromptToDefault(a.ID, agent.ReporterDefaultPrompt); err != nil {
 			log.Printf("[reporter] upgrade prompt for loot failed: %v", err)
@@ -1346,7 +1346,7 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 // are never touched. Runs once per flag so DBs seeded or restored by an older
 // image don't stay stale across restarts.
 func (s *Server) refreshBuiltinDefaultPrompts() {
-	const flag = "builtin_prompt_refresh_v4"
+	const flag = "builtin_prompt_refresh_v5"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
@@ -1490,6 +1490,130 @@ func (s *Server) trimDefaultToolBindingsV1() {
 				log.Printf("[tools] trim %s from %s failed: %v", toolKey, agentKey, err)
 				return // on error the flag is not set; retried on next startup
 			}
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidateLootToolsV1 replaces list_loot_funnel + list_finding_loot with the
+// single list_loot tool. Runs once on existing DBs.
+func (s *Server) consolidateLootToolsV1() {
+	const flag = "loot_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, oldKey := range []string{"list_loot_funnel", "list_finding_loot"} {
+		oldRow, err := s.m.pg.GetTool(oldKey)
+		if err != nil {
+			log.Printf("[tools] consolidate %s: %v", oldKey, err)
+			return
+		}
+		if oldRow == nil {
+			continue
+		}
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"list_loot"}); err != nil {
+				log.Printf("[tools] consolidate bind %s -> list_loot: %v", oldKey, err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
+			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidateTrafficToolsV1 replaces traffic_signals + traffic_ai_surface with
+// the single traffic_analyze tool. Runs once on existing DBs.
+func (s *Server) consolidateTrafficToolsV1() {
+	const flag = "traffic_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, oldKey := range []string{"traffic_signals", "traffic_ai_surface"} {
+		oldRow, err := s.m.pg.GetTool(oldKey)
+		if err != nil {
+			log.Printf("[tools] consolidate %s: %v", oldKey, err)
+			return
+		}
+		if oldRow == nil {
+			continue
+		}
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"traffic_analyze"}); err != nil {
+				log.Printf("[tools] consolidate bind %s -> traffic_analyze: %v", oldKey, err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
+			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidateGhidraToolsV1 replaces the seven ghidra_* tools with the single
+// action-enum ghidra tool. Runs once on existing DBs.
+func (s *Server) consolidateGhidraToolsV1() {
+	const flag = "ghidra_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	oldKeys := []string{
+		"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
+		"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	}
+	for _, oldKey := range oldKeys {
+		oldRow, err := s.m.pg.GetTool(oldKey)
+		if err != nil {
+			log.Printf("[tools] consolidate %s: %v", oldKey, err)
+			return
+		}
+		if oldRow == nil {
+			continue
+		}
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"ghidra"}); err != nil {
+				log.Printf("[tools] consolidate bind %s -> ghidra: %v", oldKey, err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
+			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+}
+
+// consolidateDelegateToolsV1 replaces delegate_agent + delegate_parallel with the
+// single delegate tool (tasks array, 1-4 items). Runs once on existing DBs.
+func (s *Server) consolidateDelegateToolsV1() {
+	const flag = "delegate_tools_consolidated_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, oldKey := range []string{"delegate_agent", "delegate_parallel"} {
+		oldRow, err := s.m.pg.GetTool(oldKey)
+		if err != nil {
+			log.Printf("[tools] consolidate %s: %v", oldKey, err)
+			return
+		}
+		if oldRow == nil {
+			continue
+		}
+		for _, agentKey := range oldRow.Agents {
+			if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"delegate"}); err != nil {
+				log.Printf("[tools] consolidate bind %s -> delegate: %v", oldKey, err)
+				return
+			}
+		}
+		if _, err := s.m.pg.Exec(`DELETE FROM tools WHERE key=$1 AND system`, oldKey); err != nil {
+			log.Printf("[tools] consolidate delete %s: %v", oldKey, err)
+			return
 		}
 	}
 	_ = s.m.pg.SetSetting(flag, "true")

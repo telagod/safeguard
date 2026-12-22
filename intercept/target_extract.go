@@ -36,7 +36,7 @@ var noTargetTools = strSet(
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "record_coverage",
 	"emit_lead", "submit_intent_handoff", "update_finding_intel", "get_task_blackboard",
-	"list_loot_funnel", "list_finding_loot", "trigger_loot_verify", "record_loot_verification",
+	"list_loot", "list_loot_funnel", "list_finding_loot", "trigger_loot_verify", "record_loot_verification",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)
@@ -47,17 +47,18 @@ var noTargetTools = strSet(
 	"get_finding_retest_context", "record_finding_retest_result",
 	"delete_assets_by_host", "manage_skill", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
+	"ghidra",
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// non-network Go recon helpers (inputs are inline text, OTP secrets, or workspace paths)
 	"route_extract", "compute_totp", "lookup_secret_provenance",
 	// platform introspection, capability gap logging, and multi-agent delegation
-	"report_capability_gap", "list_agents", "delegate_agent", "delegate_parallel",
+	"report_capability_gap", "list_agents", "delegate", "delegate_agent", "delegate_parallel",
 	"generate_action_report", "sync_task_briefing",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "traffic_signals", "traffic_ai_surface",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "traffic_analyze", "traffic_signals", "traffic_ai_surface",
 )
 
 // ExtractTargets returns the network endpoints a tool call declares in its

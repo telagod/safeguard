@@ -48,7 +48,7 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 	if err := s.m.pg.QueryRow(`SELECT p.template_text FROM agent_prompts p JOIN agents a ON a.current_prompt_id=p.id WHERE a.key=$1`, ag.Key).Scan(&seededPrompt); err != nil || strings.TrimSpace(seededPrompt) == "" {
 		t.Fatalf("expected current prompt for %s: err=%v prompt=%q", ag.Key, err, seededPrompt)
 	}
-	for _, toolKey := range []string{"list_finding_loot", "probe_loot_http", "record_loot_verification"} {
+	for _, toolKey := range []string{"list_loot", "probe_loot_http", "record_loot_verification"} {
 		tl, terr := s.m.pg.GetTool(toolKey)
 		if terr != nil || tl == nil || !tl.Enabled || !slices.Contains(tl.Agents, db.LootVerifierAgentKey) {
 			t.Fatalf("expected seeded tool %s bound to %s, got %+v err=%v", toolKey, db.LootVerifierAgentKey, tl, terr)

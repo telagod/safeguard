@@ -474,6 +474,7 @@ func rowExists(tx *sql.Tx, table string, id int64) bool {
 // written. json_populate_recordset inserts NULL for an absent key, bypassing the
 // SQL default, and a NOT NULL column then rejects the whole restore.
 var archiveDefaults = map[string]map[string]string{
+	"tool_usage":             {"is_error": "false"},
 	"side_question_sessions": {"memory": `{}`},
 	"side_question_requests": {"context_info": `{}`},
 	"findings": {
@@ -540,8 +541,12 @@ func restoreArchiveUsage(tx *sql.Tx, snapshot *TaskArchiveSnapshot) error {
 		if want == 0 {
 			continue
 		}
+		raw, err := fillArchiveDefaults(table.name, snapshot.Tables[table.name])
+		if err != nil {
+			return err
+		}
 		res, err := tx.Exec(`INSERT INTO `+table.name+` SELECT * FROM json_populate_recordset(NULL::`+table.name+`,$3::json)
-WHERE `+table.predicate, table.task, snapshot.ExplorationID, string(snapshot.Tables[table.name]))
+WHERE `+table.predicate, table.task, snapshot.ExplorationID, string(raw))
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", table.name, err)
 		}

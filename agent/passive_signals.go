@@ -236,10 +236,10 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_signals)]:\n")
+	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_analyze (mode=signals))]:\n")
 	b.WriteString(env.wrap(passiveSignalsField, strings.Join(lines, "\n")))
 	if omitted > 0 {
-		fmt.Fprintf(&b, "\n(%d more high/medium passive signal(s) omitted; call traffic_signals on a host for the full list.)", omitted)
+		fmt.Fprintf(&b, "\n(%d more high/medium passive signal(s) omitted; call traffic_analyze (mode=signals) on a host for the full list.)", omitted)
 	}
 	return b.String()
 }

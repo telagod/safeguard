@@ -35,8 +35,8 @@ Skill-gated tools are declared in the skill's frontmatter:
 ---
 name: ghidra
 description: "Static reverse engineering ... Use when a task has a compiled artifact ..."
-tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
-gated-tools: [ghidra_status, ghidra_analyze, ghidra_job, ghidra_functions, ghidra_decompile, ghidra_strings, ghidra_attack_surface]
+tools: [ghidra]
+gated-tools: [ghidra]
 ---
 ```
 
@@ -51,7 +51,7 @@ Current gated tools:
 
 | Skill | Gated tools |
 |---|---|
-| `ghidra` | `ghidra_status`, `ghidra_analyze`, `ghidra_job`, `ghidra_functions`, `ghidra_decompile`, `ghidra_strings`, `ghidra_attack_surface` |
+| `ghidra` | `ghidra` (action=status\|analyze\|job\|functions\|decompile\|strings\|attack_surface) |
 | `bbot-recon` | `ingest_bbot` |
 | `nuclei-scan` | `ingest_scan_output` |
 | `api-recon` | `js_harvest`, `wayback_cdx`, `mpa_spider`, `route_extract` |
@@ -143,10 +143,17 @@ tools (fewer, higher-level tools; one tool per workflow):
 | `create_skill`, `update_skill_file` | `manage_skill` | `create`, `write_file` |
 | `create_custom_tool`, `update_custom_tool` | `manage_custom_tool` | `create`, `update` |
 | `create_mcp`, `update_mcp` | `manage_mcp` | `create`, `update` |
+| `delegate_agent`, `delegate_parallel` | `delegate` | `tasks` array (1-4; 2+ run in parallel) |
+| `ghidra_status`, `ghidra_analyze`, `ghidra_job`, `ghidra_functions`, `ghidra_decompile`, `ghidra_strings`, `ghidra_attack_surface` | `ghidra` | `status`, `analyze`, `job`, `functions`, `decompile`, `strings`, `attack_surface` |
+| `traffic_signals`, `traffic_ai_surface` | `traffic_analyze` | `mode: signals\|ai_surface` |
+| `list_loot_funnel`, `list_finding_loot` | `list_loot` | optional `finding_id` / `secret_sha16` |
 
-- `consolidatePlatformToolsV1` (server migration) copies bindings from the old
-  rows to the new tools and deletes the old rows; new rows are seeded by
-  `seedOrchestrationTools` with the `auto` binding.
+- `consolidatePlatformToolsV1`, `consolidateDelegateToolsV1`,
+  `consolidateGhidraToolsV1`, `consolidateTrafficToolsV1`, and
+  `consolidateLootToolsV1` (server migrations) copy bindings from the old rows
+  to the new tools and delete the old rows; new rows are seeded by
+  `seedOrchestrationTools` / `BuiltinToolSeeds` / `seedLootVerifierAgent` with
+  their default bindings.
 - The persistence approval rules (`intercept/persistence.go`,
   `db/intercept_persistence_seed.go`) cover the new `manage_*` names and keep
   the legacy names listed so a re-enabled/aliased old tool still needs approval.
@@ -171,8 +178,14 @@ workflow has several modes:
 ## Evaluation and guardrails
 
 - `tool_usage` and `skill_usage` ledgers record every call (agent, task,
-  intent, tool/skill) without arguments or output; `/api/tools` and
-  `/api/skills` expose the aggregates.
+  intent, tool/skill) without arguments or output. `tool_usage.is_error`
+  (migration 0060) records whether the call returned an error result or
+  failed/panicked, so audits can report error rates without storing content.
+- `GET /api/tools/audit?days=30` returns the tool-design baseline: per-agent
+  bound/visible/deferred counts, unused bound tools in the window, per-tool
+  calls/errors/error rate, skill usage, and missing-skill gaps. The Tools page
+  renders a compact version of this audit.
+- `/api/tools` and `/api/skills` expose the all-time call aggregates.
 - `server/tool_design_test.go` enforces catalog invariants: action enums +
   descriptions on consolidated tools, unique host tool keys, non-empty
   descriptions.
@@ -183,11 +196,27 @@ workflow has several modes:
 - `db/intercept_persistence_seed_test.go` covers the V2 approval-rule upgrade
   and preserves operator edits.
 
+## Evaluation baseline (production, 30 days)
+
+The audit endpoint is the baseline for future tool-design changes. A snapshot
+is recorded after each deploy; compare the same window (or a longer one) before
+and after a change:
+
+- `agents[].visible` vs `agents[].bound`: how many schemas each agent actually
+  loads after skill-gating.
+- `agents[].unused_bound`: bound tools with zero calls in the window — trim or
+  gate candidates.
+- `tools[].error_rate`: highest-error tools — description/schema/error-message
+  candidates.
+- `skills` / `missing_skills`: which playbooks are used and which names agents
+  wished existed.
+
 ## Future work
 
-- Add an evaluation harness that records tool-selection accuracy per agent on
-  representative tasks, so description/hint changes are measured rather than
-  guessed.
-- Consider consolidating other overlapping families after usage data justifies
-  it (e.g. `delegate_agent` / `delegate_parallel`), always with a binding-copy
-  migration and legacy approval coverage.
+- Add a task-level evaluation harness that records tool-selection accuracy per
+  agent on representative tasks, so description/hint changes are measured
+  rather than guessed.
+- Consider consolidating the remaining specialized families after usage data
+  justifies it (e.g. `ingest_bbot` / `ingest_scan_output`, `traffic_messages`
+  into `traffic_get`), always with a binding-copy migration and legacy approval
+  coverage.

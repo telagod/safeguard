@@ -22,7 +22,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isJsonObject } from "@/lib/json-object";
-import type { Agent, Tool } from "@/lib/types";
+import type { Agent, Tool, ToolAuditResponse } from "@/lib/types";
 
 import {
   type CustomToolForm,
@@ -290,6 +290,7 @@ export default function ToolsPage() {
   const { tools, agents, captureOn } = state.data;
   const { query } = state;
   const { selectedKey, customEdit } = state.editing;
+  const [audit, setAudit] = React.useState<ToolAuditResponse | null>(null);
 
   const reload = React.useCallback(() => {
     api
@@ -299,6 +300,10 @@ export default function ToolsPage() {
   }, []);
   React.useEffect(() => {
     reload();
+    api
+      .toolAudit(30)
+      .then(setAudit)
+      .catch((error) => console.error("Failed to load tool audit:", error));
     api
       .agents()
       .then((agents) => dispatch({ type: "agentsLoaded", agents }))
@@ -346,6 +351,62 @@ export default function ToolsPage() {
           />
         </div>
       </div>
+
+      {audit && (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("Tool design audit (last {days} days)", { days: audit.window_days })}</CardTitle>
+            <CardDescription>
+              {t("Bound vs visible tools, unused bound tools, error rates, and skill usage.")}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {audit.agents.map((a) => (
+                <div key={a.agent_key} className="rounded-md border p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium font-mono">{a.agent_key}</span>
+                    <Badge variant="secondary" className="font-normal text-xs">
+                      {t("{visible} visible / {bound} bound", { visible: a.visible, bound: a.bound })}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-muted-foreground">
+                    {t("{deferred} deferred · {calls} calls · {errors} errors", {
+                      deferred: a.deferred,
+                      calls: a.calls,
+                      errors: a.errors,
+                    })}
+                  </p>
+                  {a.unused_bound.length > 0 && (
+                    <p className="mt-1 truncate text-muted-foreground" title={a.unused_bound.join(", ")}>
+                      {t("Unused: {tools}", {
+                        tools: a.unused_bound.slice(0, 6).join(", ") + (a.unused_bound.length > 6 ? "…" : ""),
+                      })}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+            <p className="text-muted-foreground text-xs">
+              {t("{skills} skills called · {missing} missing", {
+                skills: audit.skills.length,
+                missing: audit.missing_skills.length,
+              })}
+              {audit.tools.filter((tool) => tool.calls > 0 && tool.errors > 0).length > 0
+                ? " · " +
+                  t("Highest error rates: {list}", {
+                    list: audit.tools
+                      .filter((tool) => tool.calls > 0 && tool.errors > 0)
+                      .sort((a, b) => b.error_rate - a.error_rate)
+                      .slice(0, 5)
+                      .map((tool) => `${tool.key} ${(tool.error_rate * 100).toFixed(0)}%`)
+                      .join(", "),
+                  })
+                : ""}
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>

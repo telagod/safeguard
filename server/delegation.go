@@ -63,7 +63,7 @@ func (s *Server) listTaskDelegationsHandler(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) toolListAgents() actool.CoreTool {
-	desc := "List enabled agents configured on the SAFEGUARD platform (builtin and custom specialist agents) that can be invoked with delegate_agent or delegate_parallel."
+	desc := "List enabled agents configured on the SAFEGUARD platform (builtin and custom specialist agents) that can be invoked with delegate."
 	schema := objSchema(map[string]any{})
 	return roTool("list_agents", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		if s == nil || s.m == nil || s.m.pg == nil {
@@ -172,42 +172,25 @@ func (s *Server) executeDelegatedSubtask(ctx context.Context, calleeKey, objecti
 	return finish("completed", reply)
 }
 
-func (s *Server) toolDelegateAgent() actool.CoreTool {
-	desc := "Delegate a scoped sub-objective synchronously to a specialist agent (tracing span_id/parent_span_id in agent_delegation_spans and strictly inheriting caller target scope/egress)."
-	schema := objSchema(map[string]any{
-		"agent_key": strParam("Target agent key from list_agents"),
-		"objective": strParam("Clear scoped objective and expected structured deliverable"),
-	}, "agent_key", "objective")
-	return wrTool("delegate_agent", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
-		var in struct {
-			AgentKey  string `json:"agent_key"`
-			Objective string `json:"objective"`
-		}
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return actool.Errorf("invalid arguments: " + err.Error()), nil
-		}
-		res := s.executeDelegatedSubtask(ctx, in.AgentKey, in.Objective)
-		return jsonResult(res)
-	})
-}
-
-func (s *Server) toolDelegateParallel() actool.CoreTool {
-	desc := "Fan out up to 4 independent scoped sub-objectives across specialist agents in parallel, returning per-agent span results once all finish. Strictly inherits parent target scope."
+// toolDelegate consolidates delegate_agent + delegate_parallel into one tool:
+// one or more scoped sub-objectives; 2-4 tasks run in parallel.
+func (s *Server) toolDelegate() actool.CoreTool {
+	desc := "Delegate one or more scoped sub-objectives synchronously to specialist agents (up to 4 run in parallel), returning per-agent span results once all finish. Tracing span_id/parent_span_id is recorded in agent_delegation_spans and the call strictly inherits the caller's target scope/egress. Use list_agents to discover agent keys."
 	schema := objSchema(map[string]any{
 		"tasks": map[string]any{
 			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_key": strParam("Target agent key"),
-					"objective": strParam("Scoped objective"),
+					"agent_key": strParam("Target agent key from list_agents"),
+					"objective": strParam("Clear scoped objective and expected structured deliverable"),
 				},
 				"required": []string{"agent_key", "objective"},
 			},
-			"description": "List of 1-4 parallel delegation tasks",
+			"description": "List of 1-4 delegation tasks",
 		},
 	}, "tasks")
-	return wrTool("delegate_parallel", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+	return wrTool("delegate", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var in struct {
 			Tasks []struct {
 				AgentKey  string `json:"agent_key"`
@@ -221,15 +204,19 @@ func (s *Server) toolDelegateParallel() actool.CoreTool {
 			return actool.Errorf("tasks must contain between 1 and 4 items"), nil
 		}
 		results := make([]delegationResult, len(in.Tasks))
-		var wg sync.WaitGroup
-		for i, item := range in.Tasks {
-			wg.Add(1)
-			go func(idx int, key, obj string) {
-				defer wg.Done()
-				results[idx] = s.executeDelegatedSubtask(ctx, key, obj)
-			}(i, item.AgentKey, item.Objective)
+		if len(in.Tasks) == 1 {
+			results[0] = s.executeDelegatedSubtask(ctx, in.Tasks[0].AgentKey, in.Tasks[0].Objective)
+		} else {
+			var wg sync.WaitGroup
+			for i, item := range in.Tasks {
+				wg.Add(1)
+				go func(idx int, key, obj string) {
+					defer wg.Done()
+					results[idx] = s.executeDelegatedSubtask(ctx, key, obj)
+				}(i, item.AgentKey, item.Objective)
+			}
+			wg.Wait()
 		}
-		wg.Wait()
 		return jsonResult(map[string]any{"results": results, "count": len(results)})
 	})
 }

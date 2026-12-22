@@ -3517,7 +3517,6 @@
   "+{count} keys": "+{count} 个密钥",
   "View loot": "查看战果",
   "Verify loot tier & save to funnel": "核验战果层级并回写漏斗",
-  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "使用 list_finding_loot 检查当前挂载的战果密钥，核验存活状态、付费层级与安全并发能力，并通过 record_loot_verification 将核验结果写回战果漏斗。",
   "Finding #{id}": "漏洞 #{id}",
   "Clear finding filter": "清除漏洞筛选",
   "Loot & Credential Verification": "战果与凭据核验",
@@ -3991,5 +3990,13 @@
   "low": "低",
   "Declared tools": "声明的工具",
   "(no declared tools)": "(未声明工具)",
-  "Schema withheld until this skill loads": "架构延迟到该技能加载后才下发"
+  "Schema withheld until this skill loads": "架构延迟到该技能加载后才下发",
+  "Tool design audit (last {days} days)": "工具设计审计（最近 {days} 天）",
+  "Bound vs visible tools, unused bound tools, error rates, and skill usage.": "绑定/可见工具数、未使用的已绑定工具、错误率与 Skill 使用情况。",
+  "{visible} visible / {bound} bound": "{visible} 可见 / {bound} 已绑定",
+  "{deferred} deferred · {calls} calls · {errors} errors": "{deferred} 延迟 · {calls} 次调用 · {errors} 次错误",
+  "Unused: {tools}": "未使用：{tools}",
+  "{skills} skills called · {missing} missing": "{skills} 个 Skill 被调用 · {missing} 个缺失",
+  "Highest error rates: {list}": "错误率最高：{list}",
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "使用 list_loot 检查当前挂载的战果密钥，核验存活状态、付费层级与安全并发能力，并通过 record_loot_verification 将核验结果写回战果漏斗。"
 }

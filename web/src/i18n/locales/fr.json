@@ -3517,7 +3517,6 @@
   "+{count} keys": "+{count} clés",
   "View loot": "Voir le butin",
   "Verify loot tier & save to funnel": "Vérifier le niveau et enregistrer dans l'entonnoir",
-  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspectez les clés montées avec list_finding_loot, vérifiez l'état actif, le niveau tarifaire et la concurrence sûre, puis enregistrez le résultat via record_loot_verification.",
   "Finding #{id}": "Vulnérabilité #{id}",
   "Clear finding filter": "Effacer le filtre de vulnérabilité",
   "Loot & Credential Verification": "Vérification du butin et des identifiants",
@@ -3991,5 +3990,13 @@
   "low": "faible",
   "Declared tools": "Outils déclarés",
   "(no declared tools)": "(aucun outil déclaré)",
-  "Schema withheld until this skill loads": "Schéma masqué jusqu'au chargement de cette compétence"
+  "Schema withheld until this skill loads": "Schéma masqué jusqu'au chargement de cette compétence",
+  "Tool design audit (last {days} days)": "Audit de conception des outils ({days} derniers jours)",
+  "Bound vs visible tools, unused bound tools, error rates, and skill usage.": "Outils liés/visibles, outils liés inutilisés, taux d’erreur et usage des compétences.",
+  "{visible} visible / {bound} bound": "{visible} visibles / {bound} liés",
+  "{deferred} deferred · {calls} calls · {errors} errors": "{deferred} différés · {calls} appels · {errors} erreurs",
+  "Unused: {tools}": "Inutilisés : {tools}",
+  "{skills} skills called · {missing} missing": "{skills} compétences appelées · {missing} manquantes",
+  "Highest error rates: {list}": "Taux d’erreur les plus élevés : {list}",
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspectez les clés montées avec list_loot, vérifiez l'état actif, le niveau tarifaire et la concurrence sûre, puis enregistrez le résultat via record_loot_verification."
 }

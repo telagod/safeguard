@@ -49,16 +49,16 @@ func clampNonNegative(n int) int {
 
 func (t *ToolSet) ghidraClient() *ghidra.Client { return ghidra.FromEnv() }
 
-// DropUnconfiguredGhidraTools removes the ghidra_* tools when SAFEGUARD_GHIDRA_URL
-// is unset so workers do not carry 7 unusable tool schemas on every turn.
-// WorkerTools() still includes them for DB catalog seeding (toolcatalog.go).
+// DropUnconfiguredGhidraTools removes the ghidra tool when SAFEGUARD_GHIDRA_URL
+// is unset so workers do not carry an unusable tool schema on every turn.
+// WorkerTools() still includes it for DB catalog seeding (toolcatalog.go).
 func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.CoreTool {
 	if t.ghidraClient().Configured() {
 		return tools
 	}
 	out := tools[:0:0]
 	for _, tool := range tools {
-		if strings.HasPrefix(tool.Name(), "ghidra_") {
+		if tool.Name() == "ghidra" || strings.HasPrefix(tool.Name(), "ghidra_") {
 			continue
 		}
 		out = append(out, tool)
@@ -81,6 +81,62 @@ func clipToolJSON(raw json.RawMessage) string {
 		return string(raw)
 	}
 	return cutRunes(string(raw), ghidraMaxToolBytes) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
+}
+
+// ghidra consolidates the seven ghidra_* tools into one action-enum tool. Each
+// action delegates to the implementation below; the harness validates the
+// unified schema before Call.
+func (t *ToolSet) ghidra() actool.CoreTool {
+	desc := "Static reverse engineering through the self-hosted Ghidra sidecar. action=status checks health/version/capabilities (call once first); action=analyze uploads a binary from your working directory and starts analysis (returns job_id); action=job waits for a job (wait_seconds, default 60, max 300, 0=instant); action=functions lists functions (search/offset/limit); action=decompile decompiles one function (addr); action=strings lists printable strings (min_length/offset/limit); action=attack_surface ranks functions by the sidecar's deterministic attack-surface score (band/category/min_score/offset/limit). The file is analyzed, never executed. This tool is unlocked by the `ghidra` skill."
+	schema := obj(map[string]any{
+		"action":       map[string]any{"type": "string", "enum": []string{"status", "analyze", "job", "functions", "decompile", "strings", "attack_surface"}, "description": "operation to perform"},
+		"path":         str("action=analyze: path of the binary, relative to your working directory"),
+		"job_id":       str("action=job/functions/decompile/strings/attack_surface: job id returned by action=analyze"),
+		"wait_seconds": intp("action=job: optional seconds to wait server-side for completion (default 60, max 300, 0 = instant check)"),
+		"search":       str("action=functions: optional name, display name or address filter"),
+		"addr":         str("action=decompile: function address, hex, for example 0x401000"),
+		"min_length":   intp("action=strings: minimum string length, default 4"),
+		"band":         str("action=attack_surface: optional severity band: critical, high, medium or low"),
+		"category":     str("action=attack_surface: optional category filter, for example memory or command"),
+		"min_score":    intp("action=attack_surface: optional minimum score"),
+		"offset":       intp("pagination offset (functions/strings/attack_surface)"),
+		"limit":        intp("page size (functions/strings at most 200; attack_surface at most 100)"),
+	}, "action")
+	actionOf := func(in json.RawMessage) string {
+		var a struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(in, &a)
+		return a.Action
+	}
+	return actool.Build(actool.Spec{
+		Name:        "ghidra",
+		Description: desc,
+		Schema:      schema,
+		ReadOnly:    func(in json.RawMessage) bool { return actionOf(in) != "analyze" },
+		Concurrent:  func(in json.RawMessage) bool { return actionOf(in) != "analyze" },
+		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
+		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			switch actionOf(in) {
+			case "status":
+				return t.ghidraStatus().Call(ctx, in, tc)
+			case "analyze":
+				return t.ghidraAnalyze().Call(ctx, in, tc)
+			case "job":
+				return t.ghidraJob().Call(ctx, in, tc)
+			case "functions":
+				return t.ghidraFunctions().Call(ctx, in, tc)
+			case "decompile":
+				return t.ghidraDecompile().Call(ctx, in, tc)
+			case "strings":
+				return t.ghidraStrings().Call(ctx, in, tc)
+			case "attack_surface":
+				return t.ghidraAttackSurface().Call(ctx, in, tc)
+			default:
+				return actool.Errorf("action must be one of status, analyze, job, functions, decompile, strings, attack_surface"), nil
+			}
+		},
+	})
 }
 
 func (t *ToolSet) ghidraStatus() actool.CoreTool {

@@ -46,7 +46,7 @@ func TestHostToolCatalogUniqueAndDescribed(t *testing.T) {
 	tools = append(tools, s.lootVerifierTools()...)
 	tools = append(tools,
 		s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(),
-		s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegateAgent(), s.toolDelegateParallel(),
+		s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegate(),
 		s.toolGenerateActionReport(), s.toolSyncTaskBriefing(),
 	)
 	seen := map[string]bool{}

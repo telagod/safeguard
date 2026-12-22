@@ -1,7 +1,11 @@
 package db
 
+import "time"
+
 // ToolUsage is one catalog tool invocation. It stores attribution dimensions only:
-// tool arguments and results are deliberately excluded from the ledger.
+// tool arguments and results are deliberately excluded from the ledger. IsError
+// records whether the call returned an error result (or failed/panicked), so
+// tool-design audits can report error rates without storing content.
 type ToolUsage struct {
 	ToolKey       string `json:"tool_key"`
 	AgentKey      string `json:"agent_key"`
@@ -9,16 +13,17 @@ type ToolUsage struct {
 	ExplorationID int64  `json:"exploration_id"`
 	IntentID      int64  `json:"intent_id"`
 	SessionID     string `json:"session_id"`
+	IsError       bool   `json:"is_error"`
 }
 
 // InsertToolUsage appends one ledger row. Runtime callers treat metering as
 // best-effort so a statistics failure never interrupts the tool itself.
 func (d *DB) InsertToolUsage(u *ToolUsage) error {
 	_, err := d.Exec(`
-INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''))`,
+INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id, is_error)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7)`,
 		u.ToolKey, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID)
+		nullIfZero(u.IntentID), u.SessionID, u.IsError)
 	return err
 }
 
@@ -55,4 +60,40 @@ GROUP BY tool_key`)
 		}
 	}
 	return out, nil
+}
+
+// ToolUsageStat is one (tool, agent) aggregate over a time window.
+type ToolUsageStat struct {
+	ToolKey  string `json:"tool_key"`
+	AgentKey string `json:"agent_key"`
+	Calls    int    `json:"calls"`
+	Errors   int    `json:"errors"`
+}
+
+// ToolUsageStats aggregates the live tool_usage ledger since the given time
+// (zero time = all rows) by tool and agent. Archived task rows are not included
+// (they were moved out of the live ledger); API callers report the live window.
+func (d *DB) ToolUsageStats(since time.Time) ([]ToolUsageStat, error) {
+	q := `SELECT tool_key, COALESCE(agent_key,''), COUNT(*), COUNT(*) FILTER (WHERE is_error)
+FROM tool_usage`
+	var args []any
+	if !since.IsZero() {
+		q += ` WHERE ts >= $1`
+		args = append(args, since)
+	}
+	q += ` GROUP BY tool_key, agent_key ORDER BY COUNT(*) DESC, tool_key, agent_key`
+	rows, err := d.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ToolUsageStat{}
+	for rows.Next() {
+		var s ToolUsageStat
+		if err := rows.Scan(&s.ToolKey, &s.AgentKey, &s.Calls, &s.Errors); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }

@@ -53,16 +53,16 @@ func TestParseSkillToolMeta(t *testing.T) {
 // hostToolKeysForTest are the host tools that live in server/ (not in
 // agent.BuiltinToolSeeds) but are still valid skill `tools:` entries.
 var hostToolKeysForTest = []string{
-	"add_task_hint", "ask_operator", "bind_finding_traffic", "delegate_agent", "delegate_parallel",
+	"add_task_hint", "ask_operator", "bind_finding_traffic", "delegate",
 	"delete_assets_by_host", "dnslog", "manage_custom_tool", "manage_mcp", "manage_skill",
 	"fofa_query", "generate_action_report", "get_finding_retest_context", "get_finding_traffic",
 	"get_task_blackboard", "get_task_graph", "get_task_node_detail", "get_task_worker_trace",
-	"js_harvest", "list_agents", "list_finding_loot", "list_llm_profiles", "list_loot_funnel",
+	"js_harvest", "list_agents", "list_llm_profiles", "list_loot",
 	"list_task_findings", "list_task_worker_traces", "list_tasks", "mcp_status", "mpa_spider",
 	"pause_task", "probe_loot_http", "record_finding_retest_result", "record_loot_verification",
 	"report_capability_gap", "run_verifier", "search_task_worker_traces", "shodan_query",
-	"spawn_task", "sync_task_briefing", "traffic_ai_surface", "traffic_blob", "traffic_get",
-	"traffic_messages", "traffic_search", "traffic_signals", "trigger_loot_verify",
+	"spawn_task", "sync_task_briefing", "traffic_analyze", "traffic_blob", "traffic_get",
+	"traffic_messages", "traffic_search", "trigger_loot_verify",
 	"update_finding_report", "wayback_cdx",
 }
 
@@ -105,7 +105,7 @@ func TestShippedSkillsDeclareValidTools(t *testing.T) {
 	}
 	// The specialized playbooks must gate their tools.
 	for skill, want := range map[string][]string{
-		"ghidra":      {"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions", "ghidra_decompile", "ghidra_strings", "ghidra_attack_surface"},
+		"ghidra":      {"ghidra"},
 		"bbot-recon":  {"ingest_bbot"},
 		"nuclei-scan": {"ingest_scan_output"},
 		"api-recon":   {"js_harvest", "wayback_cdx", "mpa_spider", "route_extract"},
@@ -125,11 +125,11 @@ func TestShippedSkillsDeclareValidTools(t *testing.T) {
 
 func TestSkillGatedToolsFor(t *testing.T) {
 	meta := map[string]skillToolMeta{
-		"ghidra":     {Tools: []string{"ghidra_status", "ghidra_analyze"}, GatedTools: []string{"ghidra_status", "ghidra_analyze"}},
+		"ghidra":     {Tools: []string{"ghidra"}, GatedTools: []string{"ghidra"}},
 		"bbot-recon": {Tools: []string{"ingest_bbot"}, GatedTools: []string{"ingest_bbot"}},
 	}
 	got := skillGatedToolsFor([]string{"ghidra"}, meta)
-	if len(got) != 2 || got["ghidra_status"] != "ghidra" || got["ghidra_analyze"] != "ghidra" {
+	if len(got) != 1 || got["ghidra"] != "ghidra" {
 		t.Fatalf("skillGatedToolsFor = %v", got)
 	}
 	if _, ok := got["ingest_bbot"]; ok {

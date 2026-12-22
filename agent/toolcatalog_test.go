@@ -55,7 +55,7 @@ func TestBuiltinToolSeeds(t *testing.T) {
 	}
 	// Skill-gated tools stay bound to the executors; their schemas are withheld
 	// until the matching skill loads (see server/skill_tools.go).
-	for _, k := range []string{"ghidra_analyze", "ghidra_status", "ingest_bbot", "ingest_scan_output"} {
+	for _, k := range []string{"ghidra", "ingest_bbot", "ingest_scan_output"} {
 		sd, ok := byKey[k]
 		if !ok || !slices.Contains(sd.Agents, "worker") || !slices.Contains(sd.Agents, "pentest") {
 			t.Errorf("%s should be bound to worker and pentest (skill-gated), agents=%v", k, sd.Agents)

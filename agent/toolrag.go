@@ -37,7 +37,7 @@ var toolRAGCore = map[string]bool{
 	// V3 blackboard, loot funnel, traffic, and core orchestration tools:
 	"emit_lead": true, "submit_intent_handoff": true, "update_finding_intel": true,
 	"get_intent_context": true, "get_task_blackboard": true, "save_task_credential": true,
-	"list_task_credentials": true, "list_loot_funnel": true, "list_finding_loot": true,
+	"list_task_credentials": true, "list_loot": true,
 	"probe_loot_http": true, "record_loot_verification": true, "trigger_loot_verify": true,
 	"get_finding_traffic": true, "traffic_search": true, "traffic_get": true,
 	"network_access": true, "add_hint": true, "set_goals": true, "set_constraints": true,

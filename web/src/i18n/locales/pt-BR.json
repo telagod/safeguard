@@ -3517,7 +3517,6 @@
   "+{count} keys": "+{count} chaves",
   "View loot": "Ver espólio",
   "Verify loot tier & save to funnel": "Verificar nível e salvar no funil",
-  "Inspect the mounted loot keys with list_finding_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspecione as chaves montadas com list_finding_loot, verifique o status ativo, o nível de cobrança e a concorrência segura, e salve o resultado com record_loot_verification.",
   "Finding #{id}": "Descoberta #{id}",
   "Clear finding filter": "Limpar filtro de descoberta",
   "Loot & Credential Verification": "Verificação de espólio e credenciais",
@@ -3991,5 +3990,13 @@
   "low": "baixa",
   "Declared tools": "Ferramentas declaradas",
   "(no declared tools)": "(nenhuma ferramenta declarada)",
-  "Schema withheld until this skill loads": "Esquema retido até que esta skill seja carregada"
+  "Schema withheld until this skill loads": "Esquema retido até que esta skill seja carregada",
+  "Tool design audit (last {days} days)": "Auditoria de design de ferramentas (últimos {days} dias)",
+  "Bound vs visible tools, unused bound tools, error rates, and skill usage.": "Ferramentas vinculadas/visíveis, ferramentas vinculadas não usadas, taxas de erro e uso de skills.",
+  "{visible} visible / {bound} bound": "{visible} visíveis / {bound} vinculadas",
+  "{deferred} deferred · {calls} calls · {errors} errors": "{deferred} adiadas · {calls} chamadas · {errors} erros",
+  "Unused: {tools}": "Não usadas: {tools}",
+  "{skills} skills called · {missing} missing": "{skills} skills chamadas · {missing} ausentes",
+  "Highest error rates: {list}": "Maiores taxas de erro: {list}",
+  "Inspect the mounted loot keys with list_loot, verify live status, billing tier, and safe concurrency, and persist the verified result via record_loot_verification.": "Inspecione as chaves montadas com list_loot, verifique o status ativo, o nível de cobrança e a concorrência segura, e salve o resultado com record_loot_verification."
 }

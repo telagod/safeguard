@@ -1741,6 +1741,46 @@ export interface MCPTool {
   description: string;
 }
 
+// ---- Tool design audit (GET /api/tools/audit) ----
+export interface ToolAuditAgent {
+  agent_key: string;
+  bound: number;
+  visible: number;
+  deferred: number;
+  calls: number;
+  errors: number;
+  unused_bound: string[];
+}
+
+export interface ToolAuditTool {
+  key: string;
+  agents: string[];
+  enabled: boolean;
+  calls: number;
+  errors: number;
+  error_rate: number;
+}
+
+export interface ToolAuditResponse {
+  window_days: number;
+  generated_at: string;
+  agents: ToolAuditAgent[];
+  tools: ToolAuditTool[];
+  skills: {
+    skill: string;
+    calls: number;
+    tasks: number;
+    agents: string[];
+    last_used?: string;
+  }[];
+  missing_skills: {
+    skill: string;
+    calls: number;
+    agents: string[];
+    last_used?: string;
+  }[];
+}
+
 // ---- Skills ----
 // Fields align with the agentskills.io open specification.
 // description covers both "what the skill does" and "when to use it".

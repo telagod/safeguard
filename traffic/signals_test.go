@@ -448,20 +448,20 @@ func TestTrafficSignalsToolContract(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var tool actool.CoreTool
 	for _, candidate := range tr.Tools() {
-		if candidate.Name() == "traffic_signals" {
+		if candidate.Name() == "traffic_analyze" {
 			tool = candidate
 			break
 		}
 	}
 	if tool == nil {
-		t.Fatal("traffic_signals missing from Traffic.Tools()")
+		t.Fatal("traffic_analyze missing from Traffic.Tools()")
 	}
-	if !tool.IsReadOnly(json.RawMessage(`{"host":"app.example.test"}`)) {
-		t.Fatal("traffic_signals must be read-only")
+	if !tool.IsReadOnly(json.RawMessage(`{"mode":"signals","host":"app.example.test"}`)) {
+		t.Fatal("traffic_analyze must be read-only")
 	}
-	res, err := tool.Call(context.Background(), json.RawMessage(`{"host":"empty.example.test"}`), nil)
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"mode":"signals","host":"empty.example.test"}`), nil)
 	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "No passive signals") {
-		t.Fatalf("empty traffic_signals call = (%v, %s)", err, res.Flatten())
+		t.Fatalf("empty traffic_analyze signals call = (%v, %s)", err, res.Flatten())
 	}
 }
 

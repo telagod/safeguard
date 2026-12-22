@@ -2927,7 +2927,51 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.signalsTool(), t.aiSurfaceTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.analyzeTool()}
+}
+
+// analyzeTool consolidates traffic_signals + traffic_ai_surface into one
+// mode-enum tool. Both are read-only passive analyzers over recorded traffic.
+func (t *Traffic) analyzeTool() actool.CoreTool {
+	desc := "Analyze already-recorded HTTP traffic for a host (read-only, sends no network requests). " +
+		"mode=signals runs deterministic passive vulnerability detectors (reflected parameters, SQL/template/stack-trace disclosures, served JS source maps, CORS/JWT/cookie issues, secret leaks, access gaps) and returns deduplicated leads with sample exchange IDs; " +
+		"mode=ai_surface detects AI/LLM/RAG/agentic/MCP endpoints, returning categorized routes, model/tool names, auth header names, sample exchange IDs, and checks to run. " +
+		"Inspect any sample exchange with traffic_get."
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"mode":               map[string]any{"type": "string", "enum": []any{"signals", "ai_surface"}, "description": "signals = passive vulnerability detectors; ai_surface = AI/LLM/RAG/MCP endpoint discovery"},
+			"host":               map[string]any{"type": "string", "description": "Filter by host (required; bare host, host:port, or full URL)"},
+			"include_subdomains": map[string]any{"type": "boolean", "description": "mode=signals: also match recorded traffic for subdomains of host (default false)"},
+			"limit":              map[string]any{"type": "integer", "description": "Maximum number of results to return (signals default 30 max 100; ai_surface default 40 max 100)"},
+		},
+		"required": []any{"mode", "host"},
+	}
+	return actool.Build(actool.Spec{
+		Name:        "traffic_analyze",
+		Description: desc,
+		Schema:      schema,
+		ReadOnly:    func(json.RawMessage) bool { return true },
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			var a struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("decode arguments: " + err.Error()), nil
+			}
+			switch strings.ToLower(strings.TrimSpace(a.Mode)) {
+			case "signals":
+				return t.signalsTool().Call(ctx, in, tc)
+			case "ai_surface":
+				return t.aiSurfaceTool().Call(ctx, in, tc)
+			default:
+				return actool.Errorf("mode must be signals or ai_surface"), nil
+			}
+		},
+	})
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

@@ -18,7 +18,7 @@ Use this skill only against authorized targets exposing LLM chat interfaces, doc
 
 ### Phase 1: Passive AI surface discovery
 
-1. Run `traffic_ai_surface` on the target host (and `traffic_surface` for surrounding API routes) to inventory:
+1. Run `traffic_analyze` with `mode=ai_surface` on the target host (and `traffic_surface` for surrounding API routes) to inventory:
    - `llm_chat` endpoints (`/v1/chat/completions`, `/v1/messages`, `/api/chat`, SSE token streams).
    - `rag_ingest` endpoints (document upload, URL crawlers, knowledge base sync, retrieval citations).
    - `agent_tools` metadata (function/tool definitions, tool call traces).

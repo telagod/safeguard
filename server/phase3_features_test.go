@@ -115,13 +115,13 @@ func TestPhase3SARIFActionReportsEvolutionDelegationAndRollback(t *testing.T) {
 		t.Fatalf("GET /api/evolution/radar failed: %d %s", wRadar.Code, wRadar.Body.String())
 	}
 
-	// list_agents + delegate_agent span recording + GET /api/tasks/{id}/delegations
+	// list_agents + delegate span recording + GET /api/tasks/{id}/delegations
 	if res, lerr := s.toolListAgents().Call(scopeCtx, json.RawMessage(`{}`), nil); lerr != nil || res.IsError || !strings.Contains(res.Flatten(), `"worker"`) {
 		t.Fatalf("toolListAgents failed: err=%v out=%s", lerr, res.Flatten())
 	}
-	dlgArgs, _ := json.Marshal(map[string]string{"agent_key": "worker", "objective": "Inspect API docs"})
-	// Without LLM configured, delegate_agent cleanly records failed span without panicking.
-	_, _ = s.toolDelegateAgent().Call(scopeCtx, dlgArgs, nil)
+	dlgArgs, _ := json.Marshal(map[string]any{"tasks": []map[string]string{{"agent_key": "worker", "objective": "Inspect API docs"}}})
+	// Without LLM configured, delegate cleanly records failed span without panicking.
+	_, _ = s.toolDelegate().Call(scopeCtx, dlgArgs, nil)
 	if wDlg := req(http.MethodGet, "/api/tasks/"+task.ID+"/delegations", ""); wDlg.Code != 200 || !strings.Contains(wDlg.Body.String(), `"callee_agent":"worker"`) {
 		t.Fatalf("GET /api/tasks/{id}/delegations failed: %d %s", wDlg.Code, wDlg.Body.String())
 	}

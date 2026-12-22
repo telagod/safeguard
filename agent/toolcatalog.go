@@ -70,9 +70,7 @@ func builtinToolsByAgent() map[string][]actool.CoreTool {
 			ts.saveTaskCredential(), ts.listTaskCredentials(), ts.routeExtract(), ts.computeTOTP(), ts.lookupSecretProvenance(),
 			// Skill-gated tools: bound by default, schema withheld until the matching
 			// skill loads (ghidra / bbot-recon / nuclei-scan).
-			ts.ghidraStatus(), ts.ghidraAnalyze(), ts.ghidraJob(), ts.ghidraFunctions(),
-			ts.ghidraDecompile(), ts.ghidraStrings(), ts.ghidraAttackSurface(),
-			ts.ingestBbot(), ts.ingestScanOutput(),
+			ts.ghidra(), ts.ingestBbot(), ts.ingestScanOutput(),
 		},
 	}
 }
@@ -106,9 +104,8 @@ var defaultToolBindingTrim = map[string][]string{
 	"compute_totp":             {"worker", "pentest"},
 	"lookup_secret_provenance": {"worker", "pentest"},
 	"knowledge_lookup":         {"worker", "planner"},
-	"traffic_ai_surface":       {"worker"},
 	"traffic_messages":         {"worker", "reporter"},
-	"traffic_signals":          {"worker"},
+	"traffic_analyze":          {"worker"},
 	// OSINT / verifier tools: keep the primary executor, opt-in elsewhere.
 	"fofa_query":   {"worker", "pentest", "planner", "mainagent", "auto"},
 	"js_harvest":   {"planner", "mainagent", "auto"},
@@ -119,8 +116,6 @@ var defaultToolBindingTrim = map[string][]string{
 	"mcp_status":   {"auto", "pentest"},
 	// Planning / orchestration extras.
 	"add_company_scope":      {"mainagent", "planner", "auto"},
-	"delegate_agent":         {"auto", "mainagent", "planner"},
-	"delegate_parallel":      {"auto", "mainagent", "planner"},
 	"list_agents":            {"planner"},
 	"generate_action_report": {"mainagent", "planner"},
 	"sync_task_briefing":     {"auto", "mainagent", "planner", "reporter"},
@@ -130,8 +125,6 @@ var defaultToolBindingTrim = map[string][]string{
 	"update_finding_report":  {"auto"},
 	"get_task_worker_trace":  {"auto"},
 	// Loot tools: keep the roles that actually use them.
-	"list_loot_funnel":         {"mainagent", "pentest"},
-	"list_finding_loot":        {"mainagent", "pentest"},
 	"trigger_loot_verify":      {"planner", "mainagent", "pentest"},
 	"probe_loot_http":          {"pentest"},
 	"record_loot_verification": {"pentest"},

@@ -3,7 +3,7 @@ name: ai-key-valuation
 domain: ai-llm
 tags: [openai, anthropic, deepseek, openrouter, gemini, litellm, quota, valuation]
 description: "Verify leaked AI/LLM API keys and inference gateways (OpenAI, Anthropic, DeepSeek, OpenRouter, Gemini, Azure, LiteLLM, Ollama): check liveness, real quota/balance, and usable model tier, and distinguish live high-value credentials (P0/P1) from revoked or zero-quota keys (P3). Use when a finding or loot item contains an AI/LLM key or gateway endpoint."
-tools: [probe_loot_http, record_loot_verification, list_finding_loot, list_loot_funnel, save_task_credential, update_finding_intel, record_fact, report_finding]
+tools: [probe_loot_http, record_loot_verification, list_loot, save_task_credential, update_finding_intel, record_fact, report_finding]
 ---
 
 # AI/LLM 凭据验活与价值评估手册（Domain: `ai-llm`）
