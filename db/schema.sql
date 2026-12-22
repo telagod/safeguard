@@ -291,6 +291,31 @@ CREATE TABLE IF NOT EXISTS exploration_anchors (
 );
 CREATE INDEX IF NOT EXISTS idx_anchor_asset ON exploration_anchors(asset_id);
 
+-- Cross-task, scope-aware memory (migration 0064).
+CREATE TABLE IF NOT EXISTS task_memories (
+    id                BIGSERIAL PRIMARY KEY,
+    company_id        BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+    category          TEXT NOT NULL DEFAULT 'technique' CHECK (category IN ('technique','target','payload','lesson','tool','other')),
+    title             TEXT NOT NULL,
+    content           TEXT NOT NULL,
+    source_task_id    BIGINT,
+    source_finding_id BIGINT,
+    evidence_refs     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    confidence        TEXT NOT NULL DEFAULT 'observed' CHECK (confidence IN ('observed','inferred')),
+    status            TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','retired')),
+    created_by        TEXT NOT NULL DEFAULT '',
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    search            tsvector GENERATED ALWAYS AS (to_tsvector('simple', coalesce(title,'') || ' ' || coalesce(content,''))) STORED,
+    UNIQUE NULLS NOT DISTINCT (company_id, title)
+);
+CREATE INDEX IF NOT EXISTS idx_task_memories_search ON task_memories USING GIN(search);
+CREATE INDEX IF NOT EXISTS idx_task_memories_company ON task_memories(company_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_memories_source_task ON task_memories(source_task_id);
+DROP TRIGGER IF EXISTS trg_task_memories_upd ON task_memories;
+CREATE TRIGGER trg_task_memories_upd BEFORE UPDATE ON task_memories
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 -- task_constraints: operator-authored operation constraints (allow/deny) for a task.
 -- Extracted by the goals decomposer at round 0 (from goal/description), editable at
 -- runtime by the main agent + the overview "Constraint Management" page. Injected into the planner/worker system
@@ -613,6 +638,35 @@ CREATE INDEX IF NOT EXISTS idx_tasks_pinned ON tasks(pinned_at DESC)
     WHERE deleted_at IS NULL AND pinned_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived_at DESC)
     WHERE archived_at IS NOT NULL;
+
+-- Evidence-backed attack-path edges: kill-chain semantics between capabilities,
+-- facts, findings, intents, goals, and assets (migration 0063). Kept after tasks
+-- because task_id references tasks(id).
+CREATE TABLE IF NOT EXISTS attack_path_edges (
+    id             BIGSERIAL PRIMARY KEY,
+    task_id        BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    exploration_id BIGINT NOT NULL REFERENCES explorations(id) ON DELETE CASCADE,
+    from_kind      TEXT NOT NULL CHECK (from_kind IN ('fact','finding','intent','goal','asset')),
+    from_id        BIGINT NOT NULL,
+    to_kind        TEXT NOT NULL CHECK (to_kind IN ('fact','finding','intent','goal','asset')),
+    to_id          BIGINT NOT NULL,
+    relation       TEXT NOT NULL CHECK (relation IN ('enables','requires','proves','leads_to')),
+    evidence_refs  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    confidence     TEXT NOT NULL DEFAULT 'inferred' CHECK (confidence IN ('observed','inferred')),
+    status         TEXT NOT NULL DEFAULT 'hypothesis' CHECK (status IN ('hypothesis','evidence_backed','refuted')),
+    note           TEXT NOT NULL DEFAULT '',
+    created_by     TEXT NOT NULL DEFAULT '',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (exploration_id, from_kind, from_id, to_kind, to_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_attack_path_task ON attack_path_edges(task_id, exploration_id);
+CREATE INDEX IF NOT EXISTS idx_attack_path_from ON attack_path_edges(exploration_id, from_kind, from_id);
+CREATE INDEX IF NOT EXISTS idx_attack_path_to ON attack_path_edges(exploration_id, to_kind, to_id);
+CREATE INDEX IF NOT EXISTS idx_attack_path_status ON attack_path_edges(task_id, status);
+DROP TRIGGER IF EXISTS trg_attack_path_edges_upd ON attack_path_edges;
+CREATE TRIGGER trg_attack_path_edges_upd BEFORE UPDATE ON attack_path_edges
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Cold task archives retain only compact metadata in PostgreSQL. The complete
 -- task payload lives in a versioned .tar.zst package under data/archives/tasks.

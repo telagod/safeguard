@@ -22,6 +22,13 @@ Loading this skill unlocks the recon helpers below (schema-deferred: discover wi
 - `traffic_search` / `traffic_get` / `traffic_blob` — query and read the recorded HTTP traffic.
 - `insert_assets` / `record_fact` / `list_assets` — persist discovered assets and conclusions.
 
+**Runtime note (strict sandbox).** Prefer the host-side tools above
+(`js_harvest`, `mpa_spider`, `wayback_cdx`, `route_extract`) and the Python
+scripts in this skill. The stock `safeguard-worker` image has Python 3 but no
+Node/npm; if `command -v node` fails, skip the `npm install` /
+`runtime_harvest.js` path and use `js_harvest` plus the Python harvest scripts,
+recording the limitation in a fact.
+
 ---
 
 ## 边界与禁止（Agent 必读 · 违反即越界）

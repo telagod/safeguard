@@ -124,7 +124,7 @@ if want_go; then
   if [ "$FULL" -eq 1 ]; then
     RACE_PKGS=(
       ./agent ./cmd/safeguard ./config ./db ./evidence ./guard
-      ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./server
+      ./intercept ./llmpool ./llmrec ./mcphttp ./notify ./observability ./server
       ./sidequestion ./traffic ./traffic/rewrite
     )
     run_step "go test -race -p 1" go test -race -p 1 "${RACE_PKGS[@]}"
@@ -166,6 +166,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   fi
   run_step "posture check" python3 scripts/posture_check_test.py
   run_step "benchmark tests" python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+  run_step "CI integration tests" python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh

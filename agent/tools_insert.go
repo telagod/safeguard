@@ -967,6 +967,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.listFindings(),
 		t.addFinding(), t.recordFact(),
 		t.emitLead(), t.submitIntentHandoff(), t.updateFindingIntel(),
+		// Evidence-aware kill-chain edges (separate from lineage).
+		t.recordAttackEdge(), t.listAttackPaths(),
+		// Structured PoC execution in the worker sandbox.
+		t.pocRun(),
 		// coverage ledger (coverage-only: dropped when coverage_enabled=false).
 		t.recordCoverage(),
 		// asset management (handlers guard nil store internally).

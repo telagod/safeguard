@@ -354,7 +354,20 @@ worker remains confined to the intent it claimed.
 - **Token accounting**: per-task and per-session usage, cache reads/writes, and an LLM record view
   for every call.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
-  prompt/playbook material.
+  prompt/playbook material. The worker image ships the pinned web-scanner toolchain (`nuclei` with
+  baked templates, `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`, `ffuf`); the shipped skills
+  cover Active Directory, cloud, Kubernetes/containers, browser exploitation, mobile, exploit
+  development, C2/pivoting, CI/CD supply chain, and code-informed pentesting.
+- **Evidence-backed attack paths and cross-task memory**: `record_attack_edge` / `list_attack_paths`
+  (and `GET /api/tasks/{id}/attack-paths`) derive kill-chain paths whose `evidence_backed` flag is
+  true only when every edge cites evidence; `memory_search` / `memory_record` share reusable
+  techniques and target notes within the task's company scope.
+- **PoC runtime and CI/CD**: `poc_run` executes deterministic Python/Bash proofs inside the worker
+  sandbox; `scripts/ci/safeguard_ci.py` creates a task, waits, exports SARIF, and gates a pipeline
+  on severity.
+- **Tracing**: `SAFEGUARD_TRACE=1` records planner/worker/tool/LLM spans (ring buffer,
+  `GET /api/system/traces`), with optional JSONL (`SAFEGUARD_TRACE_FILE`) and OTLP/HTTP JSON
+  (`SAFEGUARD_OTEL_ENDPOINT`) export.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank surface area in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).

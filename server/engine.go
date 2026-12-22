@@ -20,6 +20,7 @@ import (
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
 	"github.com/telagod/safeguard/intercept"
+	"github.com/telagod/safeguard/observability"
 	"github.com/telagod/safeguard/sandbox"
 )
 
@@ -1374,7 +1375,15 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		pctx := e.withTaskSandbox(e.plannerGateContext(roundCtx, t, intercept.DefaultTargetWaitBound), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		spanCtx, span := observability.Default().StartSpan(pctx, "planner.round", map[string]any{
+			"task_id": taskIDInt, "trigger": src,
+		})
+		met, reason, err := planner.Plan(spanCtx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		status := "ok"
+		if err != nil {
+			status = "error"
+		}
+		observability.Default().EndSpan(span, status, err)
 		e.EndLLMCall(t.ID)
 		roundMeter.Finish() // confirm metering before publishing a terminal outcome
 		if e.budgetUnavailable(t.ID) || !e.dispatchAllowed() {
@@ -1713,11 +1722,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
+	spanCtx, span := observability.Default().StartSpan(workCtx, "worker.intent", map[string]any{
+		"task_id": wTaskID, "intent_id": intent.ID, "worker": name,
+	})
 	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		reason, wrote, err = worker.ExecuteWithMessage(spanCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		reason, wrote, err = worker.Execute(spanCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
+	status := "ok"
+	if err != nil {
+		status = "error"
+	}
+	observability.Default().EndSpan(span, status, err)
 	e.EndLLMCall(t.ID)
 	// model_error finish → a few extra reruns (retry after backoff). Retry only while
 	// the intent still belongs to this work and the task is not paused/killed/cancelled
@@ -1732,11 +1749,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			break // cancelled during backoff (kill/pause) → handled by the branches below
 		}
 		e.BeginLLMCall(t.ID)
+		retrySpanCtx, retrySpan := observability.Default().StartSpan(workCtx, "worker.intent.retry", map[string]any{
+			"task_id": wTaskID, "intent_id": intent.ID, "worker": name, "attempt": attempt,
+		})
 		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, wrote, err = worker.ExecuteWithMessage(retrySpanCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, wrote, err = worker.Execute(retrySpanCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 		}
+		retryStatus := "ok"
+		if err != nil {
+			retryStatus = "error"
+		}
+		observability.Default().EndSpan(retrySpan, retryStatus, err)
 		e.EndLLMCall(t.ID)
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim

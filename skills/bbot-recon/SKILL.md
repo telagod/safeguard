@@ -9,11 +9,20 @@ gated-tools: [ingest_scan_output]
 
 bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.0.2 at
 `/usr/local/bin/bbot`, venv `/opt/bbot`, module dependencies preinstalled in
-the image) chains every discovery into an event graph and emits structured
-JSON. Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
-katana, ffuf, nuclei) when you need exact control over individual requests or
-a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
-(`./wordlists/` locally): `common.txt`, `api.txt`, `subdomains.txt`, `params.txt`.
+the full panel image) chains every discovery into an event graph and emits
+structured JSON. Use it for breadth. Keep the single-purpose tools (subfinder,
+httpx, katana, ffuf, nuclei) when you need exact control over individual
+requests or a single host. ffuf wordlists are bundled at `/opt/wordlists/` in
+the image (`./wordlists/` locally): `common.txt`, `api.txt`, `subdomains.txt`,
+`params.txt`.
+
+**Tool availability check (strict sandbox).** The stock `safeguard-worker`
+image ships `nuclei`, `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`, and
+`ffuf`, but not `bbot`. Run `command -v bbot` first. If it is missing, do not
+try to install it at runtime: use the single-purpose tools above (passive
+`subfinder`/`httpx` for discovery, `katana` for crawling, `nuclei` for template
+checks, `ffuf` for content discovery), record the fallback in a fact, and call
+`report_capability_gap` if breadth-first recon is still blocked.
 
 ## Hard gates (read before running anything)
 

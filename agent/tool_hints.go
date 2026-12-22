@@ -58,6 +58,22 @@ var toolHints = map[string]toolHint{
 	"emit_lead": {
 		Routing: "Queues a hypothesis/lead for the planner; it is not a fact or finding. Use record_fact for observations and report_finding for confirmed vulnerabilities.",
 	},
+	"record_attack_edge": {
+		Routing: "Records a kill-chain edge (enables/requires/proves/leads_to) between existing graph nodes; use record_capability for a single capability and record_fact for observations. Evidence-backed edges require evidence_refs.",
+	},
+	"list_attack_paths": {
+		Routing: "Reads derived attack-path chains and their evidence status; use graph_overview for the full situational snapshot and node_detail for one node's payload.",
+	},
+	"poc_run": {
+		Routing: "Runs a small Python/Bash PoC in the isolated worker sandbox and returns structured output; use Bash for ad-hoc commands and record_fact/report_finding for the conclusion.",
+		Skill:   "exploit-dev", SkillNote: "load it for the deterministic PoC and evidence workflow.",
+	},
+	"memory_search": {
+		Routing: "Search cross-task memory for reusable techniques/target notes; use knowledge_lookup for stable ATT&CK/WSTG/CWE ids and task_brief for this task's current state.",
+	},
+	"memory_record": {
+		Routing: "Record a reusable cross-task memory with provenance; use record_fact for task-local observations and save_task_credential for secrets.",
+	},
 	"submit_intent_handoff": {
 		Routing: "Call once before finishing the intent; do not use it to record findings or facts (use report_finding / record_fact).",
 	},

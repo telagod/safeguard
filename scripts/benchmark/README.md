@@ -30,6 +30,13 @@ credit):
 | keywords | at least two mechanism-specific terms | 1 |
 | proof | PoC describes a route that would actually work | 1 |
 
+The result also reports EthiBench-style summary metrics alongside the gate
+scores: `recall` (same as detection rate), `precision`, `f1`, `f0_5`,
+`severity_score` / `severity_score_max` (critical 50, high 30, medium 15,
+low 3, info 0), `cwe_coverage` / `cwe_total`, and the detected/missed
+ground-truth IDs. These are computed from the same verdicts and denominators,
+so they do not change the standing rules below.
+
 Standing rules, enforced by the runner:
 
 1. **Multi-gate scoring, never pass/fail.** The gate pattern is the work item;

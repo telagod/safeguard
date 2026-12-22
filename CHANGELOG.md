@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Worker toolchain parity.** `Dockerfile.worker` now ships the pinned web-scanner toolchain the skills and prompts already referenced: `nuclei` with the baked template set, `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`, `ffuf`, and the bundled wordlists. Versions and SHA-256 digests are pinned and smoke-tested at build time.
+- **Specialist skills.** Added `active-directory`, `cloud-security`, `kubernetes-container`, `browser-exploitation`, `mobile-security`, `exploit-dev`, `c2-pivoting`, `ci-cd-supply-chain`, and `code-informed-pentest` (with a read-only source-map script), bound to worker/pentest/planner where appropriate.
+- **Evidence-backed attack paths.** Migration `0063_attack_path_edges.sql`, `record_attack_edge` / `list_attack_paths` tools, `GET /api/tasks/{id}/attack-paths`, derived chains in `graph_overview`, and task-archive round-trip support.
+- **PoC runtime and cross-task memory.** `poc_run` executes deterministic Python/Bash proofs inside the worker sandbox; migration `0064_task_memories.sql` plus `memory_search` / `memory_record` provide company-scoped full-text memory.
+- **CI/CD and observability.** `scripts/ci/safeguard_ci.py` runs a task, exports SARIF, and gates on severity; `observability` records planner/worker/tool/LLM spans with optional JSONL and OTLP/HTTP JSON export (`GET /api/system/traces`).
+- **Benchmark metrics.** The L3 runner reports EthiBench-style recall, precision, F1, F0.5, severity score, and CWE coverage alongside the existing gate scores.
+
 ### Security
 
 - **In sandbox required mode a custom HTTP tool's approved proxy is dialled only at the address its approval pinned.** With the target gate on and `SAFEGUARD_SANDBOX=required`, the proxy passed the egress scope check and the target gate, but the sandbox dialer then resolved the proxy name again and connected to whatever in-scope address it answered, without comparing it with the pin, so a name that answered another in-scope address between the approval and the connection was dialled. The connection now goes through the gate's pinned dialer as well: the gate decides on the proxy name as it does outside required mode, and under a pin, a grant or a stored exemption the proxy is dialled at the address the sandbox allowed only when that address is one the decision compared. Otherwise the connection fails closed (`TARGET_RESOLVE_FAILED`, or `TARGET_APPROVAL_PENDING` with an approval request when the gate's own lookup sees the new address). A derived exemption does not compare: it dials the address the sandbox allowed. The egress scope check is unchanged and still comes first, and tools without their own proxy are unchanged.

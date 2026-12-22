@@ -49,6 +49,7 @@ func TestHostToolCatalogUniqueAndDescribed(t *testing.T) {
 		s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(),
 		s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegate(),
 		s.toolGenerateActionReport(), s.toolSyncTaskBriefing(),
+		s.toolMemorySearch(), s.toolMemoryRecord(),
 	)
 	seen := map[string]bool{}
 	for _, tool := range tools {

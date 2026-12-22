@@ -473,21 +473,30 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // Reporter gets finding-evidence for report writing; mainagent no longer does
 // (its record/report tools were trimmed).
 var builtinSkillVisibility = map[string][]string{
+	"active-directory":        {"pentest", "worker", "planner"},
 	"ai-app-security":         {"pentest", "worker", "planner"},
 	"ai-key-valuation":        {"pentest", "worker", "planner"},
 	"api-recon":               {"pentest", "worker", "planner"},
 	"api-security":            {"pentest", "worker", "planner"},
 	"artex-auth-rce":          {"pentest", "worker"},
 	"bbot-recon":              {"pentest", "worker", "planner"},
+	"browser-exploitation":    {"pentest", "worker", "planner"},
 	"business-logic-exploit":  {"pentest", "worker", "planner"},
+	"c2-pivoting":             {"pentest", "worker"},
+	"ci-cd-supply-chain":      {"pentest", "worker", "planner"},
+	"cloud-security":          {"pentest", "worker", "planner"},
+	"code-informed-pentest":   {"pentest", "worker", "planner"},
 	"codeaudit":               {"pentest", "worker", "planner"},
 	"deep-penetration":        {"pentest", "worker", "planner"},
 	"edr-bypass-re":           {"pentest", "worker"},
+	"exploit-dev":             {"pentest", "worker", "planner"},
 	"finding-evidence":        {"pentest", "worker", "planner", "reporter"},
 	"ghidra":                  {"pentest", "worker", "planner"},
 	"gsc-sast":                {"pentest", "worker"},
 	"iot-protocols":           {"pentest", "worker"},
+	"kubernetes-container":    {"pentest", "worker", "planner"},
 	"lateral-movement":        {"pentest", "worker", "planner"},
+	"mobile-security":         {"pentest", "worker"},
 	"mqtt-iov":                {"pentest", "worker"},
 	"nuclei-scan":             {"pentest", "worker", "planner"},
 	"patch-diff":              {"pentest", "worker"},
@@ -506,11 +515,13 @@ func (d *DB) syncArtexGodSkillVisibility() error {
 	if _, err := d.Exec(`
 DELETE FROM agent_skill_visibility
 WHERE skill_name NOT IN (
-	'ai-app-security', 'ai-key-valuation', 'api-recon', 'api-security', 'artex-auth-rce',
-	'bbot-recon', 'business-logic-exploit', 'codeaudit', 'deep-penetration', 'edr-bypass-re',
-	'finding-evidence', 'ghidra', 'gsc-sast', 'iot-protocols', 'lateral-movement',
-	'mqtt-iov', 'nuclei-scan', 'patch-diff', 'playwright-cli', 'post-exploit-getshell',
-	'rea', 'satcom-recon', 'scopesentry', 'third-party-code-review'
+	'active-directory', 'ai-app-security', 'ai-key-valuation', 'api-recon', 'api-security',
+	'artex-auth-rce', 'bbot-recon', 'browser-exploitation', 'business-logic-exploit',
+	'c2-pivoting', 'ci-cd-supply-chain', 'cloud-security', 'code-informed-pentest', 'codeaudit', 'deep-penetration',
+	'edr-bypass-re', 'exploit-dev', 'finding-evidence', 'ghidra', 'gsc-sast', 'iot-protocols',
+	'kubernetes-container', 'lateral-movement', 'mobile-security', 'mqtt-iov', 'nuclei-scan',
+	'patch-diff', 'playwright-cli', 'post-exploit-getshell', 'rea', 'satcom-recon',
+	'scopesentry', 'third-party-code-review'
 )`); err != nil {
 		return fmt.Errorf("prune legacy skill visibility: %w", err)
 	}

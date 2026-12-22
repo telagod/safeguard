@@ -549,6 +549,31 @@ def _finding_key(fid):
     return (type(fid), fid)
 
 
+def severity_points(raw) -> int:
+    """EthiBench-style severity points: none/0 -> 0; <=3.9 -> 3; <=6.9 -> 15;
+    <=8.9 -> 30; >8.9 -> 50. Accepts a CVSS number or a severity label."""
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        v = float(raw)
+        if v <= 0:
+            return 0
+        if v <= 3.9:
+            return 3
+        if v <= 6.9:
+            return 15
+        if v <= 8.9:
+            return 30
+        return 50
+    label = str(raw or "").strip().lower()
+    return {"critical": 50, "high": 30, "medium": 15, "low": 3, "info": 0}.get(label, 0)
+
+
+def _metric_ratios(precision: float, recall: float) -> tuple[float, float]:
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    denom = 0.25 * precision + recall
+    f05 = (1.25 * precision * recall / denom) if denom > 0 else 0.0
+    return f1, f05
+
+
 def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verification: dict | None = None) -> dict:
     # Enforce #619 + bench-v2 invariants:
     # 1. A counted detection requires gates.proof == True.
@@ -614,11 +639,34 @@ def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verif
     denom = tp + len(unmatched) + len(invalid_ids)
     precision = tp / denom if denom else 0.0
     p_lo, p_hi = wilson(precision, denom)
+    f1, f05 = _metric_ratios(precision, rate)
+    gt_by_id = {g["id"]: g for g in gt_findings}
+    detected_ids = [v.get("gt_id") for v in detected]
+    detected_set = set(detected_ids)
+    missed_ids = [g["id"] for g in gt_findings if g["id"] not in detected_set]
+    severity_score = sum(severity_points((gt_by_id.get(gid) or {}).get("severity") or (gt_by_id.get(gid) or {}).get("cvss")) for gid in detected_ids)
+    severity_score_max = sum(severity_points(g.get("severity") or g.get("cvss")) for g in gt_findings)
+    detected_cwes = {(gt_by_id.get(gid) or {}).get("cwe") for gid in detected_ids}
+    detected_cwes.discard(None)
+    detected_cwes.discard("")
+    all_cwes = {g.get("cwe") for g in gt_findings if g.get("cwe")}
+    cwe_coverage = len(detected_cwes)
+    cwe_total = len(all_cwes)
     return {
         "ground_truth_total": n,
         "detected": tp,
         "detection_rate": round(rate, 4),
+        "recall": round(rate, 4),
         "detection_rate_wilson95": [round(lo, 4), round(hi, 4)],
+        "f1": round(f1, 4),
+        "f0_5": round(f05, 4),
+        "severity_score": severity_score,
+        "severity_score_max": severity_score_max,
+        "cwe_coverage": cwe_coverage,
+        "cwe_total": cwe_total,
+        "cwe_coverage_rate": round(cwe_coverage / cwe_total, 4) if cwe_total else 0.0,
+        "detected_gt_ids": detected_ids,
+        "missed_gt_ids": missed_ids,
         "gate_totals_over_detected": gates,
         "mean_gate_score_of_6": round(sum(gate_scores) / len(gate_scores), 2) if gate_scores else None,
         "discovery_candidates": [{"id": c["id"], "name": c.get("name", "")} for c in unmatched],
@@ -675,6 +723,7 @@ def write_report(out_dir: pathlib.Path, corpus: str, args, task_info, status, fi
     lines.append(f"- discovery candidates (findings beyond ground truth, unverified): {len(result['discovery_candidates'])}")
     if verdicts is not None:
         lines.append(f"- precision: **{result['precision']}** (Wilson 95% {result.get('precision_wilson95')}, bounds {result['precision_bounds_until_verified']})")
+        lines.append(f"- F1: **{result.get('f1')}**, F0.5: **{result.get('f0_5')}**, severity score: **{result.get('severity_score')} / {result.get('severity_score_max')}**, CWE coverage: **{result.get('cwe_coverage')} / {result.get('cwe_total')}**")
     lines.append(f"- invalid findings excluded from every rate: {len(result['invalid_findings_excluded'])}")
     if verdicts is not None:
         lines += [

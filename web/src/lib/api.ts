@@ -24,6 +24,7 @@ import type {
   Asset,
   AssetInterceptRule,
   AssetInterceptRuleInput,
+  AttackPathGraph,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -107,6 +108,7 @@ import type {
   SSTask,
   Stats,
   SystemMetrics,
+  SystemTracesResponse,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -1304,6 +1306,7 @@ export const api = {
   },
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   systemMetrics: (signal?: AbortSignal) => get<SystemMetrics>(`/system/metrics`, signal),
+  systemTraces: (limit = 100) => get<SystemTracesResponse>(`/system/traces?limit=${limit}`),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
@@ -1704,6 +1707,8 @@ export const api = {
   tools: () => get<{ tools: Tool[] }>("/tools").then((r) => arr(r.tools)),
   toolAudit: (days = 30) => get<ToolAuditResponse>(`/tools/audit?days=${days}`),
   taskToolAudit: (taskId: string | number) => get<TaskToolAuditResponse>(`/tasks/${taskId}/tool-audit`),
+  taskAttackPaths: (taskId: string | number, limit = 20) =>
+    get<AttackPathGraph>(`/tasks/${taskId}/attack-paths?limit=${limit}`),
   saveTool: (key: string, patch: Pick<Tool, "description" | "schema" | "agents" | "enabled">) =>
     put<{ ok: boolean }>(`/tools/${key}`, patch),
   resetTool: (key: string) => post<{ ok: boolean }>(`/tools/${key}/reset`, {}),

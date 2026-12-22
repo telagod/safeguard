@@ -11,6 +11,7 @@ import (
 
 	"github.com/telagod/safeguard/agent"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/observability"
 )
 
 type toolUsageRecorder interface {
@@ -50,6 +51,13 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 	// it into an ordinary tool error.
 	isError := true
 	errorKind := "internal"
+	spanCtx, span := observability.Default().StartSpan(ctx, "tool."+m.toolKey, map[string]any{
+		"tool":      m.toolKey,
+		"agent":     m.agentKey,
+		"task_id":   m.ri.TaskID,
+		"intent_id": m.ri.IntentID,
+		"session":   m.ri.SessionID,
+	})
 	defer func() {
 		if rerr := m.recorder.InsertToolUsage(&db.ToolUsage{
 			ToolKey:       m.toolKey,
@@ -63,7 +71,15 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 		}); rerr != nil {
 			log.Printf("[toolusage] insert %s: %v", m.toolKey, rerr)
 		}
+		status := "ok"
+		if isError {
+			status = "error"
+		}
+		observability.Default().EndSpan(span, status, err)
 	}()
+	if span != nil && spanCtx != nil {
+		ctx = spanCtx
+	}
 	res, err = m.CoreTool.Call(ctx, input, tc)
 	isError = err != nil || res.IsError
 	errorKind = ""

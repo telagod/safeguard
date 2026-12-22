@@ -173,10 +173,19 @@ automatic local fallback.
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
-worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
-[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
-applies to any runtime dependency downloads initiated inside the worker.
+includes Bash, curl, DNS utilities, Git, jq, Nmap, Python, and the pinned web
+scanner toolchain: `nuclei` (with the baked template set at
+`/opt/nuclei-templates`), `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`,
+`ffuf`, and the bundled wordlists at `/opt/wordlists`. The panel and worker have
+separate package lists in [the panel Dockerfile](../Dockerfile) and [the worker
+Dockerfile](../Dockerfile.worker). The task egress policy also applies to any
+runtime dependency downloads initiated inside the worker; scanners must use the
+worker's `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and CA environment rather than
+bypassing the recording proxy. `bbot`, Node/npm, `playwright-cli`, Impacket,
+Hashcat, Hydra, John, and other heavier post-exploitation tools are not in the
+stock worker image; they remain available in the full panel image or can be
+added to a custom worker image, and a skill that needs one should check
+`command -v` and record a capability gap instead of assuming it is present.
 
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/safeguard-nmap](../cmd/safeguard-nmap), installed as `/usr/local/bin/nmap`). The

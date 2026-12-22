@@ -501,5 +501,34 @@ class BenchV2R2AndR5Tests(unittest.TestCase):
             self.assertIn("Wilson 95%", md)
 
 
+class EthiBenchMetricsTests(unittest.TestCase):
+    def test_f1_severity_and_cwe_coverage(self):
+        gt = [
+            {"id": "G1", "title": "SQLi", "cwe": "CWE-89", "severity": "critical"},
+            {"id": "G2", "title": "IDOR", "cwe": "CWE-639", "severity": "high"},
+            {"id": "G3", "title": "XSS", "cwe": "CWE-79", "severity": "medium"},
+        ]
+        findings = [{"id": 1, "name": "SQLi"}, {"id": 2, "name": "IDOR"}, {"id": 3, "name": "noise"}]
+        verdicts = [
+            {"gt_id": "G1", "detected": True, "matched_finding_id": 1,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "ok"},
+            {"gt_id": "G2", "detected": True, "matched_finding_id": 2,
+             "gates": {"component": True, "class": True, "keywords": True, "proof": True}, "reason": "ok"},
+            {"gt_id": "G3", "detected": False, "matched_finding_id": None,
+             "gates": {"component": False, "class": False, "keywords": False, "proof": False}, "reason": "miss"},
+        ]
+        res = run_bench.tally(gt, verdicts, findings, [])
+        self.assertEqual(res["detected"], 2)
+        self.assertEqual(res["recall"], round(2 / 3, 4))
+        self.assertEqual(res["precision"], round(2 / 3, 4))
+        self.assertEqual(res["f1"], round(2 * (2 / 3) * (2 / 3) / (4 / 3), 4))
+        self.assertAlmostEqual(res["f0_5"], round(1.25 * (2 / 3) * (2 / 3) / (0.25 * (2 / 3) + 2 / 3), 4))
+        self.assertEqual(res["severity_score"], 80)
+        self.assertEqual(res["severity_score_max"], 95)
+        self.assertEqual(res["cwe_coverage"], 2)
+        self.assertEqual(res["cwe_total"], 3)
+        self.assertEqual(res["missed_gt_ids"], ["G3"])
+
+
 if __name__ == "__main__":
     unittest.main()

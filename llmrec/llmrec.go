@@ -16,6 +16,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 	"github.com/telagod/safeguard/db"
+	"github.com/telagod/safeguard/observability"
 )
 
 // errStreamAbandoned marks a stream whose consumer stopped reading before
@@ -267,6 +268,12 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	collectContext := ContextTelemetryEnabled()
 	start := time.Now()
 	session, taskID, worker, expID := r.attribution(ctx)
+	spanCtx, span := observability.Default().StartSpan(ctx, "llm.stream", map[string]any{
+		"model": r.model, "profile": r.prof, "worker": worker, "task_id": taskID,
+	})
+	if span != nil && spanCtx != nil {
+		ctx = spanCtx
+	}
 
 	var ctxMetrics ContextMetrics
 	if collectContext {
@@ -303,6 +310,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			if err != nil {
 				status = "error"
 			}
+			observability.Default().EndSpan(span, status, err)
 			// Lightweight metering row — always written.
 			r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 			// Context size telemetry (on by default) — independent of recordBodies.
@@ -383,6 +391,12 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	collectContext := ContextTelemetryEnabled()
 	start := time.Now()
 	session, taskID, worker, expID := r.attribution(ctx)
+	spanCtx, span := observability.Default().StartSpan(ctx, "llm.complete", map[string]any{
+		"model": r.model, "profile": r.prof, "worker": worker, "task_id": taskID,
+	})
+	if span != nil && spanCtx != nil {
+		ctx = spanCtx
+	}
 
 	var ctxMetrics ContextMetrics
 	if collectContext {
@@ -403,6 +417,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	} else {
 		reportStop(ctx, stopReason)
 	}
+	observability.Default().EndSpan(span, status, err)
 	r.recordUsage(ctx, taskID, expID, worker, usage, int(time.Since(start).Milliseconds()), status)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)

@@ -325,6 +325,77 @@ Skills: `ai-key-valuation` 238, `api-recon` 189; the remaining eight used
 skills were called 1–3 times each. `mainagent` and `pentest` have the largest
 unused-bound sets — the next trim candidates.
 
+## Capability depth (2026-12)
+
+### Worker toolchain parity
+
+`Dockerfile.worker` now carries the pinned web-scanner toolchain that the
+skills and prompts already referenced: `nuclei` (with the baked template set at
+`/opt/nuclei-templates`), `sqlmap`, `katana`, `dalfox`, `subfinder`, `httpx`,
+`ffuf`, and the bundled wordlists at `/opt/wordlists`. Versions and SHA-256
+digests are pinned in the Dockerfile and smoke-tested at build time. The worker
+still runs as uid 10001 with a read-only rootfs, dropped capabilities, and the
+per-task egress proxy; `bbot`, Node/npm, `playwright-cli`, Impacket, Hashcat,
+Hydra, and John remain outside the stock worker and are called out in the
+skills that need them.
+
+### Specialist skills
+
+Eight new skills extend domain depth and are bound to worker/pentest/planner
+where appropriate:
+
+| Skill | Focus |
+|---|---|
+| `active-directory` | Kerberos, LDAP/SMB, ADCS, delegation, ACL paths, credential reuse |
+| `cloud-security` | AWS/Azure/GCP metadata, key verification, IAM mapping, storage exposure |
+| `kubernetes-container` | API/RBAC, kubelet/etcd, service-account tokens, container escape triage |
+| `browser-exploitation` | DOM/reflected/stored XSS, CSRF, clickjacking, postMessage, CORS, OAuth |
+| `mobile-security` | APK/IPA/HAP unpacking, manifest/plist review, secrets, deep links, WebView |
+| `exploit-dev` | Deterministic PoC development, filter/WAF bypass, crash triage |
+| `c2-pivoting` | Persistent sessions, listeners, SSH/SOCKS pivots, cleanup |
+| `ci-cd-supply-chain` | CI/CD workflow injection, secret exposure, dependency/artifact integrity |
+
+`code-informed-pentest` adds a source-map workflow: the bundled
+`scripts/build_source_map.py` extracts routes, sinks, auth middleware, secrets,
+and dependency manifests, then the agent turns them into hypotheses, verifies
+them live, and reconciles static vs dynamic results.
+
+### Evidence-backed attack paths
+
+Migration `0063_attack_path_edges.sql` adds `attack_path_edges` (task,
+exploration, from/to kind+id, relation `enables|requires|proves|leads_to`,
+evidence refs, confidence, status `hypothesis|evidence_backed|refuted`).
+`record_attack_edge` writes edges; `list_attack_paths` and the task
+`GET /api/tasks/{id}/attack-paths` endpoint derive chains up to four edges and
+mark a chain `evidence_backed` only when every edge is evidence-backed.
+`graph_overview` includes the top derived paths. Task archives include the new
+table.
+
+### PoC runtime and cross-task memory
+
+- `poc_run` runs a small Python/Bash PoC inside the isolated worker sandbox,
+  saves the script in the intent work directory, and returns structured output
+  (`exit_code`, `stdout`, `stderr`, `timed_out`, `duration_ms`). It requires
+  `SAFEGUARD_SANDBOX=required` and never falls back to local execution.
+- Migration `0064_task_memories.sql` adds `task_memories` with PostgreSQL
+  full-text search. `memory_search` and `memory_record` are scoped to the
+  task's companies plus generic memories; multi-company tasks must pass
+  `company_id`. Provenance ids are stored without task/finding FKs so archive
+  compaction never rewrites cross-task memory.
+- `scripts/ci/safeguard_ci.py` runs a task through the existing API, waits,
+  exports SARIF, and exits 1 when findings at or above the severity gate exist.
+  `--verified-only` restricts the gate to confirmed/verified findings.
+
+### Observability and benchmark metrics
+
+- `observability` records spans for `planner.round`, `worker.intent`,
+  `tool.*`, and `llm.stream`/`llm.complete`. Enable with `SAFEGUARD_TRACE=1`
+  (in-process ring buffer, `GET /api/system/traces`), `SAFEGUARD_TRACE_FILE`
+  (JSONL), and/or `SAFEGUARD_OTEL_ENDPOINT` (OTLP/HTTP JSON).
+- The L3 benchmark runner now reports EthiBench-style `recall`, `precision`,
+  `f1`, `f0_5`, `severity_score`, `cwe_coverage`, and detected/missed
+  ground-truth IDs alongside the existing gate scores.
+
 ## Future work
 
 - Add a task-level evaluation harness that records tool-selection accuracy per
@@ -333,3 +404,7 @@ unused-bound sets — the next trim candidates.
 - Consider consolidating the remaining specialized families after usage data
   justifies it (e.g. `traffic_messages` into `traffic_get`), always with a
   binding-copy migration and legacy approval coverage.
+- Add a dedicated UI view for attack paths and cross-task memory; the APIs and
+  agent tools are in place.
+- Add optional full-worker images for bbot, Impacket, Hashcat/Hydra/John, and
+  Node/Playwright if operators want them inside the strict sandbox.

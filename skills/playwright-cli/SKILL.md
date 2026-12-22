@@ -6,6 +6,12 @@ allowed-tools: Bash(playwright-cli:*) Bash(npx:*) Bash(npm:*)
 
 # Browser Automation with playwright-cli
 
+> **Runtime note (strict sandbox).** `playwright-cli` is not installed in the
+> stock `safeguard-worker` image. In a strict-sandbox task, use the configured
+> Playwright MCP / shared browser tools (Function → Browser) instead; run
+> `command -v playwright-cli` first and record a capability gap if neither the
+> CLI nor the browser MCP is available.
+
 ## Quick start
 
 ```bash

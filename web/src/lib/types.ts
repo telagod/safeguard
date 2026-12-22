@@ -1803,6 +1803,81 @@ export interface TaskToolAuditResponse {
   }[];
 }
 
+export interface AttackPathNode {
+  kind: string;
+  id: number;
+  label?: string;
+  state?: string;
+  node_kind?: string;
+}
+
+export interface AttackPathEdge {
+  id: number;
+  task_id: number;
+  exploration_id: number;
+  from_kind: string;
+  from_id: number;
+  to_kind: string;
+  to_id: number;
+  relation: string;
+  evidence_refs: string[];
+  confidence: string;
+  status: string;
+  note?: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AttackPath {
+  nodes: AttackPathNode[];
+  edges: AttackPathEdge[];
+  evidence_backed: boolean;
+  score: number;
+}
+
+export interface AttackPathGraph {
+  exploration_id: number;
+  edges: AttackPathEdge[];
+  paths: AttackPath[];
+  counts: Record<string, number>;
+}
+
+export interface TaskMemory {
+  id: number;
+  company_id?: number;
+  category: string;
+  title: string;
+  content: string;
+  source_task_id?: number;
+  source_finding_id?: number;
+  evidence_refs: string[];
+  confidence: string;
+  status: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TraceSpan {
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string;
+  name: string;
+  service: string;
+  start_time: string;
+  end_time: string;
+  duration_ms: number;
+  status: string;
+  attributes?: Record<string, unknown>;
+}
+
+export interface SystemTracesResponse {
+  enabled: boolean;
+  spans: TraceSpan[];
+  count: number;
+}
+
 // ---- Skills ----
 // Fields align with the agentskills.io open specification.
 // description covers both "what the skill does" and "when to use it".

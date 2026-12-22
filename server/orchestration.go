@@ -56,7 +56,7 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	if s.verifierDispatcher != nil {
 		tools = append(tools, s.toolRunVerifier())
 	}
-	tools = append(tools, s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(), s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegate(), s.toolGenerateActionReport(), s.toolSyncTaskBriefing())
+	tools = append(tools, s.toolJSHarvest(), s.toolMPASpider(), s.toolWaybackCDX(), s.toolReportCapabilityGap(), s.toolListAgents(), s.toolDelegate(), s.toolGenerateActionReport(), s.toolSyncTaskBriefing(), s.toolMemorySearch(), s.toolMemoryRecord())
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)
@@ -808,6 +808,12 @@ func (s *Server) seedOrchestrationTools() {
 		}
 		_ = s.m.PG().SeedTool(bt.Name(), bt.Description(), schema, bindings)
 	}
+	for _, mt := range []actool.CoreTool{s.toolMemorySearch(), s.toolMemoryRecord()} {
+		schema, _ := json.Marshal(mt.InputSchema())
+		bindings := json.RawMessage(`["worker","planner","pentest"]`)
+		_ = s.m.PG().SeedTool(mt.Name(), mt.Description(), schema, bindings)
+	}
+	s.seedMemoryToolBindings()
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()
