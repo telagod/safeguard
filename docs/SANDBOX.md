@@ -227,8 +227,10 @@ egress proxy still enforces scope: tools that do not honor `HTTP_PROXY`/SOCKS5
 strict proxy; use them for offline/local work or an explicitly authorized
 deployment. Chromium runs with `--no-sandbox` in this image because the worker
 has no setuid helper, same as the panel image. `bbot`'s cache is copied into
-the writable `/home/exec` tmpfs on first use; its tools directory is read-only
-and shared from `/opt/bbot-home/tools`.
+the writable `/home/exec` tmpfs on first use; its tools directory is a writable
+directory of symlinks into the read-only `/opt/bbot-home/tools`. `bbot`'s HTTP
+modules honor the worker proxy, while DNS/raw-socket modules may be blocked by
+the strict egress proxy.
 
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/safeguard-nmap](../cmd/safeguard-nmap), installed as `/usr/local/bin/nmap`). The
