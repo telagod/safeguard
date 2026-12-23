@@ -1494,9 +1494,36 @@ type intentItem struct {
 // parent_ids empty for a top-level brand-new direction; it falls back to the origin
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
+// isWaitPlaceholderIntent rejects intents whose only purpose is to record a
+// wait or blocker. Those belong in report_planning_wait; creating them as
+// worker intents makes a worker run a no-op and the planner loop forever.
+func isWaitPlaceholderIntent(it intentItem) bool {
+	if strings.TrimSpace(it.NotBefore) != "" {
+		return false // a scheduled future intent is real work
+	}
+	summary := strings.ToLower(strings.TrimSpace(it.Summary))
+	for _, phrase := range []string{
+		"等待 operator", "等待操作员", "等待 operator 补齐", "等待操作员补齐",
+		"waiting for operator", "wait for operator", "awaiting operator", "waiting on operator",
+		"waiting for the operator", "wait for the operator", "awaiting the operator", "waiting on the operator",
+		"等待前置条件", "等待前置输入", "waiting for prerequisite", "blocked on prerequisite",
+		"waiting for prerequisites", "blocked on prerequisites",
+		"登记阻塞等待", "仅登记阻塞", "blocker wait", "blocked wait", "register blocked wait",
+		"register a blocker", "register blocker",
+	} {
+		if strings.Contains(summary, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
+	}
+	if isWaitPlaceholderIntent(it) {
+		return 0, fmt.Errorf("waiting/blocker placeholder is not an executable intent; call report_planning_wait with existing prerequisite IDs (paused/future intents or confirmed blocked facts with evidence and revisit_condition) instead")
 	}
 	if err := t.checkClosedHypothesis(it); err != nil {
 		return 0, err

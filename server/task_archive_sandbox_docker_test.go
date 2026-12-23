@@ -293,7 +293,7 @@ func TestTaskArchiveSandboxDocker(t *testing.T) {
 				}
 				if _, err := client.Exec(s.ctx, task.ID, sandbox.ExecRequest{
 					Argv: []string{"cat", "result.txt"}, Workdir: "/workspace/i1", RunDir: "i1", PolicyRevision: rev,
-				}); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
+				}); !errors.Is(err, sandbox.ErrPolicyFenced) {
 					t.Fatalf("paused task retained lease: %v", err)
 				}
 				return rev

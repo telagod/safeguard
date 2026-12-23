@@ -138,7 +138,8 @@ func TestExecutionLeaseCompletionWhileResultInTransit(t *testing.T) {
 					if got.err != nil || got.res.Stdout != "ran:fixture" {
 						t.Fatal("lost a verified result", got.err)
 					}
-				} else if !errors.Is(got.err, ErrRunnerUnavailable) || got.res.Stdout != "" {
+				} else if got.res.Stdout != "" || !(errors.Is(got.err, ErrRunnerUnavailable) ||
+					((fault == "revoked" || fault == "policy rejected") && errors.Is(got.err, ErrPolicyFenced))) {
 					t.Fatal("rejected authorization or invalid response accepted", got.err)
 				}
 			})

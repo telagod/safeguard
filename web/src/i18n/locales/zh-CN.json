@@ -4164,5 +4164,8 @@
   "Force recover": "强制恢复",
   "Force recover task #{id}": "强制恢复任务 #{id}",
   "Force recover task #{id}?": "强制恢复任务 #{id}？",
-  "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.": "强制恢复会在未验证沙箱已停止的情况下清除“停止未确认”屏障。请仅在确认该任务的沙箱已不再运行后使用；残留 worker 可能与恢复后的任务重叠执行。"
+  "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.": "强制恢复会在未验证沙箱已停止的情况下清除“停止未确认”屏障。请仅在确认该任务的沙箱已不再运行后使用；残留 worker 可能与恢复后的任务重叠执行。",
+  "Quick actions": "快捷操作",
+  "Refresh failed": "刷新失败",
+  "Refreshing…": "刷新中…"
 }

@@ -454,6 +454,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	if m.pg != nil && s.ctx.Err() == nil && s.ownsDispatch() {
 		go s.watchUnconfirmedStops()
+		go s.watchSandboxRecovery()
 	}
 	s.startTaskArchiveWorker()
 	s.startOperationWorker()

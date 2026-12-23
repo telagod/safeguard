@@ -159,14 +159,14 @@ func TestStrictTicketBindsExactExecution(t *testing.T) {
 	} {
 		changed := original
 		mutate(&changed)
-		if err := send(changed); !errors.Is(err, ErrDockerUnavailable) {
+		if err := send(changed); !errors.Is(err, ErrPolicyFenced) {
 			t.Errorf("%s mismatch accepted: %v", label, err)
 		}
 	}
 	if err := send(original); err != nil {
 		t.Fatal("ticket rejected exact request", err)
 	}
-	if err := send(original); !errors.Is(err, ErrDockerUnavailable) {
+	if err := send(original); !errors.Is(err, ErrPolicyFenced) {
 		t.Fatal("reused ticket", err)
 	}
 }

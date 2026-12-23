@@ -96,6 +96,22 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		// Never include arbitrary gateway error pages or reflected request
 		// bodies in errors that may reach logs or the operator's console.
 		msg := http.StatusText(resp.StatusCode)
+		if code := runnerErrorCode(respRaw); code != "" {
+			switch code {
+			case "worker_retiring":
+				return errWorkerRetiring
+			case "policy_fenced":
+				return fmt.Errorf("%w: %s", ErrPolicyFenced, code)
+			case "lease_invalid", "admission_rejected", "untrusted_run", "bad_request":
+				return fmt.Errorf("%w: %s", ErrBadRequest, code)
+			case "docker_unavailable":
+				return fmt.Errorf("%w: %s", ErrDockerUnavailable, code)
+			case "proxy_blocked":
+				return fmt.Errorf("%w: %s", ErrProxyBlocked, code)
+			case "backend_error":
+				return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, code)
+			}
+		}
 		switch resp.StatusCode {
 		case http.StatusGone:
 			grant, renewal := reqBody.(leaseGrant)
@@ -127,6 +143,29 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		}
 	}
 	return nil
+}
+
+// runnerErrorCode extracts a stable error code from this runner's bounded JSON
+// error envelope. Arbitrary gateway pages or unknown codes are ignored so the
+// caller falls back to status-only classification.
+func runnerErrorCode(raw []byte) string {
+	if len(raw) == 0 || len(raw) > 16<<10 || !utf8.Valid(raw) {
+		return ""
+	}
+	var envelope struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || strings.TrimSpace(envelope.Error) == "" {
+		return ""
+	}
+	switch envelope.Code {
+	case "worker_retiring", "policy_fenced", "lease_invalid", "admission_rejected",
+		"untrusted_run", "bad_request", "docker_unavailable", "proxy_blocked", "backend_error":
+		return envelope.Code
+	default:
+		return ""
+	}
 }
 
 type proxyUpdateReceipt struct {

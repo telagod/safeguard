@@ -86,6 +86,10 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrPolicyFenced marks a request rejected by the runner's policy fence
+	// (stale revision, pending revocation, expired ticket). It is not a runner
+	// or Docker outage and must never pause a task as sandbox_unavailable.
+	ErrPolicyFenced = errors.New("sandbox policy fenced")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be

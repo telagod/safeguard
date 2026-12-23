@@ -337,3 +337,101 @@ func isEmptyPlanningRound(err error) bool {
 	var empty *PlanningNoProgressError
 	return errors.As(err, &empty)
 }
+
+func TestPlannerProgressAutoWaitsOnFutureIntent(t *testing.T) {
+	provider := &progressProbeProvider{response: func(call int, _ llm.CompletionRequest) (llm.Message, string, error) {
+		if call == 1 {
+			return progressTool("add_intent", map[string]any{
+				"summary":    "Scheduled fixture observation",
+				"not_before": time.Now().Add(time.Hour).Format(time.RFC3339),
+			}), "tool_use", nil
+		}
+		return progressText("Waiting for the scheduled observation."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, provider)
+	met, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("met=%v err=%v", met, err)
+	}
+	progress, err := s.PlanningProgress(t.Context())
+	if err != nil || progress.State != "waiting" {
+		t.Fatalf("progress=%+v err=%v", progress, err)
+	}
+	allowed, err := s.PlanningAllowed(t.Context(), time.Now().Add(2*time.Hour))
+	if err != nil || !allowed {
+		t.Fatalf("scheduled wait did not wake planning: allowed=%v err=%v", allowed, err)
+	}
+}
+
+func TestPlannerProgressAutoWaitsOnBlockedFact(t *testing.T) {
+	provider := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		return progressText("No executable work remains."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, provider)
+	if _, err := s.AddNode("fact", map[string]any{
+		"summary":           "Fixture B unavailable",
+		"outcome":           "blocked",
+		"evidence":          "fixture log: no B supplied",
+		"revisit_condition": "operator provides fixture B",
+	}, 0, "confirmed", "fixture", nil); err != nil {
+		t.Fatal(err)
+	}
+	met, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("met=%v err=%v", met, err)
+	}
+	progress, err := s.PlanningProgress(t.Context())
+	if err != nil || progress.State != "waiting" {
+		t.Fatalf("progress=%+v err=%v", progress, err)
+	}
+}
+
+func TestPlannerRejectsWaitPlaceholderIntent(t *testing.T) {
+	for _, summary := range []string{
+		"等待 operator 提供目标",
+		"serves goal #1：登记阻塞等待",
+		"waiting for operator input",
+		"blocked on prerequisite",
+	} {
+		if !isWaitPlaceholderIntent(intentItem{Summary: summary}) {
+			t.Fatalf("wait placeholder not detected: %q", summary)
+		}
+	}
+	if isWaitPlaceholderIntent(intentItem{Summary: "Compare supplied records"}) {
+		t.Fatal("ordinary intent classified as wait placeholder")
+	}
+	if isWaitPlaceholderIntent(intentItem{
+		Summary:   "等待 operator 批准后执行回归核查",
+		NotBefore: time.Now().Add(time.Hour).Format(time.RFC3339),
+	}) {
+		t.Fatal("scheduled future intent classified as wait placeholder")
+	}
+
+	provider := &progressProbeProvider{response: func(call int, _ llm.CompletionRequest) (llm.Message, string, error) {
+		if call == 1 {
+			return progressTool("add_intent", map[string]any{"summary": "等待 operator 提供目标"}), "tool_use", nil
+		}
+		return progressText("Waiting for operator input."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, provider)
+	if _, err := s.AddNode("fact", map[string]any{
+		"summary":           "No in-scope target",
+		"outcome":           "blocked",
+		"evidence":          "asset count is zero",
+		"revisit_condition": "operator provides a target",
+	}, 0, "confirmed", "fixture", nil); err != nil {
+		t.Fatal(err)
+	}
+	met, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
+	if err != nil || met {
+		t.Fatalf("met=%v err=%v", met, err)
+	}
+	ready, err := s.ReadyFrontier(10)
+	if err != nil || len(ready) != 0 {
+		t.Fatalf("wait placeholder created runnable intent: ready=%v err=%v", ready, err)
+	}
+	progress, err := s.PlanningProgress(t.Context())
+	if err != nil || progress.State != "waiting" {
+		t.Fatalf("progress=%+v err=%v", progress, err)
+	}
+}

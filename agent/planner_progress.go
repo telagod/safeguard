@@ -236,6 +236,26 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		}
 		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
+	// A planner that scheduled future work but did not also call
+	// report_planning_wait still registered a real prerequisite. Treat the
+	// newly added future intents as an implicit wait instead of stalling.
+	if after.MaxNodeID > before.MaxNodeID {
+		if ids, err := ts.OpenFutureIntentIDsAfter(ctx, before.MaxNodeID); err == nil && len(ids) > 0 {
+			reason := "Planner scheduled future work; waiting for its not_before time"
+			if next, err := ts.ValidatePlanningWait(ctx, ids, reason, time.Now()); err == nil {
+				return ts.SavePlanningProgress(ctx, after, "waiting", reason, &next)
+			}
+		}
+	}
+	// Confirmed blocked facts with evidence and a revisit condition are valid
+	// prerequisites. When no runnable work remains, park the task as waiting
+	// rather than burning the no-progress breaker on an operator-blocked task.
+	if ids, err := ts.RecentBlockedFactIDs(ctx, 8); err == nil && len(ids) > 0 {
+		reason := "All remaining work is blocked by confirmed prerequisites; waiting for operator input or changed conditions"
+		if next, err := ts.ValidatePlanningWait(ctx, ids, reason, time.Now()); err == nil {
+			return ts.SavePlanningProgress(ctx, after, "waiting", reason, &next)
+		}
+	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
@@ -254,6 +274,7 @@ Large-graph planning contract:
 - Open goals take precedence over recent met goals. Use list_goals pagination when open_goals_total exceeds the visible list.
 - planning_continuations and list_planning_continuations search old checkpoints and blocker facts beyond recent windows. Read node_detail and validate current relevance before continuing; a candidate is not permission to repeat work.
 - Round acceptance: when an unmet goal has no ready/running work, dispatch useful authorized non-duplicate work or call report_planning_wait with existing prerequisite IDs. A normal response alone is not progress. Never duplicate paused or scheduled work to satisfy a dispatch count.
+- Waiting is not an intent: an intent must be an executable action for a worker. Never call add_intent with a summary that only waits for the operator, registers a blocker, or asks for prerequisites; such placeholders are rejected. If the only remaining step is to wait for operator input, a paused/future intent, or a confirmed blocked fact with evidence and revisit_condition, call report_planning_wait citing those IDs.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
 `

@@ -272,7 +272,14 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, release, err := rs.admit(r, taskID, req.PolicyRevision, digest)
 	if err != nil {
-		writeRunnerErr(w, http.StatusConflict, err.Error())
+		switch {
+		case errors.Is(err, errWorkerRetiring):
+			writeRunnerErrCode(w, http.StatusTooEarly, "worker_retiring", err.Error())
+		case errors.Is(err, errPolicyFenced):
+			writeRunnerErrCode(w, http.StatusConflict, "policy_fenced", err.Error())
+		default:
+			writeRunnerErrCode(w, http.StatusConflict, "admission_rejected", "execution admission rejected")
+		}
 		return
 	}
 	defer release()
@@ -291,7 +298,7 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	defer boundRunnerReply(ctx, w)()
 	if !rs.resultAllowed(ctx, r, taskID) {
 		release()
-		writeRunnerErr(w, http.StatusConflict, "execution lease expired or revoked")
+		writeRunnerErrCode(w, http.StatusConflict, "policy_fenced", "execution lease expired or revoked")
 		return
 	}
 	if err != nil {
@@ -299,7 +306,7 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rs.isolation == ModeRequired && res.ExitCode == 125 && strings.HasPrefix(res.Stderr, "run isolation unavailable:") {
-		writeRunnerErr(w, http.StatusConflict, "worker could not enforce run isolation")
+		writeRunnerErrCode(w, http.StatusConflict, "untrusted_run", "worker could not enforce run isolation")
 		return
 	}
 	writeRunnerJSON(w, http.StatusOK, res)
@@ -343,20 +350,20 @@ func (rs *RunnerServer) writeBackendErr(w http.ResponseWriter, taskID string, er
 		} else {
 			log.Print("[runner] run directory verification failed")
 		}
-		writeRunnerErr(w, http.StatusConflict, errUntrustedRun.Error())
+		writeRunnerErrCode(w, http.StatusConflict, "untrusted_run", errUntrustedRun.Error())
 	case errors.Is(err, ErrBadRequest):
-		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		writeRunnerErrCode(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, ErrNotFound):
-		writeRunnerErr(w, http.StatusNotFound, err.Error())
+		writeRunnerErrCode(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrDockerUnavailable):
-		writeRunnerErr(w, http.StatusConflict, err.Error())
+		writeRunnerErrCode(w, http.StatusConflict, "docker_unavailable", err.Error())
 	case errors.Is(err, ErrProxyBlocked):
-		writeRunnerErr(w, http.StatusBadGateway, err.Error())
+		writeRunnerErrCode(w, http.StatusBadGateway, "proxy_blocked", err.Error())
 	default:
 		// A runtime or filesystem error can contain request data, paths
 		// or credentials. Keep the error category, never its raw body.
 		log.Printf("[runner] backend operation failed (%T)", err)
-		writeRunnerErr(w, http.StatusInternalServerError, "runner backend operation failed")
+		writeRunnerErrCode(w, http.StatusInternalServerError, "backend_error", "runner backend operation failed")
 	}
 }
 
@@ -393,5 +400,16 @@ func writeRunnerJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeRunnerErr(w http.ResponseWriter, code int, msg string) {
-	writeRunnerJSON(w, code, map[string]string{"error": msg})
+	writeRunnerErrCode(w, code, "", msg)
+}
+
+// writeRunnerErrCode adds a stable machine-readable category to the bounded
+// JSON error envelope. The panel uses it to distinguish a retiring worker or a
+// policy fence from a real Docker outage without trusting arbitrary bodies.
+func writeRunnerErrCode(w http.ResponseWriter, code int, errCode, msg string) {
+	payload := map[string]string{"error": msg}
+	if errCode != "" {
+		payload["code"] = errCode
+	}
+	writeRunnerJSON(w, code, payload)
 }

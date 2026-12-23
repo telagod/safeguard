@@ -60,25 +60,30 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	if err := ctx.Err(); err != nil {
 		return sandbox.MCPResponse{}, err
 	}
-	info, rev, err := agent.SandboxDispatchInfo(ctx)
-	if err != nil {
-		return sandbox.MCPResponse{}, err
+	for attempt := 0; ; attempt++ {
+		info, rev, err := agent.SandboxDispatchInfo(ctx)
+		if err != nil {
+			return sandbox.MCPResponse{}, err
+		}
+		req.PolicyRevision = rev
+		req.Server, req.TimeoutMS = c.name, c.timeout
+		req.ScopeDomains, req.ScopeCIDRs = info.ScopeDomains, info.ScopeCIDRs
+		req.AllowPublicEgress, req.DenyRules = info.AllowPublicEgress, info.DenyRules
+		out, err := c.runner.MCP(ctx, c.taskID, req)
+		if err != nil && attempt == 0 && ctx.Err() == nil && errors.Is(err, sandbox.ErrPolicyFenced) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		if sandbox.IsUnavailable(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && c.onUnavailable != nil {
+			c.onUnavailable(c.taskID, err)
+		}
+		if err == nil && out.Error != "" {
+			err = fmt.Errorf("MCP: %s", out.Error)
+		}
+		return out, err
 	}
-	req.PolicyRevision = rev
-	req.Server, req.TimeoutMS = c.name, c.timeout
-	req.ScopeDomains, req.ScopeCIDRs = info.ScopeDomains, info.ScopeCIDRs
-	req.AllowPublicEgress, req.DenyRules = info.AllowPublicEgress, info.DenyRules
-	out, err := c.runner.MCP(ctx, c.taskID, req)
-	if ctx.Err() != nil {
-		return out, ctx.Err()
-	}
-	if sandbox.IsUnavailable(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && c.onUnavailable != nil {
-		c.onUnavailable(c.taskID, err)
-	}
-	if err == nil && out.Error != "" {
-		err = fmt.Errorf("MCP: %s", out.Error)
-	}
-	return out, err
 }
 
 func (c *taskMCPClient) Tools(ctx context.Context) ([]actool.CoreTool, error) {

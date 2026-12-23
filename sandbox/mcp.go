@@ -136,7 +136,14 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, release, err := rs.admit(r, taskID, req.PolicyRevision, "")
 	if err != nil {
-		writeRunnerErr(w, http.StatusConflict, err.Error())
+		switch {
+		case errors.Is(err, errWorkerRetiring):
+			writeRunnerErrCode(w, http.StatusTooEarly, "worker_retiring", err.Error())
+		case errors.Is(err, errPolicyFenced):
+			writeRunnerErrCode(w, http.StatusConflict, "policy_fenced", err.Error())
+		default:
+			writeRunnerErrCode(w, http.StatusConflict, "admission_rejected", "execution admission rejected")
+		}
 		return
 	}
 	defer release()
@@ -144,7 +151,7 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 	defer boundRunnerReply(ctx, w)()
 	if !rs.resultAllowed(ctx, r, taskID) {
 		release()
-		writeRunnerErr(w, http.StatusConflict, "execution lease expired or revoked")
+		writeRunnerErrCode(w, http.StatusConflict, "policy_fenced", "execution lease expired or revoked")
 		return
 	}
 	// A request deadline is not a runner outage. Preserve any session reset,

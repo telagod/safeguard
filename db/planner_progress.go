@@ -30,6 +30,7 @@ type PlanningSnapshot struct {
 	Ready       int    `json:"ready"`
 	Running     int    `json:"running"`
 	Done        int    `json:"done"`
+	MaxNodeID   int64  `json:"max_node_id"`
 	Fingerprint string `json:"fingerprint"`
 }
 
@@ -40,6 +41,7 @@ func (s *ExplorationStore) PlanningSnapshot(ctx context.Context) (PlanningSnapsh
         count(*) FILTER(WHERE kind='intent' AND state='open' AND `+intentReadySQL+`),
         count(*) FILTER(WHERE kind='intent' AND state='running'),
         count(*) FILTER(WHERE kind='intent' AND state='done'),
+        COALESCE(max(id),0),
         md5(COALESCE(string_agg(id::text||':'||kind||':'||state||':'||md5(payload::text)||':'||COALESCE(blocked_reason,''),'|' ORDER BY id)
             FILTER(WHERE COALESCE(origin,'')<>'planner' OR (kind='intent' AND state<>'open')),'')
           ||COALESCE((SELECT goal||description||COALESCE(active_llm_profile_id::text,'')||llm_chain_revision::text FROM tasks WHERE exploration_id=$1),'')
@@ -49,8 +51,62 @@ func (s *ExplorationStore) PlanningSnapshot(ctx context.Context) (PlanningSnapsh
  ||'|assets:'||COALESCE((SELECT count(*)::text FROM tasks t JOIN assets a ON a.task_ids @> ARRAY[t.id] WHERE t.exploration_id=$1),'')
  ||'|links:'||COALESCE((SELECT count(*)::text||':'||COALESCE(max(l.updated_at)::text,'') FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1),''))
         FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('goal','intent','fact','finding','hint')`, s.expID).
-		Scan(&out.OpenGoals, &out.Ready, &out.Running, &out.Done, &out.Fingerprint)
+		Scan(&out.OpenGoals, &out.Ready, &out.Running, &out.Done, &out.MaxNodeID, &out.Fingerprint)
 	return out, err
+}
+
+// OpenFutureIntentIDsAfter returns planner-created open intents with a valid
+// future not_before that were added after the given node id. The planner uses
+// these as an implicit wait when it scheduled work instead of calling
+// report_planning_wait explicitly.
+func (s *ExplorationStore) OpenFutureIntentIDsAfter(ctx context.Context, afterID int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM exploration_nodes
+        WHERE exploration_id=$1 AND kind='intent' AND state='open' AND id>$2
+          AND COALESCE(origin,'')='planner'
+          AND payload ? 'not_before'
+          AND NOT (`+intentReadySQL+`)
+        ORDER BY id LIMIT 32`, s.expID, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// RecentBlockedFactIDs returns confirmed blocked facts with evidence and a
+// revisit condition. They are valid wait prerequisites when no runnable work
+// remains.
+func (s *ExplorationStore) RecentBlockedFactIDs(ctx context.Context, limit int) ([]int64, error) {
+	if limit <= 0 || limit > 32 {
+		limit = 8
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM exploration_nodes
+        WHERE exploration_id=$1 AND kind='fact' AND state='confirmed'
+          AND payload->>'outcome'='blocked'
+          AND COALESCE(payload->>'revisit_condition','')<>''
+          AND COALESCE(payload->>'evidence','')<>''
+        ORDER BY id DESC LIMIT $2`, s.expID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 type PlanningProgress struct {

@@ -445,7 +445,7 @@ func TestKubeSandboxE2E(t *testing.T) {
 		}
 		select {
 		case err := <-done:
-			if !errors.Is(err, ErrDockerUnavailable) {
+			if !errors.Is(err, ErrPolicyFenced) && !errors.Is(err, errLeaseRetired) {
 				t.Fatalf("killed call returned without a lease conflict: %v", err)
 			}
 		case <-time.After(30 * time.Second):
@@ -477,7 +477,7 @@ func TestKubeSandboxE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 		revision = 2
-		if _, err := grant(1); !errors.Is(err, ErrDockerUnavailable) {
+		if _, err := grant(1); !errors.Is(err, ErrPolicyFenced) {
 			t.Fatalf("old revision accepted before restart: %v", err)
 		}
 		if r := sh(t, "cat sub/f.txt"); r.Stdout != "persisted\n" || r.ExitCode != 0 {
@@ -500,11 +500,11 @@ func TestKubeSandboxE2E(t *testing.T) {
 		if name, err := kubectl("get", "pod", before, "--ignore-not-found", "-o", "name"); err != nil || name != "" {
 			t.Fatalf("unleased worker after restart: %q %v", name, err)
 		}
-		if _, err := grant(1); !errors.Is(err, ErrDockerUnavailable) {
+		if _, err := grant(1); !errors.Is(err, ErrPolicyFenced) {
 			t.Fatalf("restart lost durable revocation: %v", err)
 		}
 		req := request(revision)
-		if err := c.doJSON(context.WithValue(ctx, executionTicketKey{}, old.Ticket), http.MethodPost, "/v2/tasks/"+taskID+"/exec", req, nil); !errors.Is(err, ErrDockerUnavailable) {
+		if err := c.doJSON(context.WithValue(ctx, executionTicketKey{}, old.Ticket), http.MethodPost, "/v2/tasks/"+taskID+"/exec", req, nil); !errors.Is(err, ErrPolicyFenced) {
 			t.Fatalf("pre-restart ticket accepted: %v", err)
 		}
 		if r := run(t, req); r.ExitCode != 0 || r.Stdout != "persisted\n" {

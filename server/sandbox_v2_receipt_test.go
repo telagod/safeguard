@@ -184,7 +184,7 @@ func TestSandboxV2ReceiptAcrossPauseAndRestart(t *testing.T) {
 				runner.Store(restart())
 				return nil
 			})
-			if _, err := late.Exec(ctx, task.ID, probe); !errors.Is(err, sandbox.ErrRunnerUnavailable) ||
+			if _, err := late.Exec(ctx, task.ID, probe); !errors.Is(err, sandbox.ErrPolicyFenced) ||
 				leases.Load() != 2 || blocked.Load() != 1 {
 				t.Fatal("runner restart lost the revocation fence", err)
 			}
@@ -206,7 +206,7 @@ func TestSandboxV2ReceiptAcrossPauseAndRestart(t *testing.T) {
 				if ok, err := pg.PausedSandboxReceipt(ctx, id); ok || !errors.Is(err, db.ErrSandboxRevocationPending) {
 					t.Fatal("unconfirmed cleanup was recorded as complete", err)
 				}
-				if _, err := active.Exec(ctx, task.ID, probe); !errors.Is(err, sandbox.ErrRunnerUnavailable) || leases.Load() != 2 {
+				if _, err := active.Exec(ctx, task.ID, probe); !errors.Is(err, sandbox.ErrPolicyFenced) || leases.Load() != 2 {
 					t.Fatal("retired revision reached the wire", err)
 				}
 			}

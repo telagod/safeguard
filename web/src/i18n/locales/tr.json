@@ -4164,5 +4164,8 @@
   "Force recover": "Force recover",
   "Force recover task #{id}": "Force recover task #{id}",
   "Force recover task #{id}?": "Force recover task #{id}?",
-  "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.": "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work."
+  "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.": "Force recovery clears the unconfirmed stop barrier without a verified sandbox stop. Only use it after confirming the task's sandbox is no longer running; a surviving worker could overlap with resumed work.",
+  "Quick actions": "Hızlı işlemler",
+  "Refresh failed": "Yenileme başarısız",
+  "Refreshing…": "Yenileniyor…"
 }

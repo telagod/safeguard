@@ -189,39 +189,48 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
-	info, revision, scopeErr := SandboxDispatchInfo(ctx)
-	if scopeErr != nil {
-		return sandbox.ExecResponse{}, scopeErr
-	}
-	if err := CheckProxyIsolation(ctx); err != nil {
-		return sandbox.ExecResponse{}, err
-	}
-	if ex.Runner == nil {
-		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
-		if ex.OnUnavailable != nil {
+	for attempt := 0; ; attempt++ {
+		info, revision, scopeErr := SandboxDispatchInfo(ctx)
+		if scopeErr != nil {
+			return sandbox.ExecResponse{}, scopeErr
+		}
+		if err := CheckProxyIsolation(ctx); err != nil {
+			return sandbox.ExecResponse{}, err
+		}
+		if ex.Runner == nil {
+			err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
+			if ex.OnUnavailable != nil {
+				ex.OnUnavailable(info.TaskID, err)
+			}
+			return sandbox.ExecResponse{}, err
+		}
+		req := sandbox.ExecRequest{
+			PolicyRevision:    revision,
+			RunDir:            info.RunDir,
+			Argv:              argv,
+			Workdir:           containerWorkdir(info.TaskDir, workingDir),
+			TimeoutMS:         timeoutMS,
+			Env:               sandbox.FilterPanelEnv(env),
+			ScopeDomains:      info.ScopeDomains,
+			ScopeCIDRs:        info.ScopeCIDRs,
+			AllowPublicEgress: info.AllowPublicEgress,
+			DenyRules:         info.DenyRules,
+		}
+		resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
+		// A stale policy revision can race with a scope edit or a pause. The
+		// request was rejected at admission before execution, so one retry with
+		// a freshly acquired revision is safe. Never retry a command that may
+		// already have run.
+		if err != nil && attempt == 0 && ctx.Err() == nil && errors.Is(err, sandbox.ErrPolicyFenced) {
+			continue
+		}
+		// A run deadline or task cancellation says nothing about runner health.
+		// Keep this guard even for runner implementations that wrap cancellation.
+		if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
 			ex.OnUnavailable(info.TaskID, err)
 		}
-		return sandbox.ExecResponse{}, err
+		return resp, err
 	}
-	req := sandbox.ExecRequest{
-		PolicyRevision:    revision,
-		RunDir:            info.RunDir,
-		Argv:              argv,
-		Workdir:           containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:         timeoutMS,
-		Env:               sandbox.FilterPanelEnv(env),
-		ScopeDomains:      info.ScopeDomains,
-		ScopeCIDRs:        info.ScopeCIDRs,
-		AllowPublicEgress: info.AllowPublicEgress,
-		DenyRules:         info.DenyRules,
-	}
-	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
-	// A run deadline or task cancellation says nothing about runner health.
-	// Keep this guard even for runner implementations that wrap cancellation.
-	if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
-		ex.OnUnavailable(info.TaskID, err)
-	}
-	return resp, err
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through

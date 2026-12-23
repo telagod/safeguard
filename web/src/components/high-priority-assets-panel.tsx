@@ -67,7 +67,7 @@ export function HighPriorityAssetsPanel({
         </div>
       );
     return (
-      <div className="divide-y rounded-md border">
+      <div className="divide-y divide-border/50 overflow-hidden rounded-lg border border-border/50">
         {assets.slice(0, 6).map((a) => {
           const tier = priorityTierForScore(a.priority_tier, a.triage_score);
           const cat = surfaceCategoryMeta(a.triage_category);
@@ -118,10 +118,13 @@ export function HighPriorityAssetsPanel({
   }
 
   return (
-    <Card className="min-w-0 gap-3 rounded-lg p-4">
+    <Card className="min-w-0 gap-2 rounded-xl border border-border/60 bg-card p-3 shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <h2 className="font-semibold text-sm">{t("High-priority assets to inspect")}</h2>
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 ring-1 ring-amber-500/20 dark:text-amber-400">
+            <ShieldAlertIcon className="size-4" />
+          </span>
+          <h2 className="font-semibold text-[13px]">{t("High-priority assets to inspect")}</h2>
           <Popover>
             <PopoverTrigger asChild>
               <Button

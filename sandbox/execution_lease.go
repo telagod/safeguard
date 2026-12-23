@@ -80,6 +80,11 @@ type leaseCompletion struct {
 
 var errLeaseCompleted = errors.New("execution completed before renewal")
 
+// errPolicyFenced marks a request rejected because the consumer's policy
+// revision is stale or a revocation is pending. It is distinct from a worker
+// retirement, which is retryable, and from a Docker outage.
+var errPolicyFenced = errors.New("consumer fenced")
+
 type executionLease struct {
 	leaseGrant
 	expires, hardStop time.Time
@@ -132,7 +137,7 @@ func (rs *RunnerServer) handleLease(w http.ResponseWriter, r *http.Request) {
 	if ValidateTaskID(id) != nil || !readRunnerJSON(w, r, 4096, &in) ||
 		!validExecutionDigest(rs.isolation, in.RequestDigest) || in.Consumer != id || in.Revision <= 0 || in.Protocol != protocolForIsolation(rs.isolation) || in.Isolation != rs.isolation || rs.isolation == "" ||
 		(in.Operation != "exec" && (in.Operation != "mcp" || rs.isolation != IsolationShared)) {
-		writeRunnerErr(w, http.StatusConflict, "incompatible execution policy or lease request")
+		writeRunnerErrCode(w, http.StatusConflict, "lease_invalid", "incompatible execution policy or lease request")
 		return
 	}
 	out, err := rs.grantLease(in)
@@ -140,15 +145,16 @@ func (rs *RunnerServer) handleLease(w http.ResponseWriter, r *http.Request) {
 		writeRunnerJSON(w, http.StatusGone, leaseCompletion{Completed: in})
 		return
 	}
-	if errors.Is(err, errWorkerRetiring) {
-		writeRunnerErr(w, http.StatusTooEarly, err.Error())
-		return
+	switch {
+	case errors.Is(err, errWorkerRetiring):
+		writeRunnerErrCode(w, http.StatusTooEarly, "worker_retiring", err.Error())
+	case errors.Is(err, errPolicyFenced):
+		writeRunnerErrCode(w, http.StatusConflict, "policy_fenced", err.Error())
+	case err != nil:
+		writeRunnerErrCode(w, http.StatusConflict, "lease_invalid", "lease request rejected")
+	default:
+		writeRunnerJSON(w, http.StatusOK, out)
 	}
-	if err != nil {
-		writeRunnerErr(w, http.StatusConflict, err.Error())
-		return
-	}
-	writeRunnerJSON(w, http.StatusOK, out)
 }
 
 func (rs *RunnerServer) grantLease(in leaseGrant) (leaseGrant, error) {
@@ -156,11 +162,14 @@ func (rs *RunnerServer) grantLease(in leaseGrant) (leaseGrant, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := time.Now()
-	if f.reaping && in.Ticket == "" && !f.pending {
-		return leaseGrant{}, errWorkerRetiring
+	if f.pending || in.Revision < f.minimum {
+		return leaseGrant{}, fmt.Errorf("%w: policy revision pending or superseded", errPolicyFenced)
 	}
-	if f.pending || f.draining || in.Revision < f.minimum {
-		return leaseGrant{}, errors.New("consumer fenced")
+	// A retiring/draining worker is a normal lifecycle state. Return the
+	// retryable TooEarly signal for both new leases and renewals so the panel
+	// waits for cleanup instead of treating this as a Docker outage.
+	if f.draining || f.reaping || f.retiring {
+		return leaseGrant{}, errWorkerRetiring
 	}
 	if in.Ticket != "" {
 		// A renewal can extend only a live handler. Neither an unused ticket
@@ -181,23 +190,26 @@ func (rs *RunnerServer) grantLease(in leaseGrant) (leaseGrant, error) {
 			}
 		}
 		if l == nil || l.call == nil || !now.Before(l.expires) || !now.Before(l.hardStop) {
-			return leaseGrant{}, errors.New("execution lease no longer active")
+			return leaseGrant{}, fmt.Errorf("%w: execution lease no longer active", errPolicyFenced)
 		}
 		expected := l.leaseGrant
 		expected.Sequence++
 		if in != expected {
-			return leaseGrant{}, errors.New("execution lease mismatch")
+			return leaseGrant{}, fmt.Errorf("%w: execution lease mismatch", errPolicyFenced)
 		}
 		l.Sequence = in.Sequence
 		l.expires = earlier(now.Add(leaseTTL), l.hardStop)
 		l.timer.Reset(time.Until(l.expires))
 		return l.leaseGrant, nil
 	}
-	if !f.retiring && !f.rotateAt.IsZero() && !now.Before(f.rotateAt) {
+	if !f.rotateAt.IsZero() && !now.Before(f.rotateAt) {
 		return leaseGrant{}, errWorkerRetiring
 	}
-	if f.retiring || in.Sequence != 0 || len(f.tickets) >= maxExecutionLeases {
-		return leaseGrant{}, errors.New("consumer retiring or lease limit reached")
+	if in.Sequence != 0 {
+		return leaseGrant{}, fmt.Errorf("%w: missing execution ticket", errPolicyFenced)
+	}
+	if len(f.tickets) >= maxExecutionLeases {
+		return leaseGrant{}, errWorkerRetiring
 	}
 	if f.tickets == nil {
 		f.tickets = make(map[string]*executionLease)

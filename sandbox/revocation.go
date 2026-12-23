@@ -163,8 +163,11 @@ func (rs *RunnerServer) startCall(ctx context.Context, id string, revision int64
 	f := rs.fence(id)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.pending || f.draining || f.retiring || revision < f.minimum {
-		return nil, nil, errors.New("policy was revoked")
+	if f.pending || revision < f.minimum {
+		return nil, nil, fmt.Errorf("%w: policy was revoked", errPolicyFenced)
+	}
+	if f.draining || f.retiring {
+		return nil, nil, errWorkerRetiring
 	}
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
@@ -172,7 +175,7 @@ func (rs *RunnerServer) startCall(ctx context.Context, id string, revision int64
 	if rs.isolation != "" {
 		if err := rs.bindLeaseLocked(f, id, revision, op, ticket, digest, c); err != nil {
 			cancel()
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("%w: %v", errPolicyFenced, err)
 		}
 		if rs.isolation == ModeRequired && op == "exec" {
 			c.queueFence, c.ticket = f, ticket

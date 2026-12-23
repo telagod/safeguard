@@ -762,7 +762,7 @@ func TestKubeFencingRevocationCancelsWaitingLease(t *testing.T) {
 	if _, err := c.Revoke(ctx, "7", 2); err != nil {
 		t.Fatal("revocation could not drain the queued call", err)
 	}
-	if err := <-done; !errors.Is(err, ErrDockerUnavailable) {
+	if err := <-done; !errors.Is(err, ErrPolicyFenced) {
 		t.Fatal("revoked worker request was not rejected", err)
 	}
 	release()
@@ -774,7 +774,7 @@ func TestKubeFencingRevocationCancelsWaitingLease(t *testing.T) {
 		t.Fatal("revocation left an admission or an unused ticket active")
 	}
 	oldCtx := context.WithValue(ctx, executionTicketKey{}, unused.Ticket)
-	if err := c.doJSON(oldCtx, http.MethodPost, "/v2/tasks/7/exec", req, nil); !errors.Is(err, ErrDockerUnavailable) {
+	if err := c.doJSON(oldCtx, http.MethodPost, "/v2/tasks/7/exec", req, nil); !errors.Is(err, ErrPolicyFenced) {
 		t.Fatal("revoked unused ticket admitted", err)
 	}
 	// A missing workspace would also produce HTTP 409. Verify the stale

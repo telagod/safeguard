@@ -150,7 +150,9 @@ def queue(browser):
     assert ("assets/categories", {"view": ["summary"]}) in fixture.calls
     assert ("exploration/findings", {"view": ["summary"]}) in fixture.calls
     assert ("tasks", {"view": ["summary"]}) in fixture.calls
-    for endpoint in ["intercept/pending", "target-gate/posture", "activity", "settings", "stats", "traffic"]:
+    # The workbench health column intentionally loads activity/system metrics.
+    # The full pending list and target-gate posture remain off the dashboard.
+    for endpoint in ["intercept/pending", "target-gate/posture"]:
         assert not fixture.counts()[endpoint], endpoint
     visit(page, "/system/intercept/approvals")
     expect(page.locator("h1")).to_contain_text("Approval records")

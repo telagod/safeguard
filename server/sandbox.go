@@ -387,6 +387,13 @@ func emptyEgressScopeWarning(pg *db.DB, tid int64, info agent.SandboxRunInfo) st
 // runner or proxy pool) once the platform is healthy again. Operator pauses
 // carry a different pause_cause and are never touched.
 func (s *Server) autoResumeInterruptedTasks() {
+	s.autoResumeInterruptedTasksThrottled(nil)
+}
+
+// autoResumeInterruptedTasksThrottled is the runtime watcher variant. A task
+// that fails to resume (for example while cleanup is still unconfirmed) is not
+// retried more than once every two minutes.
+func (s *Server) autoResumeInterruptedTasksThrottled(lastAttempt map[int64]time.Time) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
 	}
@@ -397,8 +404,17 @@ func (s *Server) autoResumeInterruptedTasks() {
 			continue
 		}
 		for _, id := range ids {
+			if lastAttempt != nil {
+				if last, ok := lastAttempt[id]; ok && time.Since(last) < 2*time.Minute {
+					continue
+				}
+				lastAttempt[id] = time.Now()
+			}
 			task, ok := s.m.Task(strconv.FormatInt(id, 10))
 			if !ok {
+				continue
+			}
+			if s.engine.StopUnconfirmed(task.ID) || s.engine.IsDeleting(task.ID) {
 				continue
 			}
 			if _, err := s.applyTaskControlWithCause(task, "resume", nil); err != nil {
@@ -406,6 +422,35 @@ func (s *Server) autoResumeInterruptedTasks() {
 				continue
 			}
 			log.Printf("[engine] auto-resumed task %d after %s recovery", id, cause)
+		}
+	}
+}
+
+// watchSandboxRecovery periodically resumes outage-paused tasks once the
+// runner reports a healthy Docker backend. Startup recovery alone left tasks
+// paused forever after a transient runner restart or retirement race.
+func (s *Server) watchSandboxRecovery() {
+	if s == nil || s.m == nil || s.m.pg == nil || s.ctx == nil {
+		return
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	lastAttempt := map[int64]time.Time{}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			if s.ctx.Err() != nil || !s.ownsDispatch() || s.sandboxMode != sandbox.ModeRequired || s.sandboxClient == nil {
+				continue
+			}
+			hctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+			h, err := s.sandboxClient.Health(hctx)
+			cancel()
+			if err != nil || !h.OK || !h.Docker {
+				continue
+			}
+			s.autoResumeInterruptedTasksThrottled(lastAttempt)
 		}
 	}
 }
