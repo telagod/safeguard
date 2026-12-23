@@ -74,6 +74,9 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
   const href = `/function/tasks/detail?id=${encodeURIComponent(task.id)}`;
   const name = task.name?.trim() ? task.name : task.description || task.id;
   const needsReview = Boolean(task.initialization_requires_review) || task.settlement_requires_review;
+  const taskMeta = statusMeta("task", task.status);
+  const engineMeta = task.engine_mode ? statusMeta("engine", task.engine_mode) : null;
+  const showEngine = engineMeta !== null && engineMeta.label !== taskMeta.label;
   const status = <StatusBadge domain="task" value={task.status} className="shrink-0" />;
   if (compact) {
     return (
@@ -111,7 +114,7 @@ export function TaskRow({ task, compact = false }: { task: TaskPreview; compact?
         <span className="max-w-32 truncate font-mono" title={task.id}>
           #{task.id}
         </span>
-        {task.engine_mode && (
+        {showEngine && task.engine_mode && (
           <StatusBadge domain="engine" value={task.engine_mode} className="border-0 bg-transparent px-0 py-0" dot />
         )}
         {!!task.goals_total && (
