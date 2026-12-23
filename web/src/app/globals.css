@@ -92,6 +92,8 @@ These serve as the fallback; there is no separate default.css file. */
   --font-mono: var(--font-geist-mono);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
+  --surface-sunken: oklch(0.97 0 0);
+  --surface-header: oklch(1 0 0 / 85%);
 }
 
 .dark {
@@ -126,6 +128,8 @@ These serve as the fallback; there is no separate default.css file. */
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+  --surface-sunken: oklch(0.17 0 0);
+  --surface-header: oklch(0.145 0 0 / 85%);
 }
 
 @layer base {
@@ -143,6 +147,27 @@ These serve as the fallback; there is no separate default.css file. */
 }
 
 @layer utilities {
+  .sg-panel {
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+  }
+
+  .sg-dot-grid {
+    background-image: radial-gradient(color-mix(in oklch, var(--foreground) 10%, transparent) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  .cv-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+  }
+
+  .cv-row-sm {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 34px;
+  }
+
   [data-theme-preset]:not([data-theme-preset="default"]) .shadow-2xs {
     box-shadow: var(--shadow-2xs);
   }
@@ -175,59 +200,29 @@ These serve as the fallback; there is no separate default.css file. */
     box-shadow: var(--shadow-2xl);
   }
 
-  html[data-font="inter"] body {
-    --font-sans: var(--font-inter);
-  }
-  html[data-font="notoSans"] body {
-    --font-sans: var(--font-noto-sans);
-  }
-  html[data-font="nunitoSans"] body {
-    --font-sans: var(--font-nunito-sans);
-  }
-  html[data-font="figtree"] body {
-    --font-sans: var(--font-figtree);
-  }
-  html[data-font="roboto"] body {
-    --font-sans: var(--font-roboto);
-  }
-  html[data-font="geist"] body {
+  html[data-font="geist"] body,
+  html[data-font="inter"] body,
+  html[data-font="notoSans"] body,
+  html[data-font="nunitoSans"] body,
+  html[data-font="figtree"] body,
+  html[data-font="roboto"] body,
+  html[data-font="raleway"] body,
+  html[data-font="dmSans"] body,
+  html[data-font="publicSans"] body,
+  html[data-font="outfit"] body,
+  html[data-font="notoSerif"] body,
+  html[data-font="robotoSlab"] body,
+  html[data-font="merriweather"] body,
+  html[data-font="lora"] body,
+  html[data-font="playfairDisplay"] body {
     --font-sans: var(--font-geist);
   }
-  html[data-font="raleway"] body {
-    --font-sans: var(--font-raleway);
-  }
-  html[data-font="dmSans"] body {
-    --font-sans: var(--font-dm-sans);
-  }
-  html[data-font="publicSans"] body {
-    --font-sans: var(--font-public-sans);
-  }
-  html[data-font="outfit"] body {
-    --font-sans: var(--font-outfit);
-  }
-  html[data-font="geistMono"] body {
+  html[data-font="geistMono"] body,
+  html[data-font="jetBrainsMono"] body {
     --font-sans: var(--font-geist-mono);
   }
   html[data-font="geistPixelSquare"] body {
     --font-sans: var(--font-geist-pixel-square);
-  }
-  html[data-font="jetBrainsMono"] body {
-    --font-sans: var(--font-jetbrains-mono);
-  }
-  html[data-font="notoSerif"] body {
-    --font-sans: var(--font-noto-serif);
-  }
-  html[data-font="robotoSlab"] body {
-    --font-sans: var(--font-roboto-slab);
-  }
-  html[data-font="merriweather"] body {
-    --font-sans: var(--font-merriweather);
-  }
-  html[data-font="lora"] body {
-    --font-sans: var(--font-lora);
-  }
-  html[data-font="playfairDisplay"] body {
-    --font-sans: var(--font-playfair-display);
   }
 }
 

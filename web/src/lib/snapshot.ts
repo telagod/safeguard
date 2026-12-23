@@ -2,6 +2,30 @@
 // events share a read. Only a mutation invalidates an in-flight read.
 export type Snapshot<T> = { value?: T; error?: Error; updatedAt?: number; refreshing: boolean };
 
+// Fast recursive structural equality avoids allocating two full JSON strings on
+// every polling tick while preserving stable object references for React memo.
+function deepEqual(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth > 8 || a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepEqual(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const keysA = Object.keys(a as Record<string, unknown>);
+  const keysB = Object.keys(b as Record<string, unknown>);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    if (!Object.hasOwn(b, key)) return false;
+    if (!deepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], depth + 1)) return false;
+  }
+  return true;
+}
+
 export function snapshotReader<T>(
   read: (signal: AbortSignal) => Promise<T>,
   publish: (snapshot: Snapshot<T>) => void,
@@ -23,8 +47,8 @@ export function snapshotReader<T>(
     const done = Promise.race([cancelled, Promise.resolve().then(() => read(signal))])
       .then((value) => {
         if (disposed || active?.controller !== controller) return;
-        // Keep unchanged arrays stable across clock updates.
-        const same = state.value !== undefined && JSON.stringify(state.value) === JSON.stringify(value);
+        // Keep unchanged snapshots stable across clock updates without JSON.stringify churn.
+        const same = state.value !== undefined && deepEqual(state.value, value);
         state = { value: same ? state.value : value, updatedAt: Date.now(), refreshing: false };
       })
       .catch((error) => {
