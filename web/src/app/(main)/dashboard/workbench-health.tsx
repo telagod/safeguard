@@ -300,7 +300,7 @@ export function SystemHealth({ company }: { company?: string }) {
       icon={<GaugeIcon className="size-4" />}
       title={t("System status")}
       subtitle={company ? t("Company #{id}", { id: company }) : t("All companies")}
-      href="/system"
+      href="/system/settings"
       action={
         <div className="flex shrink-0 items-center gap-2">
           {pressureLabel && (
@@ -310,7 +310,7 @@ export function SystemHealth({ company }: { company?: string }) {
           )}
           <Link
             prefetch={false}
-            href="/system"
+            href="/system/settings"
             className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground"
           >
             {t("Details")} <ArrowUpRightIcon className="size-3" />
