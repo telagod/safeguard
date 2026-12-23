@@ -507,11 +507,20 @@ export default function NotifyPage() {
         }}
         className="flex flex-col gap-4"
       >
-        <TabsList className="max-w-full group-data-horizontal/tabs:h-auto">
-          <TabsTrigger className="min-h-8 min-w-0 flex-auto whitespace-normal px-3" value="channels">
+        <TabsList
+          variant="line"
+          className="max-w-full border-border/70 border-b pb-px group-data-horizontal/tabs:h-auto"
+        >
+          <TabsTrigger
+            className="min-h-8 min-w-0 flex-auto whitespace-normal px-3 pb-1.5 text-[12.5px]"
+            value="channels"
+          >
             {t("Channels")}
           </TabsTrigger>
-          <TabsTrigger className="min-h-8 min-w-0 flex-auto whitespace-normal px-3" value="deliveries">
+          <TabsTrigger
+            className="min-h-8 min-w-0 flex-auto whitespace-normal px-3 pb-1.5 text-[12.5px]"
+            value="deliveries"
+          >
             {t("Delivery log")}
           </TabsTrigger>
         </TabsList>

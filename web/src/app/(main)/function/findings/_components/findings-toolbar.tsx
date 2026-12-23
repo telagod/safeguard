@@ -63,18 +63,18 @@ export function FindingsToolbar({
     [t("Accepted"), stats.accepted],
   ] as const;
   return (
-    <div className="@container flex min-w-0 shrink-0 flex-col gap-2.5">
+    <div className="@container flex min-w-0 shrink-0 flex-col gap-1.5">
       <div
         className={cn(
-          "@2xl:order-none order-last @2xl:flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5",
+          "@2xl:order-none order-last @2xl:flex flex-wrap items-center justify-between gap-x-4 gap-y-1",
           expanded ? "flex" : "hidden",
         )}
       >
-        <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <dl className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
           {overview.map(([label, count]) => (
-            <div key={label} className="flex items-baseline gap-1.5">
+            <div key={label} className="flex items-baseline gap-1">
               <dt className="text-muted-foreground">{label}</dt>
-              <dd className="font-semibold text-sm tabular-nums">{loaded ? count : "—"}</dd>
+              <dd className="font-semibold text-[13px] tabular-nums">{loaded ? count : "—"}</dd>
             </div>
           ))}
         </dl>

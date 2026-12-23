@@ -202,7 +202,7 @@ export default function AssetInterceptPage() {
         </TableHeader>
         <TableBody>
           {rules.map((rule) => (
-            <TableRow key={rule.id} className={!rule.enabled ? "opacity-40" : ""}>
+            <TableRow key={rule.id} className={!rule.enabled ? "cv-row-sm opacity-45" : "cv-row-sm"}>
               <TableCell>
                 <KindBadge kind={rule.kind} />
               </TableCell>
@@ -252,13 +252,13 @@ export default function AssetInterceptPage() {
   const placeholder = KIND_OPTIONS.find((o) => o.value === form.kind)?.placeholder ?? "";
 
   return (
-    <div className="flex flex-1 flex-col gap-5 p-6">
+    <div className="flex flex-1 flex-col gap-3">
       {/* header */}
-      <div className="flex items-center gap-2.5">
-        <BanIcon className="h-5 w-5 shrink-0" />
-        <div>
-          <h1 className="font-semibold text-lg leading-tight">{t("Asset interception")}</h1>
-          <p className="mt-0.5 text-muted-foreground text-sm">
+      <div className="flex items-center gap-2">
+        <BanIcon className="size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0">
+          <h1 className="font-semibold text-lg leading-tight tracking-tight">{t("Asset interception")}</h1>
+          <p className="truncate text-muted-foreground text-xs">
             {t(
               "Global asset blocklist: matching domains / IPs / URLs / networks are intercepted; no operations run against them",
             )}

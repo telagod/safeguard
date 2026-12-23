@@ -771,21 +771,21 @@ function DraftChat({
 
   return (
     <>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4">
+      <div className="flex h-11 shrink-0 items-center gap-2 border-border/80 border-b px-3 sm:px-4">
         {headerLeft}
-        <Bot className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate font-medium text-sm">{t("New conversation")}</span>
+        <Bot className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate font-medium text-[13px]">{t("New conversation")}</span>
       </div>
       {/* empty / landing state fills the panel */}
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-4 py-6 text-center">
-        <div className="flex size-12 items-center justify-center rounded-2xl bg-primary/10 sm:size-14">
-          <Bot className="size-6 text-primary" />
+      <div className="sg-dot-grid flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-4 py-6 text-center">
+        <div className="flex size-10 items-center justify-center rounded-xl border border-primary/25 bg-card shadow-xs">
+          <Bot className="size-5 text-primary" />
         </div>
-        <div className="font-semibold text-base">
+        <div className="font-semibold text-[15px] tracking-tight">
           {t('Start a conversation with "{name}"', { name: agent?.name ?? t("Agent") })}
         </div>
         {agent?.description && (
-          <p className="max-w-md text-muted-foreground text-xs leading-relaxed sm:text-sm">{agent.description}</p>
+          <p className="max-w-md text-muted-foreground text-xs leading-relaxed">{agent.description}</p>
         )}
       </div>
 
@@ -1749,8 +1749,10 @@ const ConversationItem = React.memo(function ConversationItem({
   return (
     <div
       className={cn(
-        "group flex min-w-0 items-center gap-1 rounded-md pr-1 transition-colors",
-        active ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
+        "cv-row-sm group relative flex min-w-0 items-center gap-1 rounded-[5px] pr-1 transition-colors",
+        active
+          ? "bg-accent text-accent-foreground before:absolute before:inset-y-1 before:left-0 before:w-[2px] before:rounded-full before:bg-primary"
+          : "hover:bg-accent/50",
         trashed && "opacity-75",
       )}
     >
@@ -2184,15 +2186,16 @@ function ConversationRail({
           </Button>
         </div>
       )}
-      <div className="flex shrink-0 flex-col gap-2 border-b p-2.5">
-        <div className="flex items-center gap-1.5">
-          <Button size="sm" className="min-w-0 flex-1" onClick={onNewConversation}>
-            <PlusIcon /> {t("New conversation")}
+      <div className="flex shrink-0 flex-col gap-1.5 border-border/80 border-b p-2">
+        <div className="flex items-center gap-1">
+          <Button size="sm" className="h-7 min-w-0 flex-1 text-xs" onClick={onNewConversation}>
+            <PlusIcon className="size-3.5" /> {t("New conversation")}
           </Button>
           <Button
             type="button"
             size="icon-sm"
             variant="outline"
+            className="size-7"
             onClick={onOpenTriage}
             title={t("Tidy up with AI")}
             aria-label={t("Tidy up with AI")}
@@ -2203,6 +2206,7 @@ function ConversationRail({
             type="button"
             size="icon-sm"
             variant="outline"
+            className="size-7"
             onClick={onOpenOperations}
             title={t("Operations")}
             aria-label={t("Operations")}
@@ -2213,18 +2217,19 @@ function ConversationRail({
 
         <div className="flex items-center gap-1">
           <div className="relative min-w-0 flex-1">
-            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={query}
               onChange={(e) => onChangeQuery(e.target.value)}
               placeholder={t("Search conversations")}
-              className="h-8 pl-7 text-xs"
+              className="h-7 pl-6.5 text-xs"
               aria-label={t("Search conversations")}
             />
           </div>
           <Button
             type="button"
             size="icon-sm"
+            className="size-7"
             variant={deepSearchOpen ? "secondary" : "ghost"}
             onClick={onToggleDeepSearch}
             disabled={!query.trim()}
@@ -2236,6 +2241,7 @@ function ConversationRail({
           <Button
             type="button"
             size="icon-sm"
+            className="size-7"
             variant="ghost"
             onClick={onAskQuestion}
             disabled={!query.trim() || askLoading}
@@ -2246,22 +2252,22 @@ function ConversationRail({
           </Button>
         </div>
 
-        <div className="flex flex-wrap gap-1">
+        <div className="-mx-0.5 flex items-center gap-0.5 overflow-x-auto px-0.5 pb-0.5 [scrollbar-width:none]">
           {viewChips.map((chip) => (
             <button
               key={chip.view}
               type="button"
               onClick={() => onChangeView(chip.view)}
               className={cn(
-                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-2 text-[11px] transition-colors",
                 view === chip.view
-                  ? "border-primary/50 bg-primary/10 font-medium text-foreground"
-                  : "text-muted-foreground hover:bg-muted",
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
               )}
             >
               {chip.label}
               {chip.count !== undefined && chip.count > 0 && (
-                <span className="tabular-nums opacity-70">{chip.count}</span>
+                <span className="tabular-nums opacity-65">{chip.count}</span>
               )}
             </button>
           ))}
@@ -3568,13 +3574,13 @@ export default function ChatPage() {
     <div
       data-content-padding="false"
       data-viewport-lock="true"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:p-3 lg:p-4"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-card md:rounded-xl md:border">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-card">
         {!railCollapsed && (
           <aside
             aria-label={t("Conversations")}
-            className="hidden min-h-0 w-64 shrink-0 flex-col border-r lg:flex xl:w-72"
+            className="hidden min-h-0 w-64 shrink-0 flex-col border-border/80 border-r bg-[var(--surface-sunken)]/45 lg:flex xl:w-72"
           >
             <ConversationRail {...railProps} />
           </aside>

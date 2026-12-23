@@ -49,28 +49,36 @@ const ASSET_TYPES: { key: string; label: string }[] = [
 export default function AssetSyncPage() {
   const [tab, setTab] = useQueryState("tab", "scopesentry", ["scopesentry", "shodan", "fofa", "collections"]);
   return (
-    <div className="p-4 md:p-6">
-      <div className="mb-4">
-        <h1 className="font-semibold text-xl">{t("Asset sync")}</h1>
-        <p className="text-muted-foreground text-sm">{t("Sync assets into the store from external data sources")}</p>
+    <div className="flex flex-1 flex-col gap-3">
+      <div>
+        <h1 className="font-semibold text-lg tracking-tight">{t("Asset sync")}</h1>
+        <p className="text-muted-foreground text-xs">{t("Sync assets into the store from external data sources")}</p>
       </div>
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="scopesentry">ScopeSentry</TabsTrigger>
-          <TabsTrigger value="shodan">Shodan</TabsTrigger>
-          <TabsTrigger value="fofa">FOFA</TabsTrigger>
-          <TabsTrigger value="collections">{t("Asset collections")}</TabsTrigger>
+        <TabsList variant="line" className="border-border/70 border-b pb-px">
+          <TabsTrigger value="scopesentry" className="px-2.5 pb-1.5 text-[12.5px]">
+            ScopeSentry
+          </TabsTrigger>
+          <TabsTrigger value="shodan" className="px-2.5 pb-1.5 text-[12.5px]">
+            Shodan
+          </TabsTrigger>
+          <TabsTrigger value="fofa" className="px-2.5 pb-1.5 text-[12.5px]">
+            FOFA
+          </TabsTrigger>
+          <TabsTrigger value="collections" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Asset collections")}
+          </TabsTrigger>
         </TabsList>
-        <TabsContent value="scopesentry" className="mt-4">
+        <TabsContent value="scopesentry" className="mt-3">
           <ScopeSentryPanel />
         </TabsContent>
-        <TabsContent value="shodan" className="mt-4">
+        <TabsContent value="shodan" className="mt-3">
           <ShodanPanel />
         </TabsContent>
-        <TabsContent value="fofa" className="mt-4">
+        <TabsContent value="fofa" className="mt-3">
           <FofaPanel />
         </TabsContent>
-        <TabsContent value="collections" className="mt-4">
+        <TabsContent value="collections" className="mt-3">
           <CollectionsPanel />
         </TabsContent>
       </Tabs>

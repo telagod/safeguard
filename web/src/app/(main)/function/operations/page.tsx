@@ -90,13 +90,13 @@ export default function OperationsPage() {
   }
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+    <div data-viewport-lock="true" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h1 className="flex items-center gap-2 font-semibold text-xl tracking-tight">
-            <ListChecksIcon className="size-5 text-muted-foreground" /> {t("Operations")}
+          <h1 className="flex items-center gap-2 font-semibold text-lg tracking-tight">
+            <ListChecksIcon className="size-4 text-muted-foreground" /> {t("Operations")}
           </h1>
-          <p className="mt-0.5 text-muted-foreground text-xs">
+          <p className="text-muted-foreground text-xs">
             {t("Durable receipts for every batch action. Retry failures, undo reversible changes, or export results.")}
           </p>
         </div>
@@ -105,10 +105,10 @@ export default function OperationsPage() {
         </Button>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[20rem_minmax(0,1fr)]">
-        <Card className="min-h-0 gap-0 py-0">
-          <CardContent className="min-h-0 p-0">
-            <ScrollArea className="h-full max-h-[calc(100dvh-12rem)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-[20rem_minmax(0,1fr)]">
+        <Card className="min-h-0 gap-0 overflow-hidden py-0">
+          <CardContent className="min-h-0 flex-1 p-0">
+            <ScrollArea className="h-full">
               <div className="space-y-1 p-2">
                 {loading && ops.length === 0 && (
                   <div className="flex items-center gap-2 p-3 text-muted-foreground text-sm">
@@ -124,7 +124,7 @@ export default function OperationsPage() {
                     type="button"
                     onClick={() => setSelectedId(o.id)}
                     className={cn(
-                      "flex w-full min-w-0 flex-col gap-1 rounded-md border px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/60",
+                      "cv-row-sm flex w-full min-w-0 flex-col gap-1 rounded-md border px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/60",
                       selectedId === o.id && "border-primary/50 bg-primary/5",
                     )}
                   >

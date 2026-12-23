@@ -159,28 +159,38 @@ export default function LogsPage() {
   }, [lines]);
 
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      <div>
-        <h1 className="font-semibold text-xl tracking-tight">{t("System logs")}</h1>
-        <p className="text-muted-foreground text-sm">
-          {t("Live backend log stream (planner / worker / database / traffic …)")}
-        </p>
+    <div data-viewport-lock="true" className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("System logs")}</h1>
+          <span className="hidden truncate text-muted-foreground text-xs sm:inline">
+            {t("Live backend log stream (planner / worker / database / traffic …)")}
+          </span>
+        </div>
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          {t("{count} lines", { count: counts.total })} ·{" "}
+          <span className="text-amber-600 dark:text-amber-400">{t("{count} warnings", { count: counts.warn })}</span> ·{" "}
+          <span className="text-red-600 dark:text-red-400">{t("{count} errors", { count: counts.error })}</span>
+        </span>
       </div>
-      <div className="flex flex-1 flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <Input
             placeholder={t("Filter (text / tag)…")}
             value={q}
             onChange={(e) => dispatch({ type: "queryChanged", q: e.target.value })}
-            className="h-8 w-full sm:max-w-xs"
+            className="h-7 w-full font-mono text-xs sm:max-w-xs"
           />
-          <div className="flex gap-1">
+          <div className="flex items-center gap-0.5 rounded-md border border-border/70 bg-muted/50 p-0.5">
             {(["all", "info", "warn", "error"] as const).map((lv) => (
               <Button
                 key={lv}
-                size="sm"
-                variant={level === lv ? "default" : "outline"}
-                className="h-8"
+                size="xs"
+                variant="ghost"
+                className={cn(
+                  "h-5.5 rounded-[4px] px-2 text-[11px] text-muted-foreground",
+                  level === lv && "bg-background font-medium text-foreground shadow-[0_1px_1px_rgb(0_0_0/0.06)]",
+                )}
                 onClick={() => dispatch({ type: "levelChanged", level: lv })}
               >
                 {lv === "all" ? t("All") : t(lv)}
@@ -190,26 +200,21 @@ export default function LogsPage() {
           <Button
             size="sm"
             variant={paused ? "default" : "outline"}
-            className="h-8"
+            className="h-7 text-xs"
             onClick={() => dispatch({ type: "pauseToggled" })}
           >
             {paused ? t("Paused") : t("Pause")}
           </Button>
-          <Button size="sm" variant="outline" className="h-8" onClick={() => dispatch({ type: "cleared" })}>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => dispatch({ type: "cleared" })}>
             {t("Clear")}
           </Button>
-          <span className="ml-auto text-muted-foreground text-xs">
-            {t("{count} lines", { count: counts.total })} ·{" "}
-            <span className="text-amber-600 dark:text-amber-400">{t("{count} warnings", { count: counts.warn })}</span>{" "}
-            · <span className="text-red-600 dark:text-red-400">{t("{count} errors", { count: counts.error })}</span>
-          </span>
         </div>
 
         <ScrollToEndArea
           autoScroll={!paused}
           contentKey={filtered}
-          className="h-[calc(100dvh-16rem)] min-h-[22rem] rounded-lg border bg-card md:h-[calc(100vh-14rem)]"
-          viewportClassName="p-2 font-mono text-xs leading-relaxed"
+          className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card"
+          viewportClassName="p-1.5 font-mono text-[11.5px] leading-relaxed"
         >
           {hasMore && (
             <div className="flex justify-center py-2">
@@ -231,11 +236,13 @@ export default function LogsPage() {
               const body =
                 l.tag && l.text.startsWith(`[${l.tag}]`) ? l.text.slice(l.tag.length + 2).trimStart() : l.text;
               return (
-                <div key={l.seq} className="flex items-start gap-2 px-1 py-0.5 hover:bg-muted/40">
+                <div key={l.seq} className="cv-row-sm flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-muted/40">
                   <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", levelDot[l.level])} />
                   <span className="shrink-0 text-muted-foreground tabular-nums">{fmtTime(l.ts)}</span>
                   {l.tag && (
-                    <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-foreground/70">{l.tag}</span>
+                    <span className="shrink-0 rounded bg-muted px-1 font-medium text-[10px] text-foreground/75">
+                      {l.tag}
+                    </span>
                   )}
                   <span className={cn("min-w-0 whitespace-pre-wrap break-words", levelTone[l.level])}>{body}</span>
                 </div>

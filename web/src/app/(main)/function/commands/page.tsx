@@ -134,7 +134,7 @@ export default function CommandsPage() {
     return commands.map((cmd) => (
       <TableRow
         key={cmd.id}
-        className={cn("cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
+        className={cn("cv-row-sm cursor-pointer", selected?.id === cmd.id && "bg-accent hover:bg-accent")}
         onClick={() => selectCommand(cmd)}
       >
         <TableCell className="text-muted-foreground text-xs tabular-nums">
@@ -213,30 +213,28 @@ export default function CommandsPage() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">{t("Tool executions")}</h1>
-          <Badge variant="secondary">{total}</Badge>
+    <div data-viewport-lock="true" className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
+      {/* Header + Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="mr-1 flex shrink-0 items-center gap-1.5">
+          <TerminalIcon className="size-4 text-muted-foreground" />
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("Tool executions")}</h1>
+          <Badge variant="secondary" className="h-4.5 px-1.5 text-[10.5px] tabular-nums">
+            {total}
+          </Badge>
         </div>
-      </div>
-
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <div className="relative min-w-44 max-w-xs flex-1">
+          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search tools / arguments...")}
             value={filters.query}
             onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
-            className="h-8 pl-8"
+            className="h-7 pl-8 text-xs"
           />
         </div>
         <Input
           placeholder={t("Task ID")}
-          className="h-8 w-28"
+          className="h-7 w-24 font-mono text-xs"
           value={filters.task}
           onChange={(e) => dispatch({ type: "taskFilterChanged", task: e.target.value })}
         />
@@ -244,7 +242,7 @@ export default function CommandsPage() {
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
         >
-          <SelectTrigger size="sm" className="w-28">
+          <SelectTrigger size="sm" className="h-7 w-24 text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -259,47 +257,47 @@ export default function CommandsPage() {
         <Button
           variant="outline"
           size="sm"
-          className="h-8"
+          className="h-7 text-xs"
           onClick={() => dispatch({ type: "statsOpenChanged", open: true })}
         >
-          <BarChart3Icon className="size-4" />
+          <BarChart3Icon className="size-3.5" />
           {t("Stats")}
         </Button>
 
-        <div className="ml-auto flex items-center gap-2 text-muted-foreground text-xs">
+        <div className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
           <Button
             variant="outline"
-            size="icon"
-            className="size-8"
+            size="icon-sm"
+            className="size-7"
             disabled={page <= 0}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="size-3.5" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
           </span>
           <Button
             variant="outline"
-            size="icon"
-            className="size-8"
+            size="icon-sm"
+            className="size-7"
             disabled={page + 1 >= totalPages}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="size-3.5" />
           </Button>
         </div>
       </div>
 
       {/* History table */}
-      <div className="flex h-[calc(100dvh-15rem)] min-h-[24rem] flex-col md:h-[calc(100vh-13rem)]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableHeader className="sticky top-0 z-10 bg-[var(--surface-header)] backdrop-blur-md">
                 <TableRow>
                   <TableHead className="w-[130px]">{t("Time")}</TableHead>
                   <TableHead className="w-[60px]">{t("Task")}</TableHead>

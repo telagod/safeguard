@@ -182,53 +182,51 @@ function SkillsOverview({
   ];
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6">
+    <div className="mx-auto w-full max-w-4xl space-y-4">
       <div>
-        <h2 className="font-semibold text-base">{t("Skill library overview")}</h2>
-        <p className="text-muted-foreground text-sm">
+        <h2 className="font-semibold text-[14px] tracking-tight">{t("Skill library overview")}</h2>
+        <p className="text-muted-foreground text-xs">
           {t(
             "Select a skill on the left to view details and call history, or get a quick picture of overall usage here.",
           )}
         </p>
       </div>
 
-      {/* stat cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {/* stat strip */}
+      <div className="grid grid-cols-2 divide-border overflow-hidden rounded-lg border border-border bg-card sm:grid-cols-4 sm:divide-x">
         {stats.map((s) => (
-          <div key={s.label} className="rounded-lg border p-3">
-            <p className="font-semibold text-2xl tabular-nums">{s.value}</p>
-            <p className="font-medium text-xs">{s.label}</p>
-            {s.hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{s.hint}</p>}
+          <div key={s.label} className="px-3.5 py-2.5">
+            <p className="font-semibold text-xl leading-tight tabular-nums">{s.value}</p>
+            <p className="mt-0.5 font-medium text-[11.5px]">{s.label}</p>
+            {s.hint && <p className="mt-0.5 text-[10.5px] text-muted-foreground">{s.hint}</p>}
           </div>
         ))}
       </div>
 
       {/* call ranking */}
-      <div className="space-y-2">
-        <Label className="text-muted-foreground text-xs">{t("Call ranking")}</Label>
+      <div className="sg-panel space-y-2 p-3">
+        <Label className="font-semibold text-[11.5px] text-muted-foreground">{t("Call ranking")}</Label>
         {agg.ranked.length === 0 ? (
-          <p className="rounded-lg border border-dashed p-4 text-center text-muted-foreground text-xs">
-            {t("No skill call records yet.")}
-          </p>
+          <p className="py-4 text-center text-muted-foreground text-xs">{t("No skill call records yet.")}</p>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             {agg.ranked.slice(0, 8).map((s) => (
               <button
                 key={s.name}
                 type="button"
                 onClick={() => onSelect(s.name)}
-                className="group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left hover:bg-muted"
+                className="group flex w-full items-center gap-3 rounded-[5px] px-2 py-1 text-left transition-colors hover:bg-muted/60"
               >
                 <span className="w-40 shrink-0 truncate font-mono text-xs" title={s.name}>
                   {s.name}
                 </span>
-                <span className="relative h-2 flex-1 overflow-hidden rounded-full bg-muted">
+                <span className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
                   <span
-                    className="absolute inset-y-0 left-0 rounded-full bg-primary/70"
+                    className="absolute inset-y-0 left-0 rounded-full bg-primary/80"
                     style={{ width: `${agg.topCalls > 0 ? (s.calls / agg.topCalls) * 100 : 0}%` }}
                   />
                 </span>
-                <span className="w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums">
+                <span className="w-16 shrink-0 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
                   {t("{count} calls", { count: s.calls })}
                 </span>
               </button>

@@ -113,185 +113,187 @@ export default function ChatBridgePage() {
   const userCount = parseIDs(form.users).length;
 
   return (
-    <div className="flex flex-1 flex-col gap-4 md:gap-6">
+    <div className="flex flex-1 flex-col gap-3">
       <div>
-        <h1 className="font-semibold text-xl tracking-tight">{t("Chat bot")}</h1>
-        <p className="text-muted-foreground text-sm">
+        <h1 className="font-semibold text-lg tracking-tight">{t("Chat bot")}</h1>
+        <p className="text-muted-foreground text-xs">
           {t(
             "Talk to SAFEGUARD from Telegram. Only the chats you allow below can use the bot; every other chat gets one refusal and is then ignored.",
           )}
         </p>
       </div>
 
-      <Card className="gap-3">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            {t("Status")}
-            <StatusBadge status={status} />
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-1 text-sm">
-          {status.bot && (
-            <p>
-              {t("Bot")}: <span className="font-mono">@{status.bot.username}</span>
-            </p>
-          )}
-          {status.state === "off" && (
-            <p className="text-muted-foreground">{t("The bot is off. Enter a token and switch it on.")}</p>
-          )}
-          {status.last_poll_at && (
-            <p className="text-muted-foreground">
-              {t("Last poll: {time}", { time: new Date(status.last_poll_at).toLocaleString() })}
-            </p>
-          )}
-          {status.state === "error" && status.last_error && (
-            <p className="break-words text-destructive">{status.last_error}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="gap-3">
-        <CardHeader>
-          <CardTitle className="text-base">Telegram</CardTitle>
-        </CardHeader>
-        <CardContent className="grid gap-5">
-          <div className="flex items-center gap-3">
-            <Switch
-              id="cb-enabled"
-              checked={form.enabled}
-              disabled={!loaded}
-              onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { enabled: v } })}
-            />
-            <Label htmlFor="cb-enabled">{t("Enabled")}</Label>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="cb-token">{t("Bot token")}</Label>
-            <Input
-              id="cb-token"
-              type="password"
-              autoComplete="off"
-              placeholder={
-                storedToken
-                  ? t("Stored ({hint}); leave empty to keep it", {
-                      hint: storedToken.replace(/^__masked__:?/, "") || "…",
-                    })
-                  : "123456789:AA…"
-              }
-              value={form.token}
-              onChange={(e) => dispatch({ type: "formChanged", patch: { token: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Create a bot with @BotFather and paste its token. Give SAFEGUARD its own bot: a token used by another poller or a webhook cannot be shared.",
-              )}
-            </p>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="cb-chats">{t("Allowed chat IDs")}</Label>
-            <Textarea
-              id="cb-chats"
-              rows={4}
-              className="font-mono"
-              placeholder={"123456789\n-1001234567890"}
-              value={form.chats}
-              onChange={(e) => dispatch({ type: "formChanged", patch: { chats: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "One per line. To find a chat ID, message the bot from that chat: its refusal names the chat ID. In a group, only the allowed users below can use the bot.",
-              )}
-            </p>
-            {form.enabled && chatCount === 0 && (
-              <p className="text-amber-600 text-xs dark:text-amber-400">
-                {t(
-                  "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.",
-                )}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[20rem_minmax(0,1fr)] lg:items-start">
+        <Card className="gap-3 lg:sticky lg:top-16">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              {t("Status")}
+              <StatusBadge status={status} />
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-1.5 text-xs">
+            {status.bot && (
+              <p>
+                {t("Bot")}: <span className="font-mono">@{status.bot.username}</span>
               </p>
             )}
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="cb-users">{t("Allowed user IDs (groups)")}</Label>
-            <Textarea
-              id="cb-users"
-              rows={3}
-              className="font-mono"
-              placeholder={"123456789"}
-              value={form.users}
-              onChange={(e) => dispatch({ type: "formChanged", patch: { users: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "One per line. Needed only for groups: these users can give the bot commands in every allowed group. Every member of an allowed group still sees what the bot sends there. A member who is refused gets their user ID in the refusal.",
-              )}
-            </p>
-            {form.enabled && groupAllowed && userCount === 0 && (
-              <p className="text-amber-600 text-xs dark:text-amber-400">
-                {t("A group is allowed but no user is: the bot refuses every member of that group.")}
+            {status.state === "off" && (
+              <p className="text-muted-foreground">{t("The bot is off. Enter a token and switch it on.")}</p>
+            )}
+            {status.last_poll_at && (
+              <p className="text-muted-foreground tabular-nums">
+                {t("Last poll: {time}", { time: new Date(status.last_poll_at).toLocaleString() })}
               </p>
             )}
-          </div>
+            {status.state === "error" && status.last_error && (
+              <p className="break-words text-destructive">{status.last_error}</p>
+            )}
+          </CardContent>
+        </Card>
 
-          <div className="grid gap-2">
+        <Card className="gap-3">
+          <CardHeader>
+            <CardTitle className="text-sm">Telegram</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-5">
             <div className="flex items-center gap-3">
               <Switch
-                id="cb-share"
-                checked={form.shareText}
+                id="cb-enabled"
+                checked={form.enabled}
                 disabled={!loaded}
-                onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { shareText: v } })}
+                onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { enabled: v } })}
               />
-              <Label htmlFor="cb-share">{t("Send text excerpts")}</Label>
+              <Label htmlFor="cb-enabled">{t("Enabled")}</Label>
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="cb-token">{t("Bot token")}</Label>
+              <Input
+                id="cb-token"
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  storedToken
+                    ? t("Stored ({hint}); leave empty to keep it", {
+                        hint: storedToken.replace(/^__masked__:?/, "") || "…",
+                      })
+                    : "123456789:AA…"
+                }
+                value={form.token}
+                onChange={(e) => dispatch({ type: "formChanged", patch: { token: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Create a bot with @BotFather and paste its token. Give SAFEGUARD its own bot: a token used by another poller or a webhook cannot be shared.",
+                )}
+              </p>
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="cb-chats">{t("Allowed chat IDs")}</Label>
+              <Textarea
+                id="cb-chats"
+                rows={4}
+                className="font-mono"
+                placeholder={"123456789\n-1001234567890"}
+                value={form.chats}
+                onChange={(e) => dispatch({ type: "formChanged", patch: { chats: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "One per line. To find a chat ID, message the bot from that chat: its refusal names the chat ID. In a group, only the allowed users below can use the bot.",
+                )}
+              </p>
+              {form.enabled && chatCount === 0 && (
+                <p className="text-amber-600 text-xs dark:text-amber-400">
+                  {t(
+                    "No chat is allowed yet: the bot refuses every chat and replies with its chat ID. Add your chat ID here to start using it.",
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="cb-users">{t("Allowed user IDs (groups)")}</Label>
+              <Textarea
+                id="cb-users"
+                rows={3}
+                className="font-mono"
+                placeholder={"123456789"}
+                value={form.users}
+                onChange={(e) => dispatch({ type: "formChanged", patch: { users: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "One per line. Needed only for groups: these users can give the bot commands in every allowed group. Every member of an allowed group still sees what the bot sends there. A member who is refused gets their user ID in the refusal.",
+                )}
+              </p>
+              {form.enabled && groupAllowed && userCount === 0 && (
+                <p className="text-amber-600 text-xs dark:text-amber-400">
+                  {t("A group is allowed but no user is: the bot refuses every member of that group.")}
+                </p>
+              )}
+            </div>
+
+            <div className="grid gap-2">
+              <div className="flex items-center gap-3">
+                <Switch
+                  id="cb-share"
+                  checked={form.shareText}
+                  disabled={!loaded}
+                  onCheckedChange={(v) => dispatch({ type: "formChanged", patch: { shareText: v } })}
+                />
+                <Label htmlFor="cb-share">{t("Send text excerpts")}</Label>
+              </div>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.",
+                )}
+              </p>
+            </div>
+
+            <div className="grid gap-2">
+              <Label htmlFor="cb-base">{t("API URL (optional)")}</Label>
+              <Input
+                id="cb-base"
+                placeholder="https://api.telegram.org"
+                value={form.baseURL}
+                onChange={(e) => dispatch({ type: "formChanged", patch: { baseURL: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t("Only for a self-hosted Bot API server or a relay. Changing it requires entering the token again.")}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={save} disabled={!loaded || saving}>
+                <SaveIcon />
+                {saving ? t("Saving…") : t("Save")}
+              </Button>
+              <Button variant="outline" onClick={test} disabled={!bridge?.configured || testing}>
+                <PlugZapIcon />
+                {testing ? t("Testing…") : t("Test connection")}
+              </Button>
             </div>
             <p className="text-muted-foreground text-xs">
               {t(
-                "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.",
+                "Commands: /tasks, /task <id>, /pause, /resume, /findings. Any other message goes to the main agent of the chat's selected task, in the same conversation as the web chat, and the chat is told when it answers.",
               )}
             </p>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="cb-base">{t("API URL (optional)")}</Label>
-            <Input
-              id="cb-base"
-              placeholder="https://api.telegram.org"
-              value={form.baseURL}
-              onChange={(e) => dispatch({ type: "formChanged", patch: { baseURL: e.target.value } })}
-            />
             <p className="text-muted-foreground text-xs">
-              {t("Only for a self-hosted Bot API server or a relay. Changing it requires entering the token again.")}
+              {t(
+                "Approval requests of a chat's selected task are sent there with Allow and Block buttons. Each button works once, only in that chat, and expires after 30 minutes.",
+              )}
             </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={save} disabled={!loaded || saving}>
-              <SaveIcon />
-              {saving ? t("Saving…") : t("Save")}
-            </Button>
-            <Button variant="outline" onClick={test} disabled={!bridge?.configured || testing}>
-              <PlugZapIcon />
-              {testing ? t("Testing…") : t("Test connection")}
-            </Button>
-          </div>
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "Commands: /tasks, /task <id>, /pause, /resume, /findings. Any other message goes to the main agent of the chat's selected task, in the same conversation as the web chat, and the chat is told when it answers.",
-            )}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "Approval requests of a chat's selected task are sent there with Allow and Block buttons. Each button works once, only in that chat, and expires after 30 minutes.",
-            )}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {t(
-              "The bot uses long polling, so SAFEGUARD opens no inbound port. Messages it sends contain summaries and links, never evidence bodies or credentials.",
-            )}{" "}
-            {t("Links use the Link-back URL from the notification settings.")}
-          </p>
-        </CardContent>
-      </Card>
+            <p className="text-muted-foreground text-xs">
+              {t(
+                "The bot uses long polling, so SAFEGUARD opens no inbound port. Messages it sends contain summaries and links, never evidence bodies or credentials.",
+              )}{" "}
+              {t("Links use the Link-back URL from the notification settings.")}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

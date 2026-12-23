@@ -980,18 +980,23 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
 
   return (
     <>
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="font-semibold text-xl tracking-tight">{t("Tasks")}</h1>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <h1 className="font-semibold text-[15px] tracking-tight">{t("Tasks")}</h1>
+            <TabsList aria-label={t("Tasks")}>
+              <TabsTrigger value="current">{t("Current tasks")}</TabsTrigger>
+              <TabsTrigger value="archived">{t("Archived")}</TabsTrigger>
+            </TabsList>
+            <div className="hidden flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground sm:flex">
               {activeTab === "current" ? (
                 <>
-                  <span className="truncate">
+                  <span className="truncate rounded border border-border/70 bg-muted/40 px-1.5 py-0.5">
                     {companyId ? companyName || t("Company #{id}", { id: companyId }) : t("All companies")}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span className={cn(taskList.error && "text-destructive")}>{snapshotLabel(taskList)}</span>
+                  <span className={cn("tabular-nums", taskList.error && "text-destructive")}>
+                    {snapshotLabel(taskList)}
+                  </span>
                   {taskList.error && (
                     <Button size="xs" variant="outline" disabled={taskList.refreshing} onClick={load}>
                       {t("Retry")}
@@ -999,19 +1004,57 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
                   )}
                 </>
               ) : (
-                t("All companies")
+                <span className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5">{t("All companies")}</span>
               )}
             </div>
           </div>
-          {activeTab === "current" && (
-            <CreateTaskSheet
-              companyId={companyId}
-              tasks={tasks}
-              categories={categories}
-              onCreated={refreshCategoriesAndTasks}
-              onCategoriesChanged={refreshCategoriesAndTasks}
-            />
-          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activeTab === "current" && (
+              <div className="flex items-center rounded-md border border-border/70 bg-muted/40 p-[2px]">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className={cn(
+                    "h-6 rounded-[4px] px-2 text-muted-foreground hover:text-foreground",
+                    layout === "list" &&
+                      "bg-background text-foreground shadow-[0_1px_1px_rgb(0_0_0/0.06)] hover:bg-background",
+                  )}
+                  aria-pressed={layout === "list"}
+                  aria-label={t("List")}
+                  title={t("List")}
+                  onClick={() => setLayout("list")}
+                >
+                  <ListIcon />
+                  <span className="hidden sm:inline">{t("List")}</span>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className={cn(
+                    "h-6 rounded-[4px] px-2 text-muted-foreground hover:text-foreground",
+                    layout === "table" &&
+                      "bg-background text-foreground shadow-[0_1px_1px_rgb(0_0_0/0.06)] hover:bg-background",
+                  )}
+                  aria-pressed={layout === "table"}
+                  aria-label={t("Table")}
+                  title={t("Table")}
+                  onClick={() => setLayout("table")}
+                >
+                  <TableIcon />
+                  <span className="hidden sm:inline">{t("Table")}</span>
+                </Button>
+              </div>
+            )}
+            {activeTab === "current" && (
+              <CreateTaskSheet
+                companyId={companyId}
+                tasks={tasks}
+                categories={categories}
+                onCreated={refreshCategoriesAndTasks}
+                onCategoriesChanged={refreshCategoriesAndTasks}
+              />
+            )}
+          </div>
         </div>
         {activeTab === "current" && lastControl.length > 0 && (
           <div role="status" className="mx-4 max-h-32 overflow-y-auto text-sm lg:mx-6">
@@ -1065,42 +1108,10 @@ function CompanyTasks({ companyId }: { companyId: number | null }) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList aria-label={t("Tasks")}>
-            <TabsTrigger value="current">{t("Current tasks")}</TabsTrigger>
-            <TabsTrigger value="archived">{t("Archived")}</TabsTrigger>
-          </TabsList>
-          {activeTab === "current" && (
-            <div className="flex gap-1">
-              <Button
-                size="sm"
-                variant={layout === "list" ? "secondary" : "ghost"}
-                aria-pressed={layout === "list"}
-                aria-label={t("List")}
-                title={t("List")}
-                onClick={() => setLayout("list")}
-              >
-                <ListIcon />
-                <span className="hidden sm:inline">{t("List")}</span>
-              </Button>
-              <Button
-                size="sm"
-                variant={layout === "table" ? "secondary" : "ghost"}
-                aria-pressed={layout === "table"}
-                aria-label={t("Table")}
-                title={t("Table")}
-                onClick={() => setLayout("table")}
-              >
-                <TableIcon />
-                <span className="hidden sm:inline">{t("Table")}</span>
-              </Button>
-            </div>
-          )}
-        </div>
         <TabsContent value="current">
-          <Card>
-            <CardContent className="flex flex-col gap-4 px-0">
-              <div className="flex flex-wrap items-center gap-2 px-4">
+          <Card className="py-0">
+            <CardContent className="flex flex-col gap-0 px-0">
+              <div className="flex flex-wrap items-center gap-1.5 border-border/75 border-b bg-muted/20 px-3 py-2">
                 <div className="relative w-full sm:min-w-48 sm:max-w-sm sm:flex-1">
                   <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
@@ -1433,14 +1444,14 @@ const TaskRow = React.memo(function TaskRow({
     return (
       <li
         className={cn(
-          "group grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 hover:bg-muted/30 lg:grid-cols-[auto_minmax(0,1fr)_auto]",
-          selected && "bg-muted/60",
+          "cv-row group grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-1 px-3 py-2 transition-colors hover:bg-muted/35 lg:grid-cols-[auto_minmax(0,1fr)_auto]",
+          selected && "bg-accent/45",
         )}
       >
-        <div className="flex h-6 items-center">{select}</div>
+        <div className="flex h-5 items-center">{select}</div>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <div className="min-w-0 max-w-full font-medium">{identity}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="min-w-0 max-w-full font-medium text-[13px]">{identity}</div>
             {status}
           </div>
           {task.name?.trim() &&
@@ -1449,13 +1460,13 @@ const TaskRow = React.memo(function TaskRow({
               <Link
                 prefetch={false}
                 href={href}
-                className="mt-0.5 block truncate text-muted-foreground text-xs hover:underline"
+                className="mt-0.5 block truncate text-[11.5px] text-muted-foreground hover:text-foreground hover:underline"
                 title={task.description}
               >
                 {task.description}
               </Link>
             )}
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs tabular-nums">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
             <span title={task.id} className="max-w-32 truncate font-mono">
               #{task.id}
             </span>

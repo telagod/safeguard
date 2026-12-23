@@ -212,7 +212,7 @@ function AssetCard({
     <Card className="flex min-h-0 flex-1 flex-col py-0">
       <CardContent className="scrollbar-thin scrollbar-track-transparent min-h-0 flex-1 overflow-auto p-0">
         <Table>
-          <TableHeader className="sticky top-0 z-10 bg-card">
+          <TableHeader className="sticky top-0 z-10 bg-[var(--surface-header)] backdrop-blur-md">
             <TableRow>
               {selection && (
                 <TableHead className="w-8">

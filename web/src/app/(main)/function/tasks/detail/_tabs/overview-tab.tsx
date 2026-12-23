@@ -794,281 +794,288 @@ export function OverviewTab({
         </section>
       )}
 
-      {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
-          deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
-      <section className="min-w-0 space-y-3 border-t py-4">
-        <div>
-          <h2
-            id="task-goals"
-            tabIndex={-1}
-            className="flex scroll-mt-2 flex-wrap items-center gap-2 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <ListChecksIcon className="size-4 text-muted-foreground" /> {t("Goal management")}
-            <span className="font-normal text-muted-foreground text-xs">
-              {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the task)", {
-                count: goalsRead === "ready" ? goals.length : "—",
-              })}
-            </span>
-          </h2>
-        </div>
-        <div className="flex flex-col gap-3">
-          <details className="group/add min-w-0">
-            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
-              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
-              {t("Add")} · {t("Goal")}
-            </summary>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <Input
-                className="h-7 w-full min-w-0 flex-1 text-sm sm:w-auto sm:min-w-56"
-                placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
-                value={goalText}
-                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void addGoal();
-                }}
-                disabled={goalBusy}
-              />
-              <Input
-                className="h-7 w-full text-sm sm:w-32"
-                placeholder={t("Weakness class (optional)")}
-                value={goalVuln}
-                onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void addGoal();
-                }}
-                disabled={goalBusy}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={goalBusy || !goalText.trim()}
-                onClick={() => void addGoal()}
-              >
-                <PlusIcon className="size-3.5" /> {t("Add")}
-              </Button>
-            </div>
-          </details>
-          {goalErr && (
-            <p role="alert" className="text-destructive text-xs">
-              {goalErr}
-            </p>
-          )}
-          <SectionReadNotice state={goalsRead} retry={loadGoals} />
-          {/* Goal list */}
-          {renderGoals()}
-        </div>
-      </section>
-      {/* Original task description and goal as supplied at creation. */}
-      <details className="group/section min-w-0 space-y-3 border-t py-3">
-        <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
-          <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90" />
-          <TargetIcon className="size-4 text-muted-foreground" /> {t("Task description & goal")}
-          <Badge
-            variant="outline"
-            className={cn(
-              "font-normal text-xs",
-              engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).badgeClass,
-            )}
-          >
-            {engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).label}
-          </Badge>
-        </summary>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <div className="font-medium text-muted-foreground text-xs">{t("Description")}</div>
-            <p className="whitespace-pre-wrap break-words text-sm">{task?.description?.trim() || "—"}</p>
+      <div className="mt-1 grid gap-3 lg:grid-cols-2">
+        {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
+            deletes only notify the planner (no revival). A goal = a final deliverable/verifiable outcome, not an assessment step or enumeration action. */}
+        <section className="sg-panel min-w-0 space-y-2.5 p-3 lg:col-span-2">
+          <div>
+            <h2
+              id="task-goals"
+              tabIndex={-1}
+              className="flex scroll-mt-2 flex-wrap items-center gap-2 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ListChecksIcon className="size-4 text-muted-foreground" /> {t("Goal management")}
+              <span className="font-normal text-muted-foreground text-xs">
+                {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the task)", {
+                  count: goalsRead === "ready" ? goals.length : "—",
+                })}
+              </span>
+            </h2>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="font-medium text-muted-foreground text-xs">{t("Goal")}</div>
-            <p className="whitespace-pre-wrap break-words text-sm">{task?.goal?.trim() || "—"}</p>
-          </div>
-        </div>
-      </details>
-      {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
-      <section className="min-w-0 space-y-3 border-t py-4">
-        <div>
-          <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
-            <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Test scope")}
-            <span className="font-normal text-muted-foreground text-xs">
-              {snapshotLabel(scopeRead)} ·{" "}
-              {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
-                count: unavailableScope ? "—" : scope.length,
-              })}
-            </span>
-          </h2>
-        </div>
-        <div className="flex flex-col gap-3">
-          <details className="group/add min-w-0">
-            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
-              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
-              {t("Add")} · {t("Test scope")}
-            </summary>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <NativeSelect
-                size="sm"
-                aria-label={t("Type")}
-                value={scopeKind}
-                onChange={(e) =>
-                  dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
-                }
-              >
-                <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
-                <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
-                <NativeSelectOption value="ip">IP</NativeSelectOption>
-                <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
-                <NativeSelectOption value="icp">ICP</NativeSelectOption>
-                <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
-                <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
-              </NativeSelect>
-              <Input
-                className="h-7 w-full text-sm sm:w-56"
-                placeholder={scopePlaceholder()}
-                aria-label={t("Test scope")}
-                value={scopeValueInput}
-                onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void addScope();
-                }}
-                disabled={scopeBusy || unavailableScope}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={scopeBusy || unavailableScope || !scopeValueInput.trim()}
-                onClick={() => void addScope()}
-              >
-                <PlusIcon className="size-3.5" /> {t("Add")}
-              </Button>
-            </div>
-          </details>
-          {scopeErr && (
-            <p role="alert" className="text-destructive text-xs">
-              {scopeErr}
-            </p>
-          )}
-          {/* Scope list */}
-          {scope.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {scope.map((row) => (
-                <div
-                  key={`${row.task_id}:${row.id}`}
-                  className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+          <div className="flex flex-col gap-3">
+            <details className="group/add min-w-0">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+                {t("Add")} · {t("Goal")}
+              </summary>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Input
+                  className="h-7 w-full min-w-0 flex-1 text-sm sm:w-auto sm:min-w-56"
+                  placeholder={t("Add a goal, e.g. 'gain unauthorized access with an admin account'")}
+                  value={goalText}
+                  onChange={(e) => dispatch({ type: "goalFormChanged", patch: { text: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addGoal();
+                  }}
+                  disabled={goalBusy}
+                />
+                <Input
+                  className="h-7 w-full text-sm sm:w-32"
+                  placeholder={t("Weakness class (optional)")}
+                  value={goalVuln}
+                  onChange={(e) => dispatch({ type: "goalFormChanged", patch: { vulnclass: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addGoal();
+                  }}
+                  disabled={goalBusy}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={goalBusy || !goalText.trim()}
+                  onClick={() => void addGoal()}
                 >
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-muted-foreground text-xs">
-                    {SCOPE_KIND_LABELS[row.kind]}
-                  </span>
-                  <span className="min-w-0 grow basis-36 font-mono text-xs [overflow-wrap:anywhere]">
-                    {scopeValue(row)}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
-                  {row.pending_operator_review && <Badge variant="outline">{t("Awaiting review")}</Badge>}
-                  {row.review_rejected && <Badge variant="outline">{t("Rejected")}</Badge>}
-                  {row.task_id.toString() === taskId && (row.pending_operator_review || row.review_rejected) && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-auto max-w-full whitespace-normal py-1.5"
-                      disabled={scopeBusy || unavailableScope}
-                      onClick={() => scopeState.select(row)}
-                    >
-                      {row.pending_operator_review ? t("Review historical access") : t("New grant after rejection")}
-                    </Button>
-                  )}
-                  {row.task_id.toString() === taskId ? (
-                    !row.pending_operator_review &&
-                    !row.review_rejected && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-6 shrink-0 px-1.5"
-                        aria-label={`${t("Remove")} · ${scopeValue(row)}`}
-                        disabled={scopeBusy || unavailableScope}
-                        onClick={() => void removeScope(row)}
-                      >
-                        <Trash2Icon className="size-3.5 text-red-500" />
-                      </Button>
-                    )
-                  ) : (
-                    <span className="text-muted-foreground text-xs">
-                      {t("Inherited")} · {t("Task #{id}", { id: row.task_id })}
-                    </span>
-                  )}
-                </div>
-              ))}
+                  <PlusIcon className="size-3.5" /> {t("Add")}
+                </Button>
+              </div>
+            </details>
+            {goalErr && (
+              <p role="alert" className="text-destructive text-xs">
+                {goalErr}
+              </p>
+            )}
+            <SectionReadNotice state={goalsRead} retry={loadGoals} />
+            {/* Goal list */}
+            {renderGoals()}
+          </div>
+        </section>
+        {/* Original task description and goal as supplied at creation. */}
+        <details className="sg-panel group/section min-w-0 space-y-2.5 p-3 lg:col-span-2">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90" />
+            <TargetIcon className="size-4 text-muted-foreground" /> {t("Task description & goal")}
+            <Badge
+              variant="outline"
+              className={cn(
+                "font-normal text-xs",
+                engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).badgeClass,
+              )}
+            >
+              {engagementModeMeta(blackboard?.engagement_mode ?? task?.engagement_mode).label}
+            </Badge>
+          </summary>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <div className="font-medium text-muted-foreground text-xs">{t("Description")}</div>
+              <p className="whitespace-pre-wrap break-words text-sm">{task?.description?.trim() || "—"}</p>
             </div>
-          ) : (
-            <p className="text-muted-foreground text-sm">
-              {unavailableScope ? snapshotLabel(scopeRead) : t("No test scope recorded.")}
-            </p>
-          )}
-        </div>
-      </section>
-      {/* Egress: what the per-task proxy enforces and its recent decisions */}
-      <TaskEgressCard taskId={taskId} scope={scopeRead.value} />
-      <TaskInterceptRulesCard taskId={taskId} />
-      {/* Operation constraints: allow / deny. Constraints are injected into the planner/worker system prompt at the next
+            <div className="flex flex-col gap-1.5">
+              <div className="font-medium text-muted-foreground text-xs">{t("Goal")}</div>
+              <p className="whitespace-pre-wrap break-words text-sm">{task?.goal?.trim() || "—"}</p>
+            </div>
+          </div>
+        </details>
+        {/* Test scope: coverage denominator (only approved entries grant egress); can be edited manually. */}
+        <section className="sg-panel min-w-0 space-y-2.5 p-3">
+          <div>
+            <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
+              <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Test scope")}
+              <span className="font-normal text-muted-foreground text-xs">
+                {snapshotLabel(scopeRead)} ·{" "}
+                {t("(coverage scope; only approved entries grant worker egress, {count} in total)", {
+                  count: unavailableScope ? "—" : scope.length,
+                })}
+              </span>
+            </h2>
+          </div>
+          <div className="flex flex-col gap-3">
+            <details className="group/add min-w-0">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+                {t("Add")} · {t("Test scope")}
+              </summary>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <NativeSelect
+                  size="sm"
+                  aria-label={t("Type")}
+                  value={scopeKind}
+                  onChange={(e) =>
+                    dispatch({ type: "scopeFormChanged", patch: { kind: e.target.value as TaskScopeRow["kind"] } })
+                  }
+                >
+                  <NativeSelectOption value="root_domain">{t("Root domain")}</NativeSelectOption>
+                  <NativeSelectOption value="subdomain">{t("Subdomain")}</NativeSelectOption>
+                  <NativeSelectOption value="ip">IP</NativeSelectOption>
+                  <NativeSelectOption value="cidr">CIDR</NativeSelectOption>
+                  <NativeSelectOption value="icp">ICP</NativeSelectOption>
+                  <NativeSelectOption value="keyword">{t("Keyword")}</NativeSelectOption>
+                  <NativeSelectOption value="company">{t("Company")}</NativeSelectOption>
+                </NativeSelect>
+                <Input
+                  className="h-7 w-full text-sm sm:w-56"
+                  placeholder={scopePlaceholder()}
+                  aria-label={t("Test scope")}
+                  value={scopeValueInput}
+                  onChange={(e) => dispatch({ type: "scopeFormChanged", patch: { value: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addScope();
+                  }}
+                  disabled={scopeBusy || unavailableScope}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={scopeBusy || unavailableScope || !scopeValueInput.trim()}
+                  onClick={() => void addScope()}
+                >
+                  <PlusIcon className="size-3.5" /> {t("Add")}
+                </Button>
+              </div>
+            </details>
+            {scopeErr && (
+              <p role="alert" className="text-destructive text-xs">
+                {scopeErr}
+              </p>
+            )}
+            {/* Scope list */}
+            {scope.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                {scope.map((row) => (
+                  <div
+                    key={`${row.task_id}:${row.id}`}
+                    className="flex min-w-0 flex-wrap items-center gap-2 border-b py-2 text-sm last:border-0"
+                  >
+                    <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-muted-foreground text-xs">
+                      {SCOPE_KIND_LABELS[row.kind]}
+                    </span>
+                    <span className="min-w-0 grow basis-36 font-mono text-xs [overflow-wrap:anywhere]">
+                      {scopeValue(row)}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                    {row.pending_operator_review && <Badge variant="outline">{t("Awaiting review")}</Badge>}
+                    {row.review_rejected && <Badge variant="outline">{t("Rejected")}</Badge>}
+                    {row.task_id.toString() === taskId && (row.pending_operator_review || row.review_rejected) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-auto max-w-full whitespace-normal py-1.5"
+                        disabled={scopeBusy || unavailableScope}
+                        onClick={() => scopeState.select(row)}
+                      >
+                        {row.pending_operator_review ? t("Review historical access") : t("New grant after rejection")}
+                      </Button>
+                    )}
+                    {row.task_id.toString() === taskId ? (
+                      !row.pending_operator_review &&
+                      !row.review_rejected && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 shrink-0 px-1.5"
+                          aria-label={`${t("Remove")} · ${scopeValue(row)}`}
+                          disabled={scopeBusy || unavailableScope}
+                          onClick={() => void removeScope(row)}
+                        >
+                          <Trash2Icon className="size-3.5 text-red-500" />
+                        </Button>
+                      )
+                    ) : (
+                      <span className="text-muted-foreground text-xs">
+                        {t("Inherited")} · {t("Task #{id}", { id: row.task_id })}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted-foreground text-sm">
+                {unavailableScope ? snapshotLabel(scopeRead) : t("No test scope recorded.")}
+              </p>
+            )}
+          </div>
+        </section>
+        {/* Egress: what the per-task proxy enforces and its recent decisions */}
+        <TaskEgressCard taskId={taskId} scope={scopeRead.value} />
+        <TaskInterceptRulesCard taskId={taskId} />
+        {/* Operation constraints: allow / deny. Constraints are injected into the planner/worker system prompt at the next
           planning round to bound exploration (injection can be toggled per planner/worker in system settings). Changes do not interrupt
           immediately; the next planning round picks them up naturally. */}
-      <section className="min-w-0 space-y-3 border-t py-4">
-        <div>
-          <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
-            <ShieldAlertIcon className="size-4 text-muted-foreground" /> {t("Operation constraints")}
-            <span className="font-normal text-muted-foreground text-xs">
-              {t(
-                "(bounds planner/worker exploration, {count} in total; changes take effect at the next planning round)",
-                { count: constraintsRead === "ready" ? constraints.length : "—" },
-              )}
-            </span>
-          </h2>
-        </div>
-        <div className="flex flex-col gap-3">
-          <details className="group/add min-w-0">
-            <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
-              <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
-              {t("Add")} · {t("Operation constraints")}
-            </summary>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <NativeSelect
-                size="sm"
-                aria-label={t("Type")}
-                value={conKind}
-                onChange={(e) =>
-                  dispatch({ type: "constraintFormChanged", patch: { kind: e.target.value as TaskConstraint["kind"] } })
-                }
-              >
-                <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
-                <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
-              </NativeSelect>
-              <Input
-                className="h-7 w-full min-w-0 flex-1 text-sm sm:w-auto sm:min-w-56"
-                placeholder={t("One operation constraint, e.g. 'test only the current port, do not scan other ports'")}
-                value={conText}
-                onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void addConstraint();
-                }}
-                disabled={conBusy}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={conBusy || !conText.trim()}
-                onClick={() => void addConstraint()}
-              >
-                <PlusIcon className="size-3.5" /> {t("Add")}
-              </Button>
-            </div>
-          </details>
-          {conErr && (
-            <p role="alert" className="text-destructive text-xs">
-              {conErr}
-            </p>
-          )}
-          <SectionReadNotice state={constraintsRead} retry={loadConstraints} />
-          {/* Constraint list */}
-          {renderConstraints()}
-        </div>
-      </section>
+        <section className="sg-panel min-w-0 space-y-2.5 p-3">
+          <div>
+            <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
+              <ShieldAlertIcon className="size-4 text-muted-foreground" /> {t("Operation constraints")}
+              <span className="font-normal text-muted-foreground text-xs">
+                {t(
+                  "(bounds planner/worker exploration, {count} in total; changes take effect at the next planning round)",
+                  { count: constraintsRead === "ready" ? constraints.length : "—" },
+                )}
+              </span>
+            </h2>
+          </div>
+          <div className="flex flex-col gap-3">
+            <details className="group/add min-w-0">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm font-medium text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                <PlusIcon className="size-3.5 transition-transform group-open/add:rotate-45" />
+                {t("Add")} · {t("Operation constraints")}
+              </summary>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <NativeSelect
+                  size="sm"
+                  aria-label={t("Type")}
+                  value={conKind}
+                  onChange={(e) =>
+                    dispatch({
+                      type: "constraintFormChanged",
+                      patch: { kind: e.target.value as TaskConstraint["kind"] },
+                    })
+                  }
+                >
+                  <NativeSelectOption value="deny">{t("Deny")}</NativeSelectOption>
+                  <NativeSelectOption value="allow">{t("Allow")}</NativeSelectOption>
+                </NativeSelect>
+                <Input
+                  className="h-7 w-full min-w-0 flex-1 text-sm sm:w-auto sm:min-w-56"
+                  placeholder={t(
+                    "One operation constraint, e.g. 'test only the current port, do not scan other ports'",
+                  )}
+                  value={conText}
+                  onChange={(e) => dispatch({ type: "constraintFormChanged", patch: { text: e.target.value } })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addConstraint();
+                  }}
+                  disabled={conBusy}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={conBusy || !conText.trim()}
+                  onClick={() => void addConstraint()}
+                >
+                  <PlusIcon className="size-3.5" /> {t("Add")}
+                </Button>
+              </div>
+            </details>
+            {conErr && (
+              <p role="alert" className="text-destructive text-xs">
+                {conErr}
+              </p>
+            )}
+            <SectionReadNotice state={constraintsRead} retry={loadConstraints} />
+            {/* Constraint list */}
+            {renderConstraints()}
+          </div>
+        </section>
+      </div>
       {(coverage?.enabled || !coverage || evidence.error) && (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t py-3 text-muted-foreground text-xs">
           <span role={evidence.error ? "alert" : undefined} className={evidence.error ? "text-destructive" : undefined}>
@@ -1474,7 +1481,7 @@ function TaskEgressCard({ taskId, scope }: { taskId: string; scope: TaskScopeSta
   const olderHidden = olderEgressEntriesHidden(allEntries.length, recent.length, Boolean(view?.entries_truncated));
 
   return (
-    <section className="min-w-0 space-y-3 border-t py-4">
+    <section className="sg-panel min-w-0 space-y-2.5 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
           <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Task egress")}
@@ -1948,7 +1955,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   return (
-    <section className="min-w-0 space-y-3 border-t py-4">
+    <section className="sg-panel min-w-0 space-y-2.5 p-3">
       <div>
         <h2 className="flex flex-wrap items-center gap-2 font-medium text-sm">
           <ShieldCheckIcon className="size-4 text-muted-foreground" /> {t("Task-level asset intercept / allow")}

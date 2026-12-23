@@ -404,32 +404,31 @@ export default function TrafficPage() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">{t("Traffic")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-sm sm:gap-3 lg:justify-end lg:gap-4">
+    <div data-viewport-lock="true" className="flex h-full min-h-0 flex-1 flex-col gap-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("Traffic")}</h1>
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium text-xs",
+              "inline-flex h-5 items-center gap-1 rounded-[4px] border px-1.5 font-medium text-[11px]",
               traffic?.enabled
-                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground",
+                ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-border bg-muted text-muted-foreground",
             )}
           >
-            <RadioTowerIcon className="size-3.5" />
+            <RadioTowerIcon className="size-3" />
             {traffic?.enabled ? t("Recording") : t("Disabled")}
           </span>
           {traffic?.proxy && (
-            <span className="hidden max-w-[16rem] truncate font-mono text-muted-foreground text-xs lg:inline">
+            <span className="hidden max-w-[14rem] truncate rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground lg:inline">
               {traffic.proxy}
             </span>
           )}
-          <span className="text-muted-foreground text-xs tabular-nums">
+          <span className="text-[11px] text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={harInputRef}
             type="file"
@@ -437,20 +436,13 @@ export default function TrafficPage() {
             className="hidden"
             onChange={(e) => void handleHarFileChange(e)}
           />
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8"
-            disabled={harImporting}
-            onClick={() => harInputRef.current?.click()}
-          >
+          <Button variant="outline" size="sm" disabled={harImporting} onClick={() => harInputRef.current?.click()}>
             {harImporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <UploadIcon className="size-3.5" />}
             {harImporting ? t("Importing HAR…") : t("Import HAR")}
           </Button>
           <Button
             variant="outline"
             size="sm"
-            className="h-8"
             disabled={harExporting || !traffic?.count}
             onClick={() => void handleHarExport()}
           >
@@ -463,18 +455,18 @@ export default function TrafficPage() {
       <Tabs
         value={viewTab}
         onValueChange={(v) => dispatch({ type: "fieldsChanged", patch: { viewTab: v as "exchanges" | "hooks" } })}
-        className="flex min-h-0 flex-1 flex-col gap-4"
+        className="flex min-h-0 flex-1 flex-col gap-2"
       >
         <TabsList className="w-fit max-w-full overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="exchanges">{t("Exchanges")}</TabsTrigger>
           <TabsTrigger value="hooks">{t("Hooks")}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
+        <TabsContent value="hooks" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
           <TamperHooksPanel recentExchanges={exchanges} />
         </TabsContent>
 
-        <TabsContent value="exchanges" className="mt-0 flex min-h-0 flex-1 flex-col gap-4">
+        <TabsContent value="exchanges" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {harError ? (
             <Alert variant="destructive" className="flex items-center justify-between gap-2 py-2">
               <AlertDescription className="text-xs">{harError}</AlertDescription>
@@ -637,9 +629,8 @@ export default function TrafficPage() {
               />
             </div>
             <Button
-              variant="destructive"
+              variant={applied.host ? "destructive" : "outline"}
               size="sm"
-              className="h-8"
               disabled={!applied.host || deleting}
               title={applied.host ? undefined : t("Select a destination on the left or enter a host first")}
               onClick={() => dispatch({ type: "deleteRequested", mode: "filter" })}
@@ -652,7 +643,7 @@ export default function TrafficPage() {
             <Button
               variant="outline"
               size="sm"
-              className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              className="text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
               disabled={!traffic?.count || deleting}
               title={traffic?.count ? t("Delete all traffic and compact storage") : t("No traffic records yet")}
               onClick={() => dispatch({ type: "deleteRequested", mode: "all" })}
@@ -660,8 +651,8 @@ export default function TrafficPage() {
               <EraserIcon className="size-3.5" />
               {t("Purge all")}
             </Button>
-            <div className="relative max-w-sm flex-1">
-              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <div className="relative min-w-56 max-w-md flex-1">
+              <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
@@ -830,7 +821,7 @@ export default function TrafficPage() {
             <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
               <div className="min-h-0 flex-1 overflow-auto">
                 <Table>
-                  <TableHeader className="sticky top-0 z-10 bg-card">
+                  <TableHeader className="sticky top-0 z-10 bg-muted/90 backdrop-blur-xs">
                     <TableRow>
                       <TableHead className="w-10">
                         <Checkbox
@@ -880,7 +871,7 @@ export default function TrafficPage() {
                     {exchanges.map((e) => (
                       <TableRow
                         key={e.id}
-                        className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
+                        className={cn("cv-row-sm cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
                         onClick={() => selectExchange(e)}
                       >
                         <TableCell>

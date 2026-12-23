@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ThemeToggleButton } from "@/app/(main)/_components/main-content";
 import { PlaintextNotice } from "@/components/plaintext-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -481,7 +482,7 @@ function TaskDetailInner({ id }: { id: string }) {
       data-viewport-lock="true"
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-0 overflow-hidden"
     >
-      <header className="@container/task-header sticky top-0 z-20 flex max-h-[60dvh] min-w-0 shrink-0 flex-col gap-2 overflow-y-auto border-b bg-background px-3 py-2 sm:px-4 lg:px-6">
+      <header className="@container/task-header sticky top-0 z-20 flex max-h-[60dvh] min-w-0 shrink-0 flex-col gap-1.5 overflow-y-auto border-border/80 border-b bg-[var(--surface-header)] px-3 pt-2 pb-1.5 backdrop-blur-md lg:px-4">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
           <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-1.5">
             <SidebarTrigger className="-ml-1 shrink-0" />
@@ -545,6 +546,7 @@ function TaskDetailInner({ id }: { id: string }) {
               {t("Pending approvals ({count})", { count: approvalsUnavailable ? "?" : interceptPendingCount })}
             </Button>
             <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+            <ThemeToggleButton />
             {!terminal && (
               <>
                 <Button
@@ -741,7 +743,7 @@ function TaskDetailInner({ id }: { id: string }) {
         ref={contentRef}
         className={cn(
           "min-h-0 min-w-0 flex-1 overflow-y-auto",
-          tab === "sessions" ? "p-2 sm:p-3 lg:px-6" : "p-3 sm:p-4 lg:px-6",
+          tab === "sessions" ? "p-2 sm:p-2.5 lg:px-3" : "p-3 lg:px-4",
         )}
       >
         <TaskPanel value="sessions" className="mt-0 h-full min-h-[19rem]">

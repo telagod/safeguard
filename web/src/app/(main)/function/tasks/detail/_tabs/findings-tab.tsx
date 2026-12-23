@@ -133,8 +133,8 @@ function Row({
   const href = taskFindingHref(f, contextTaskId);
   const label = findingLabel(f);
   return (
-    <li className="min-w-0 space-y-2 py-3 text-sm">
-      <div className="flex min-w-0 @3xl/findings:flex-row flex-col @3xl/findings:items-start @3xl/findings:gap-4 gap-1">
+    <li className="cv-row min-w-0 space-y-2 px-3 py-2 text-sm transition-colors hover:bg-muted/25">
+      <div className="flex min-w-0 @3xl/findings:flex-row flex-col @3xl/findings:items-start @3xl/findings:gap-3 gap-1">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -142,29 +142,38 @@ function Row({
           className="flex min-w-0 flex-1 items-start gap-2 rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronRightIcon
-            className={cn("mt-1 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
+            className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
           />
-          <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <span className="flex min-w-0 flex-wrap items-center gap-2">
-              <StatusBadge domain="severity" value={f.severity} />
-              <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{label}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <StatusBadge domain="severity" value={f.severity} className="shrink-0" />
+              <span className="min-w-0 font-medium text-[13px] leading-snug [overflow-wrap:anywhere]">{label}</span>
               {f.inherited && (
-                <Badge variant="outline" className="max-w-full whitespace-normal">
+                <Badge variant="outline" className="max-w-full whitespace-normal text-[10px]">
                   {t("Source #{id} · read-only", { id: f.source_task_id ?? f.task_id ?? "—" })}
                 </Badge>
               )}
             </span>
             {f.summary && (
-              <span className={cn("text-muted-foreground [overflow-wrap:anywhere]", !open && "line-clamp-2")}>
+              <span
+                className={cn(
+                  "text-muted-foreground text-xs leading-snug [overflow-wrap:anywhere]",
+                  !open && "line-clamp-1",
+                )}
+              >
                 {f.summary}
               </span>
             )}
-            <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
               {!open && <VerificationBadge finding={f} />}
               <span>{t("Traffic evidence {count}", { count: f.traffic_count ?? 0 })}</span>
               {!open &&
                 f.assets?.slice(0, 2).map((asset) => (
-                  <code key={asset.id} className="max-w-40 truncate" title={`${asset.type} · ${asset.label}`}>
+                  <code
+                    key={asset.id}
+                    className="max-w-40 truncate rounded bg-muted/70 px-1 py-px font-mono text-[10px]"
+                    title={`${asset.type} · ${asset.label}`}
+                  >
                     {asset.label}
                   </code>
                 ))}
@@ -310,26 +319,34 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
         </div>
       )}
       {lists.all.length > 0 && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-            <fieldset aria-label={t("Findings")} className="flex min-w-0 flex-wrap gap-1">
+        <div className="overflow-hidden rounded-lg border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-border/70 border-b bg-muted/25 px-2.5 py-1.5">
+            <fieldset
+              aria-label={t("Findings")}
+              className="flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-border/60 bg-muted/50 p-0.5"
+            >
               {FILTERS.map(({ id, label }) => (
                 <Button
                   key={id}
-                  size="sm"
-                  variant={id === filter ? "secondary" : "ghost"}
+                  size="xs"
+                  variant="ghost"
                   aria-pressed={id === filter}
+                  className={cn(
+                    "h-6 gap-1 rounded-[4px] px-2 text-[11.5px] text-muted-foreground",
+                    id === filter && "bg-background font-medium text-foreground shadow-[0_1px_1px_rgb(0_0_0/0.06)]",
+                  )}
                   onClick={() => setFilter(id)}
                 >
                   {label}
-                  <span className="text-muted-foreground text-xs tabular-nums">{lists[id].length}</span>
+                  <span className="text-[10.5px] text-muted-foreground tabular-nums">{lists[id].length}</span>
                 </Button>
               ))}
             </fieldset>
             <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
               <Button
-                size="sm"
+                size="xs"
                 variant="ghost"
+                className="h-6 text-[11.5px]"
                 aria-label={
                   ascending
                     ? t("Discovery time currently ascending, click to toggle sort direction")
@@ -343,16 +360,16 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
                 }
               >
                 {t("Discovery time")}
-                {ascending ? <ArrowUpIcon /> : <ArrowDownIcon />}
+                {ascending ? <ArrowUpIcon className="size-3" /> : <ArrowDownIcon className="size-3" />}
               </Button>
-              <Button size="sm" variant="ghost" asChild>
+              <Button size="xs" variant="ghost" className="h-6 text-[11.5px]" asChild>
                 <Link prefetch={false} href={`/function/findings?view=inbox&task=${encodeURIComponent(taskId)}`}>
-                  {t("Open in all findings")} <ArrowUpRightIcon />
+                  {t("Open in all findings")} <ArrowUpRightIcon className="size-3" />
                 </Link>
               </Button>
             </div>
           </div>
-          <ul className="divide-y">
+          <ul className="divide-y divide-border/60">
             {items.map((f) => (
               <Row
                 key={`${f.source_task_id ?? f.task_id}:${f.id}`}
@@ -366,14 +383,14 @@ export function FindingsTab({ taskId, onNavigate }: { taskId: string; onNavigate
             ))}
           </ul>
           {!items.length && (
-            <div className="flex flex-wrap items-center justify-center gap-2 py-10 text-muted-foreground text-sm">
+            <div className="flex flex-wrap items-center justify-center gap-2 py-10 text-muted-foreground text-xs">
               {t("No matching findings.")}
-              <Button size="sm" variant="outline" onClick={() => setFilter("all")}>
+              <Button size="xs" variant="outline" onClick={() => setFilter("all")}>
                 {t("Clear filters")}
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
     </section>
   );

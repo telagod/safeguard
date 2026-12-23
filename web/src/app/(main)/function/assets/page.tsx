@@ -368,24 +368,24 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-8.5rem)] min-h-[26rem] flex-col gap-4 md:h-[calc(100vh-6rem)]">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">{t("Assets")}</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <span className="text-muted-foreground text-xs tabular-nums sm:text-sm">
+    <div data-viewport-lock="true" className="flex h-full min-h-0 flex-1 flex-col gap-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("Assets")}</h1>
+          <span className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums">
             {countRead.error || !countRead.value
               ? snapshotLabel(countRead)
               : t("{count} assets in total", { count: totalAssets })}
           </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
           {selected.size > 0 && (
             <Button variant="destructive" size="sm" onClick={() => openDelete(Array.from(selected) as number[])}>
               <Trash2Icon className="size-3.5" /> {t("Delete selected ({count})", { count: selected.size })}
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
-            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {t("Refresh")}
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} /> {t("Refresh")}
           </Button>
           <CompanyDialog onSaved={refresh} />
         </div>
@@ -397,7 +397,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
           updateQuery({ tab: v, asset_id: null, company_ref: null });
           dispatch({ type: "tabChanged", tab: v });
         }}
-        className="flex min-h-0 flex-1 flex-col gap-4"
+        className="flex min-h-0 flex-1 flex-col gap-2.5"
       >
         <div className="overflow-x-auto overflow-y-hidden">
           <TabsList variant="default">
@@ -434,7 +434,7 @@ function CompanyAssets({ companyId }: { companyId: number | null }) {
           <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
             <div className="min-h-0 flex-1 overflow-auto">
               <Table>
-                <TableHeader className="sticky top-0 z-10 bg-card">
+                <TableHeader className="sticky top-0 z-10 bg-muted/90 backdrop-blur-xs">
                   <TableRow>
                     <TableHead>{t("Company")}</TableHead>
                     <TableHead className="w-24 text-right">{t("Assets")}</TableHead>

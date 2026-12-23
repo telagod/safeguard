@@ -385,20 +385,20 @@ export default function MCPPage() {
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 md:gap-6">
+    <div className="flex flex-1 flex-col gap-3">
       <div>
-        <h1 className="font-semibold text-xl tracking-tight">MCP</h1>
-        <p className="text-muted-foreground text-sm">{t("External MCP tool servers · visibility granted per agent")}</p>
+        <h1 className="font-semibold text-lg tracking-tight">MCP</h1>
+        <p className="text-muted-foreground text-xs">{t("External MCP tool servers · visibility granted per agent")}</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         <button
           type="button"
           onClick={() => dispatch({ type: "newServerOpened" })}
-          className="flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-foreground/70 border-dashed text-foreground/70 transition hover:bg-muted/60 hover:shadow-sm"
+          className="flex min-h-[124px] flex-col items-center justify-center gap-2 rounded-xl border border-border border-dashed text-muted-foreground transition hover:border-foreground/40 hover:bg-muted/40 hover:text-foreground"
         >
-          <PlusIcon className="size-6" />
-          <span className="text-sm">{t("Add MCP")}</span>
+          <PlusIcon className="size-5" />
+          <span className="font-medium text-xs">{t("Add MCP")}</span>
         </button>
 
         {servers.map((s) => (
@@ -408,35 +408,41 @@ export default function MCPPage() {
               if (e.target instanceof Element && e.target.closest("[data-card-click-ignore]")) return;
               openEdit(s);
             }}
-            className="cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
+            className="cursor-pointer gap-2.5 transition hover:border-foreground/30 hover:shadow-xs"
           >
             <CardHeader>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
-                <CardTitle className="truncate text-base">{s.name}</CardTitle>
-                <Badge variant="outline" className="uppercase" lang="en">
+                <CardTitle className="min-w-0 truncate text-sm">{s.name}</CardTitle>
+                <Badge variant="outline" className="text-[10.5px] uppercase" lang="en">
                   {s.transport}
                 </Badge>
                 {renderConnectionStatus(s)}
-                <div className="ml-auto flex items-center gap-2" data-card-click-ignore>
+                <div className="ml-auto flex shrink-0 items-center gap-1.5" data-card-click-ignore>
                   <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} aria-label={t("Enable")} />
-                  <Button size="icon" variant="outline" aria-label={t("Delete")} onClick={() => removeServer(s)}>
-                    <Trash2Icon className="text-destructive" />
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-destructive"
+                    aria-label={t("Delete")}
+                    onClick={() => removeServer(s)}
+                  >
+                    <Trash2Icon className="size-3.5" />
                   </Button>
                 </div>
               </div>
             </CardHeader>
-            <CardContent className="grid gap-3">
-              <p className="text-muted-foreground text-sm">
+            <CardContent className="grid gap-2.5">
+              <p className="text-muted-foreground text-xs tabular-nums">
                 {s.tools && s.tools.length > 0
                   ? t("{count} tools", { count: s.tools.length })
                   : t("No tools discovered yet")}
               </p>
-              <div className="grid gap-2" data-card-click-ignore>
-                <span className="text-muted-foreground text-xs">{t("Visibility (granted per agent)")}</span>
-                <div className="flex flex-wrap gap-x-4 gap-y-2">
+              <div className="grid gap-1.5" data-card-click-ignore>
+                <span className="text-[11px] text-muted-foreground">{t("Visibility (granted per agent)")}</span>
+                <div className="flex flex-wrap gap-x-3.5 gap-y-1.5">
                   {agents.map((a) => (
-                    <div key={a.key} className="flex items-center gap-2 text-sm">
+                    <div key={a.key} className="flex items-center gap-1.5 text-xs">
                       <Checkbox
                         aria-label={a.name}
                         checked={(visibility[s.id] ?? []).includes(a.id)}

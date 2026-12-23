@@ -271,10 +271,10 @@ export default function SharedBrowserPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">{t("Shared browser")}</h1>
-          <p className="text-muted-foreground text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="font-semibold text-lg tracking-tight">{t("Shared browser")}</h1>
+          <p className="text-muted-foreground text-xs">
             {t(
               "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
             )}

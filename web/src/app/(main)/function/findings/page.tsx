@@ -1133,12 +1133,12 @@ function CompanyFindings({ company }: { company?: string }) {
     <div
       data-viewport-lock={view === "inbox" ? "true" : undefined}
       className={cn(
-        "@container/findings flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-px",
+        "@container/findings flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-px",
         view === "inbox" && "overflow-y-auto",
       )}
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="font-semibold text-xl tracking-tight">{t("Findings")}</h1>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <h1 className="font-semibold text-[15px] tracking-tight">{t("Findings")}</h1>
         <Tabs
           value={view}
           onValueChange={setUrlView}

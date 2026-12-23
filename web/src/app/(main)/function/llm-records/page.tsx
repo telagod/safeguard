@@ -254,37 +254,35 @@ export default function LLMRecordsPage() {
       : t("LLM call recording is off. Turn on the Recording toggle above to start capturing calls.");
 
   return (
-    <div data-viewport-lock="true" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-px sm:gap-4">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <RadioIcon className="h-5 w-5 text-muted-foreground" />
-          <h1 className="font-semibold text-xl tracking-tight">{t("LLM recording")}</h1>
-          <Badge variant="secondary">{total}</Badge>
+    <div data-viewport-lock="true" className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-px">
+      {/* Header + Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="mr-1 flex shrink-0 items-center gap-1.5">
+          <RadioIcon className="size-4 text-muted-foreground" />
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("LLM recording")}</h1>
+          <Badge variant="secondary" className="h-4.5 px-1.5 text-[10.5px] tabular-nums">
+            {total}
+          </Badge>
         </div>
-      </div>
-
-      {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+        <div className="relative min-w-40 max-w-xs flex-1">
+          <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             aria-label={t("Search Session ID...")}
             placeholder={t("Search Session ID...")}
             value={session}
             onChange={(e) => dispatch({ type: "sessionChanged", session: e.target.value })}
-            className="h-8 pl-8"
+            className="h-7 pl-8 text-xs"
           />
         </div>
         <Input
           aria-label={t("Model")}
           placeholder={t("Model")}
-          className="h-8 w-[38%] sm:w-48"
+          className="h-7 w-[36%] font-mono text-xs sm:w-40"
           value={model}
           onChange={(e) => dispatch({ type: "modelFilterChanged", model: e.target.value })}
         />
         <Select value={pickedTask} onValueChange={(task) => dispatch({ type: "taskFilterChanged", task })}>
-          <SelectTrigger size="sm" className="w-56">
+          <SelectTrigger size="sm" className="h-7 w-44 text-xs">
             <SelectValue placeholder={t("Select a task…")} />
           </SelectTrigger>
           <SelectContent>
@@ -303,9 +301,9 @@ export default function LLMRecordsPage() {
           </SelectContent>
         </Select>
         <Button
-          variant="destructive"
+          variant={pickedTask ? "destructive" : "outline"}
           size="sm"
-          className="h-8"
+          className="h-7 text-xs"
           disabled={!pickedTask || deleting}
           title={pickedTask ? undefined : t("Select a task above first")}
           onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
@@ -317,7 +315,7 @@ export default function LLMRecordsPage() {
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
         >
-          <SelectTrigger size="sm" className="w-28">
+          <SelectTrigger size="sm" className="h-7 w-24 text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -349,32 +347,32 @@ export default function LLMRecordsPage() {
           </label>
         </div>
 
-        <div className="ml-auto flex items-center gap-2 text-muted-foreground text-xs">
+        <div className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
           <Button
             variant="outline"
-            size="icon"
-            className="size-8"
+            size="icon-sm"
+            className="size-7"
             aria-label={t("Previous page")}
             disabled={page <= 0}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="size-3.5" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
           </span>
           <Button
             variant="outline"
-            size="icon"
-            className="size-8"
+            size="icon-sm"
+            className="size-7"
             aria-label={t("Next page")}
             disabled={page + 1 >= totalPages}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="size-3.5" />
           </Button>
         </div>
       </div>
@@ -389,7 +387,7 @@ export default function LLMRecordsPage() {
         >
           <div className="min-h-0 flex-1 overflow-auto">
             <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
+              <TableHeader className="sticky top-0 z-10 bg-[var(--surface-header)] backdrop-blur-md">
                 <TableRow>
                   <TableHead className="w-[130px]">{t("Time")}</TableHead>
                   <TableHead className="w-[60px]">{t("Task")}</TableHead>
@@ -416,7 +414,7 @@ export default function LLMRecordsPage() {
                   records.map((rec) => (
                     <TableRow
                       key={rec.id}
-                      className={cn("cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
+                      className={cn("cv-row-sm cursor-pointer", selected?.id === rec.id && "bg-accent hover:bg-accent")}
                       onClick={() => selectRecord(rec)}
                     >
                       <TableCell className="text-muted-foreground text-xs tabular-nums">

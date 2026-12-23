@@ -350,16 +350,19 @@ export function FindingsInbox(props: InboxProps) {
   if (!current) return props.fallback;
 
   return (
-    <div className="@container min-h-80 min-w-0 flex-1 overflow-hidden rounded-xl border bg-card text-card-foreground">
+    <div className="@container min-h-80 min-w-0 flex-1 overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
       <section
         aria-label={t("All findings")}
-        className="grid h-full min-h-0 @2xl:grid-cols-[minmax(18rem,35%)_minmax(0,1fr)] grid-cols-1 grid-rows-[minmax(0,1fr)]"
+        className="grid h-full min-h-0 @2xl:grid-cols-[minmax(18rem,34%)_minmax(0,1fr)] grid-cols-1 grid-rows-[minmax(0,1fr)]"
       >
         <div
           ref={list}
-          className={cn("@2xl:flex min-h-0 min-w-0 flex-col @2xl:border-r", previewOpen ? "hidden" : "flex")}
+          className={cn(
+            "@2xl:flex min-h-0 min-w-0 flex-col border-border/80 @2xl:border-r",
+            previewOpen ? "hidden" : "flex",
+          )}
         >
-          <div className="flex min-h-11 shrink-0 items-center gap-3 border-b px-3 text-muted-foreground text-xs">
+          <div className="flex h-9 shrink-0 items-center gap-2.5 border-border/75 border-b bg-muted/25 px-3 text-muted-foreground text-xs">
             <Checkbox
               checked={headerChecked}
               disabled={!selectableIds.length}
@@ -374,7 +377,7 @@ export function FindingsInbox(props: InboxProps) {
               <Kbd title={t("Next finding")}>J</Kbd>
             </span>
           </div>
-          <ul ref={rows} className="min-h-0 flex-1 divide-y overflow-y-auto">
+          <ul ref={rows} className="min-h-0 flex-1 divide-y divide-border/60 overflow-y-auto">
             {items.map((item, i) => {
               const firstAsset = item.assets?.[0];
               const findingId = item.finding_id;
@@ -383,13 +386,13 @@ export function FindingsInbox(props: InboxProps) {
                 <li
                   key={keys[i]}
                   className={cn(
-                    "flex min-w-0 items-start gap-1 border-l-2 pl-2.5",
-                    active ? "border-l-primary bg-primary/5" : "border-l-transparent hover:bg-muted/50",
+                    "cv-row flex min-w-0 items-start gap-1 border-l-2 pl-2.5 transition-colors",
+                    active ? "border-l-primary bg-accent/60" : "border-l-transparent hover:bg-muted/40",
                   )}
                 >
                   {findingId && !item.inherited ? (
                     <Checkbox
-                      className="mt-3.5"
+                      className="mt-2.5"
                       checked={selectedIds.has(findingId)}
                       onCheckedChange={(checked) => props.onToggleSelected(findingId, checked === true)}
                       aria-label={t("Select this weakness")}
@@ -402,21 +405,24 @@ export function FindingsInbox(props: InboxProps) {
                     data-inbox-row={i}
                     aria-current={active}
                     aria-keyshortcuts="j k ArrowUp ArrowDown"
-                    className="flex min-w-0 flex-1 flex-col gap-1.5 px-2 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    className="flex min-w-0 flex-1 flex-col gap-1 px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                     onClick={(event) => moveTo(i, event.detail === 0 ? "preview" : "auto")}
                   >
                     <span className="flex w-full flex-wrap items-center gap-1.5">
-                      <StatusBadge domain="severity" value={item.severity} className="px-1.5" />
+                      <StatusBadge domain="severity" value={item.severity} />
                       <VerificationBadge finding={item} showMissing />
-                      <span className="ml-auto text-muted-foreground text-xs">
+                      <span className="ml-auto text-[11px] text-muted-foreground">
                         {statusMeta("finding", item.status).label}
                       </span>
                     </span>
-                    <span className="line-clamp-2 w-full font-medium text-sm leading-snug [overflow-wrap:anywhere]">
+                    <span className="line-clamp-2 w-full font-medium text-[13px] leading-snug [overflow-wrap:anywhere]">
                       {titleOf(item)}
                     </span>
-                    <span className="flex w-full items-center gap-2 text-muted-foreground text-xs">
-                      <span className="min-w-0 flex-1 truncate" title={firstAsset?.label || item.task_description}>
+                    <span className="flex w-full items-center gap-2 text-[11px] text-muted-foreground">
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono"
+                        title={firstAsset?.label || item.task_description}
+                      >
                         {firstAsset?.label || item.task_description || item.summary || `#${item.id}`}
                       </span>
                       <time className="shrink-0 tabular-nums" dateTime={item.ts}>
@@ -428,7 +434,7 @@ export function FindingsInbox(props: InboxProps) {
               );
             })}
           </ul>
-          <div className="flex shrink-0 flex-wrap items-center gap-1 border-t px-2.5 py-2 text-muted-foreground text-xs tabular-nums">
+          <div className="flex shrink-0 flex-wrap items-center gap-1 border-border/75 border-t bg-muted/20 px-2.5 py-1.5 text-muted-foreground text-xs tabular-nums">
             <Select
               value={String(pageSize)}
               onValueChange={(value) => {

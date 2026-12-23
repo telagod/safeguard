@@ -130,21 +130,21 @@ export const ENGAGEMENT_MODES: EngagementModeDef[] = [
     description: t(
       "EV-prioritized entrypoints, fast dead-end circuit breaking, stop once high-value targets are captured",
     ),
-    badgeClass: "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300",
+    badgeClass: "border-border bg-muted/60 text-foreground/80",
   },
   {
     key: "deepen",
     label: t("Finding Deep-Dive"),
     shortLabel: t("Deepen"),
     description: t("Locked onto seed findings for permission mapping, escalation, lateral pivot, and PoC proof"),
-    badgeClass: "border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-300",
+    badgeClass: "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300",
   },
   {
     key: "audit",
     label: t("Surface Audit"),
     shortLabel: t("Audit"),
     description: t("Methodical P0-to-P3 attack surface sweep with strict asset coverage reconciliation"),
-    badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+    badgeClass: "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   },
 ];
 

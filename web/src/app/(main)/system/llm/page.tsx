@@ -1193,39 +1193,46 @@ export default function LLMPage() {
   const poolOn = pool?.enabled ?? false;
 
   return (
-    <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
-          <p className="text-muted-foreground text-sm">
+    <div className="flex flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="font-semibold text-[15px] tracking-tight">LLM</h1>
+          <p className="truncate text-muted-foreground text-xs">
             {t(
               "Format / model / rate-limit settings shared by all agents. Click a card to edit it; the starred card is the active profile.",
             )}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
-            <ZapIcon /> {t("Pool settings")}
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setPoolOpen(true)}>
+            <ZapIcon className="size-3.5" /> {t("Pool settings")}
             {poolOn && (
-              <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+              <Badge
+                variant="outline"
+                className="ml-0.5 h-4 border-emerald-500/50 px-1 text-[10px] text-emerald-600 dark:text-emerald-400"
+              >
                 {t("On")}
               </Badge>
             )}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
-            <PlusIcon /> {t("Create")}
+          <Button size="sm" className="h-7 text-xs" onClick={() => openEditor(null)}>
+            <PlusIcon className="size-3.5" /> {t("Create")}
           </Button>
         </div>
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
-        <TabsList>
-          <TabsTrigger value="profiles">{t("Model profiles")}</TabsTrigger>
-          <TabsTrigger value="retry">{t("Retry & backoff")}</TabsTrigger>
+        <TabsList variant="line" className="border-border/70 border-b pb-px">
+          <TabsTrigger value="profiles" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Model profiles")}
+          </TabsTrigger>
+          <TabsTrigger value="retry" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Retry & backoff")}
+          </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="profiles" className="mt-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <TabsContent value="profiles" className="mt-2.5">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
               const h = healthOf(p, health.get(p.id));
               return (
@@ -1241,33 +1248,39 @@ export default function LLMPage() {
                     }
                   }}
                   className={cn(
-                    "cursor-pointer gap-0 py-4 outline-none transition-colors hover:border-foreground/30",
-                    p.is_default && "border-amber-400/50 bg-amber-400/5",
+                    "cursor-pointer gap-0 py-3 outline-none transition-colors hover:border-foreground/30",
+                    p.is_default && "border-l-2 border-l-amber-400 bg-amber-400/[0.03]",
                   )}
                 >
-                  <CardContent className="grid gap-2 px-4">
+                  <CardContent className="grid gap-2 px-3">
                     <div className="flex items-start gap-2">
                       <StarIcon
                         className={cn(
-                          "mt-0.5 size-4 shrink-0",
+                          "mt-0.5 size-3.5 shrink-0",
                           p.is_default ? "fill-amber-400 text-amber-400" : "text-muted-foreground",
                         )}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-medium text-sm">{p.name}</span>
-                          <Badge variant="outline" className="uppercase" lang="en">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-semibold text-[13px]">{p.name}</span>
+                          <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] uppercase" lang="en">
                             {p.format}
                           </Badge>
-                          <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
+                          <Badge
+                            variant="outline"
+                            className={cn("ml-auto h-4.5 px-1.5 text-[10.5px] tabular-nums", h.cls)}
+                            title={h.hint}
+                          >
                             {h.label}
                           </Badge>
                         </div>
-                        <code className="mt-1 block truncate font-mono text-muted-foreground text-xs">{p.model}</code>
+                        <code className="mt-0.5 block truncate font-mono text-[11.5px] text-muted-foreground">
+                          {p.model}
+                        </code>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 pl-5.5 font-mono text-[11px] text-muted-foreground tabular-nums">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}
@@ -1288,11 +1301,11 @@ export default function LLMPage() {
                         ))}
                     </div>
 
-                    <div className="mt-1 flex gap-2">
+                    <div className="mt-0.5 flex gap-1.5 border-border/60 border-t pt-2">
                       <Button
-                        size="sm"
-                        variant="outline"
-                        className="flex-1"
+                        size="xs"
+                        variant={p.is_default ? "secondary" : "outline"}
+                        className="h-7 flex-1 text-xs"
                         disabled={p.is_default}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1302,15 +1315,16 @@ export default function LLMPage() {
                         {p.is_default ? t("Active") : t("Set as active")}
                       </Button>
                       <Button
-                        size="icon"
-                        variant="outline"
+                        size="icon-sm"
+                        variant="ghost"
+                        className="size-7 text-muted-foreground hover:text-destructive"
                         aria-label={t("Delete profile")}
                         onClick={(e) => {
                           e.stopPropagation();
                           void remove(p);
                         }}
                       >
-                        <Trash2Icon className="text-destructive" />
+                        <Trash2Icon className="size-3.5" />
                       </Button>
                     </div>
                   </CardContent>
@@ -1318,14 +1332,14 @@ export default function LLMPage() {
               );
             })}
             {profiles.length === 0 && (
-              <div className="col-span-full rounded-lg border border-dashed p-10 text-center text-muted-foreground text-sm">
+              <div className="col-span-full rounded-lg border border-dashed p-10 text-center text-muted-foreground text-xs">
                 {t('No model profiles yet — click "Create" in the top right to add the first one.')}
               </div>
             )}
           </div>
         </TabsContent>
 
-        <TabsContent value="retry" className="mt-4">
+        <TabsContent value="retry" className="mt-2.5">
           <RetryPolicyPanel />
         </TabsContent>
       </Tabs>

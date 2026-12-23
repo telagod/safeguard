@@ -489,13 +489,9 @@ export default function SystemSettingsPage() {
     return runtime.workerScaleMode === "auto" ? t("Auto") : t("Fixed");
   }
 
-  function trafficCaptureLabel() {
-    if (!loaded) return "—";
-    return trafficCapture ? t("On") : t("Off");
-  }
-
   const categories: {
     key: SettingsCategoryKey;
+    group: string;
     label: string;
     description: string;
     icon: React.ComponentType<{ className?: string }>;
@@ -503,6 +499,7 @@ export default function SystemSettingsPage() {
   }[] = [
     {
       key: "overview",
+      group: t("System"),
       label: t("Overview"),
       description: t("System status"),
       icon: ActivityIcon,
@@ -510,6 +507,7 @@ export default function SystemSettingsPage() {
     },
     {
       key: "proxy",
+      group: t("System"),
       label: t("Proxy & Network"),
       description: t("Egress routing, multi-IP pool & health"),
       icon: GlobeIcon,
@@ -517,6 +515,7 @@ export default function SystemSettingsPage() {
     },
     {
       key: "traffic",
+      group: t("System"),
       label: t("Traffic & Pacing"),
       description: t("MITM capture, auto-binding & noise rate"),
       icon: RadioTowerIcon,
@@ -524,6 +523,7 @@ export default function SystemSettingsPage() {
     },
     {
       key: "runtime",
+      group: t("Engine"),
       label: t("Runtime & Scaling"),
       description: t("Worker concurrency & Python path"),
       icon: CpuIcon,
@@ -531,6 +531,7 @@ export default function SystemSettingsPage() {
     },
     {
       key: "search",
+      group: t("Engine"),
       label: t("Search & Shodan"),
       description: t("Web search backend, Shodan API & proxies"),
       icon: SearchIcon,
@@ -538,22 +539,30 @@ export default function SystemSettingsPage() {
     },
     {
       key: "agent",
+      group: t("Preferences"),
       label: t("Agent & Preferences"),
       description: t("Constraints, experimental & key bindings"),
       icon: SlidersHorizontalIcon,
       badge: noaCompaction ? "NOA" : t("Standard"),
     },
   ];
+  const categoryGroups = [t("System"), t("Engine"), t("Preferences")].map((group) => ({
+    group,
+    items: categories.filter((c) => c.group === group),
+  }));
 
   return (
-    <div className="flex flex-1 flex-col gap-4">
+    <div className="flex flex-1 flex-col gap-3">
       <div>
-        <h1 className="font-semibold text-xl tracking-tight">{t("System settings")}</h1>
+        <h1 className="font-semibold text-lg tracking-tight">{t("System settings")}</h1>
       </div>
 
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
         {/* Category Navigation */}
-        <nav aria-label={t("Settings categories")} className="grid min-w-0 grid-cols-1 gap-1.5 lg:w-56 lg:shrink-0">
+        <nav
+          aria-label={t("Settings categories")}
+          className="grid min-w-0 grid-cols-1 gap-3 lg:sticky lg:top-16 lg:w-64 lg:shrink-0"
+        >
           <div className="min-w-0 lg:hidden">
             <Select
               value={activeCategory}
@@ -582,39 +591,44 @@ export default function SystemSettingsPage() {
               </SelectContent>
             </Select>
           </div>
-          {categories.map((cat) => {
-            const Icon = cat.icon;
-            const active = activeCategory === cat.key;
-            return (
-              <button
-                key={cat.key}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => selectCategory(cat.key)}
-                className={cn(
-                  "hidden min-w-0 items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors lg:flex lg:w-full",
-                  active
-                    ? "border-primary/40 bg-primary/10 text-foreground shadow-xs"
-                    : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                )}
-              >
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <Icon className={cn("mt-0.5 size-4 shrink-0", active && "text-primary")} />
-                  <div className="min-w-0">
-                    <div className="font-medium text-sm [overflow-wrap:anywhere]">{cat.label}</div>
-                    <div className="mt-0.5 text-muted-foreground text-xs leading-4 [overflow-wrap:anywhere]">
-                      {cat.description}
+          {categoryGroups.map(({ group, items }) => (
+            <div key={group} className="hidden space-y-1 lg:block">
+              <div className="px-2.5 font-medium text-[11px] text-muted-foreground/80 tracking-wide">{group}</div>
+              {items.map((cat) => {
+                const Icon = cat.icon;
+                const active = activeCategory === cat.key;
+                return (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => selectCategory(cat.key)}
+                    className={cn(
+                      "flex w-full min-w-0 items-center justify-between gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                      active
+                        ? "border-border bg-card text-foreground shadow-xs"
+                        : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-start gap-2">
+                      <Icon className={cn("mt-0.5 size-3.5 shrink-0", active && "text-foreground")} />
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[13px]">{cat.label}</div>
+                        <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground leading-4">
+                          {cat.description}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-                {cat.badge && (
-                  <Badge variant={active ? "secondary" : "outline"} className="shrink-0 text-[11px]">
-                    {loaded ? cat.badge : "—"}
-                  </Badge>
-                )}
-              </button>
-            );
-          })}
+                    {cat.badge && (
+                      <Badge variant={active ? "secondary" : "outline"} className="shrink-0 text-[10.5px]">
+                        {loaded ? cat.badge : "—"}
+                      </Badge>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Category Content */}
@@ -632,35 +646,67 @@ export default function SystemSettingsPage() {
           )}
           {activeCategory === "overview" && (
             <>
-              <div className="divide-y rounded-lg border text-sm">
-                <Link
-                  href="/system/llm"
-                  className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted/50"
-                >
-                  {t("Model profiles")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
-                </Link>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-muted/50"
-                  onClick={() => selectCategory("traffic")}
-                >
-                  {t("Traffic capture")}
-                  <span className="ml-auto text-muted-foreground text-xs">{trafficCaptureLabel()}</span>
-                  <ArrowUpRightIcon className="size-4 text-muted-foreground" />
-                </button>
-                <Link
-                  href="/system/intercept"
-                  className="flex items-center justify-between gap-4 px-4 py-3 hover:bg-muted/50"
-                >
-                  {t("Interception Rules")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
-                </Link>
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-muted/50"
-                  onClick={() => selectCategory("agent")}
-                >
-                  {t("Agent & Preferences")} <ArrowUpRightIcon className="size-4 text-muted-foreground" />
-                </button>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="overflow-hidden rounded-lg border border-border bg-card">
+                  <div className="border-border/70 border-b bg-muted/30 px-3.5 py-2 font-medium text-[11px] text-muted-foreground tracking-wide">
+                    {t("System settings")}
+                  </div>
+                  <div className="divide-y divide-border/70 text-[13px]">
+                    {categories
+                      .filter((c) => c.key !== "overview")
+                      .map((cat) => {
+                        const Icon = cat.icon;
+                        return (
+                          <button
+                            key={cat.key}
+                            type="button"
+                            className="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors hover:bg-muted/45"
+                            onClick={() => selectCategory(cat.key)}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                              <span className="truncate">{cat.label}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-2">
+                              {cat.badge && (
+                                <Badge variant="outline" className="text-[10.5px]">
+                                  {loaded ? cat.badge : "—"}
+                                </Badge>
+                              )}
+                              <ArrowUpRightIcon className="size-3.5 text-muted-foreground" />
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+                <div className="overflow-hidden rounded-lg border border-border bg-card">
+                  <div className="border-border/70 border-b bg-muted/30 px-3.5 py-2 font-medium text-[11px] text-muted-foreground tracking-wide">
+                    {t("AI & Tools")} · {t("Guardrails")} · {t("Administration")}
+                  </div>
+                  <div className="divide-y divide-border/70 text-[13px]">
+                    {[
+                      { href: "/system/llm", label: t("Model profiles"), tier: t("AI & Tools") },
+                      { href: "/system/mcp", label: "MCP", tier: t("AI & Tools") },
+                      { href: "/system/intercept", label: t("Interception Rules"), tier: t("Guardrails") },
+                      { href: "/system/intercept/assets", label: t("Asset Interception"), tier: t("Guardrails") },
+                      { href: "/system/notify", label: t("Notifications"), tier: t("Administration") },
+                      { href: "/system/chat-bridge", label: t("Chat bot"), tier: t("Administration") },
+                    ].map((link) => (
+                      <Link
+                        key={link.href}
+                        href={link.href}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2 transition-colors hover:bg-muted/45"
+                      >
+                        <span className="truncate">{link.label}</span>
+                        <span className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                          <span>{link.tier}</span>
+                          <ArrowUpRightIcon className="size-3.5" />
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
               </div>
               <SystemStatus />
             </>

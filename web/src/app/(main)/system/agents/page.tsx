@@ -52,34 +52,38 @@ function AgentGridCard({ agent, onOpen, onDeleted }: { agent: Agent; onOpen: () 
     }
   }
   return (
-    <div className="group relative flex flex-col gap-2 rounded-lg border p-4 transition-colors hover:border-primary/50">
-      <button type="button" onClick={onOpen} className="flex flex-col gap-2 text-left">
-        <div className="flex flex-wrap items-center gap-2">
-          <Bot className="size-4 text-muted-foreground" />
-          <span className="font-medium text-sm">{agent.name}</span>
-          <span className="font-mono text-muted-foreground text-xs">{agent.key}</span>
+    <div className="group relative flex flex-col gap-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-primary/45 hover:bg-muted/20">
+      <button type="button" onClick={onOpen} className="flex flex-col gap-1.5 text-left">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Bot className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-semibold text-[13px]">{agent.name}</span>
+          <span className="font-mono text-[11px] text-muted-foreground">{agent.key}</span>
           {agent.builtin ? (
-            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+            <Badge variant="secondary" className="h-4.5 px-1.5 py-0 text-[10px]">
               {t("Built-in")}
             </Badge>
           ) : (
-            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+            <Badge variant="outline" className="h-4.5 px-1.5 py-0 text-[10px]">
               {t("Custom")}
             </Badge>
           )}
           {!agent.enabled && (
-            <Badge variant="outline" className="px-1.5 py-0 text-[10px] text-destructive">
+            <Badge variant="outline" className="h-4.5 px-1.5 py-0 text-[10px] text-destructive">
               {t("Disabled")}
             </Badge>
           )}
         </div>
-        <p className="line-clamp-2 min-h-8 text-muted-foreground text-xs">
+        <p className="line-clamp-2 min-h-8 text-[11.5px] text-muted-foreground leading-snug">
           {agent.description ? agent.description : t("(no description)")}
         </p>
-        <div className="flex flex-wrap gap-1.5 text-[10px] text-muted-foreground">
-          <span className="rounded border px-1.5 py-0.5">MCP {agent.mcp_count ?? 0}</span>
-          <span className="rounded border px-1.5 py-0.5">{t("Skill {count}", { count: agent.skill_count ?? 0 })}</span>
-          <span className="rounded border px-1.5 py-0.5">{t("Tools {count}", { count: agent.tool_count ?? 0 })}</span>
+        <div className="flex flex-wrap gap-1 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+          <span className="rounded bg-muted/70 px-1.5 py-0.5">MCP {agent.mcp_count ?? 0}</span>
+          <span className="rounded bg-muted/70 px-1.5 py-0.5">
+            {t("Skill {count}", { count: agent.skill_count ?? 0 })}
+          </span>
+          <span className="rounded bg-muted/70 px-1.5 py-0.5">
+            {t("Tools {count}", { count: agent.tool_count ?? 0 })}
+          </span>
         </div>
       </button>
       {!agent.builtin && (
@@ -216,11 +220,11 @@ export default function AgentsPage() {
   const editing = agents.find((a) => a.key === editKey) ?? null;
 
   return (
-    <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">{t("Agent")}</h1>
-          <p className="text-muted-foreground text-sm">
+    <div className="flex flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("Agent")}</h1>
+          <p className="truncate text-muted-foreground text-xs">
             {t("Prompts/configs for built-in agents, plus creating and managing custom conversational agents")}
           </p>
         </div>
@@ -232,16 +236,18 @@ export default function AgentsPage() {
         />
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("Agent list")}</CardTitle>
-          <CardDescription>{t("{count} total", { count: agents.length })}</CardDescription>
+      <Card size="sm">
+        <CardHeader className="flex-row items-center justify-between border-border/60 border-b bg-muted/20 py-2">
+          <CardTitle className="font-semibold text-[12.5px]">{t("Agent list")}</CardTitle>
+          <CardDescription className="text-[11px] tabular-nums">
+            {t("{count} total", { count: agents.length })}
+          </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="pt-3">
           {agents.length === 0 ? (
-            <p className="py-6 text-center text-muted-foreground text-sm">{t("(no agents)")}</p>
+            <p className="py-6 text-center text-muted-foreground text-xs">{t("(no agents)")}</p>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {agents.map((a) => (
                 <AgentGridCard key={a.key} agent={a} onOpen={() => setEditKey(a.key)} onDeleted={reload} />
               ))}

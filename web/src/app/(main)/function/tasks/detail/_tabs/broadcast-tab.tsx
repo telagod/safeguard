@@ -361,35 +361,35 @@ function BroadcastRow({
   return (
     <div
       className={cn(
-        "relative grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 sm:grid-cols-[4.5rem_1.75rem_minmax(0,1fr)]",
+        "cv-row relative grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 sm:grid-cols-[4.25rem_1.5rem_minmax(0,1fr)]",
         fresh && "bg-primary/5",
       )}
     >
       {/* Time column */}
-      <div className="hidden py-3 text-right text-muted-foreground text-xs tabular-nums sm:block">
-        <div>{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
-        <div className="text-[11px] opacity-70">{relTime(ts, now)}</div>
+      <div className="hidden py-2 text-right text-[11px] text-muted-foreground tabular-nums sm:block">
+        <div className="leading-tight">{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</div>
+        <div className="text-[10px] opacity-65">{relTime(ts, now)}</div>
       </div>
 
       {/* Timeline: vertical line + type dot */}
       <div className="relative flex justify-center">
-        <span className="absolute inset-y-0 w-px bg-border" />
+        <span className="absolute inset-y-0 w-px bg-border/80" />
         <span
           className={cn(
-            "relative mt-3.5 flex size-6 items-center justify-center rounded-full text-white ring-4 ring-background",
+            "relative mt-2 flex size-5 items-center justify-center rounded-full text-white ring-3 ring-background",
             meta.dot,
           )}
         >
-          <Icon className="size-3.5" />
+          <Icon className="size-3" />
         </span>
       </div>
 
       {/* Content column */}
-      <div className="min-w-0 border-b py-3 pr-1 last:border-b-0">
+      <div className="min-w-0 border-border/60 border-b py-2 pr-1 last:border-b-0">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full min-w-0 items-start gap-2 text-left"
+          className="flex w-full min-w-0 items-start gap-1.5 text-left"
         >
           <ChevronRightIcon
             className={cn("mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -397,22 +397,26 @@ function BroadcastRow({
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <KindChip kind={kind} />
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">#{node.id}</code>
+              <code className="rounded bg-muted px-1 py-px font-mono text-[10.5px] text-muted-foreground">
+                #{node.id}
+              </code>
               <NodeStateBadge node={node} />
               {node.priority > 0 && (kind === "goal" || kind === "intent") && (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground text-xs">P{node.priority}</span>
+                <span className="rounded bg-muted px-1 py-px text-[10.5px] text-muted-foreground tabular-nums">
+                  P{node.priority}
+                </span>
               )}
               {fresh && (
-                <span className="rounded bg-primary px-1.5 py-0.5 font-semibold text-[10px] text-primary-foreground">
+                <span className="rounded bg-primary px-1 py-px font-semibold text-[10px] text-primary-foreground">
                   {t("New")}
                 </span>
               )}
-              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-muted-foreground text-xs">
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
                 <span className="tabular-nums sm:hidden">{Number.isNaN(ts) ? "--:--:--" : clockFmt.format(ts)}</span>
-                <span>{node.origin || "system"}</span>
+                <span className="font-mono text-[10.5px]">{node.origin || "system"}</span>
               </span>
             </div>
-            <p className={cn("mt-1 break-words text-sm", !open && "line-clamp-2")}>
+            <p className={cn("mt-0.5 break-words text-[12.5px] leading-snug", !open && "line-clamp-2")}>
               {summary || t("Node #{id}", { id: node.id })}
             </p>
 

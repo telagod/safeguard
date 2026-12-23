@@ -747,26 +747,28 @@ export default function InterceptPage() {
   return (
     <div className="flex flex-1 flex-col gap-5 p-6">
       {/* ---- header ---- */}
-      <div className="flex items-center gap-2.5">
-        <ShieldAlertIcon className="h-5 w-5 shrink-0" />
-        <div>
-          <h1 className="font-semibold text-lg leading-tight">{t("Command interception")}</h1>
-          <p className="mt-0.5 text-muted-foreground text-sm">
-            {t(
-              "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
-            )}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <ShieldAlertIcon className="size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0">
+            <h1 className="font-semibold text-[15px] tracking-tight">{t("Command interception")}</h1>
+            <p className="truncate text-muted-foreground text-xs">
+              {t(
+                "Tools are matched against interception rules before execution; unmatched commands can be judged by the model fallback",
+              )}
+            </p>
+          </div>
         </div>
       </div>
 
       {/* ---- interception scope info bar (shared by rule matching and the model fallback: tools outside the scope are handled by neither) ---- */}
       <div
-        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${
-          scopeTools.length === 0 ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : "bg-muted/40"
+        className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-1.5 ${
+          scopeTools.length === 0 ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : "border-border bg-card"
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2 text-sm">
-          <ListFilterIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <ListFilterIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium">{t("Interception scope")}</span>
           {scopeTools.length === 0 ? (
             <span className="text-amber-700 dark:text-amber-500">
@@ -774,10 +776,10 @@ export default function InterceptPage() {
             </span>
           ) : (
             <>
-              <Badge variant="secondary" className="shrink-0">
+              <Badge variant="secondary" className="h-4.5 shrink-0 px-1.5 text-[10.5px] tabular-nums">
                 {t("{count} tools", { count: scopeTools.length })}
               </Badge>
-              <span className="truncate text-muted-foreground" title={scopeTools.join(", ")}>
+              <span className="truncate font-mono text-[11.5px] text-muted-foreground" title={scopeTools.join(", ")}>
                 {scopeTools.join(", ")}
               </span>
             </>
@@ -785,40 +787,44 @@ export default function InterceptPage() {
         </div>
         <Button
           variant={scopeTools.length === 0 ? "default" : "outline"}
-          size="sm"
-          className="shrink-0"
+          size="xs"
+          className="h-6.5 shrink-0 text-xs"
           onClick={openScope}
         >
-          <ListFilterIcon className="h-4 w-4" />
+          <ListFilterIcon className="size-3" />
           {t("Adjust scope")}
         </Button>
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
-        <TabsList>
-          <TabsTrigger value="rules">{t("Interception rules")}</TabsTrigger>
-          <TabsTrigger value="judge">{t("Model config")}</TabsTrigger>
+        <TabsList variant="line" className="border-border/70 border-b pb-px">
+          <TabsTrigger value="rules" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Interception rules")}
+          </TabsTrigger>
+          <TabsTrigger value="judge" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Model config")}
+          </TabsTrigger>
         </TabsList>
 
         {/* ---- tab: interception rules ---- */}
-        <TabsContent value="rules" className="mt-4 flex flex-col gap-4">
+        <TabsContent value="rules" className="mt-2.5 flex flex-col gap-2.5">
           <div className="flex items-center justify-between gap-3">
             <p className="text-muted-foreground text-xs">
               {t("Rules are matched one by one in priority order (higher numbers first); the first match wins")}
             </p>
-            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="shrink-0">
-              <PlusIcon className="h-4 w-4" />
+            <Button onClick={() => dispatch({ type: "newRuleOpened" })} size="sm" className="h-7 shrink-0 text-xs">
+              <PlusIcon className="size-3.5" />
               {t("Create rule")}
             </Button>
           </div>
 
-          <Card>
+          <Card className="py-0">
             <CardContent className="p-0">{renderRules()}</CardContent>
           </Card>
         </TabsContent>
 
         {/* ---- tab: model config ---- */}
-        <TabsContent value="judge" className="mt-4">
+        <TabsContent value="judge" className="mt-2.5">
           <JudgeCard />
         </TabsContent>
       </Tabs>

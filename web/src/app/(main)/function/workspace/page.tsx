@@ -223,10 +223,10 @@ export default function WorkspacePage() {
         </div>
       </div>
 
-      <Card>
+      <Card className="overflow-hidden py-0">
         <CardContent className="p-0">
           <Table>
-            <TableHeader>
+            <TableHeader className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
               <TableRow>
                 <TableHead>{t("Name")}</TableHead>
                 <TableHead className="w-28 text-right">{t("Size")}</TableHead>
@@ -243,7 +243,7 @@ export default function WorkspacePage() {
                 </TableRow>
               )}
               {entries.map((e) => (
-                <TableRow key={e.path}>
+                <TableRow key={e.path} className="cv-row-sm">
                   <TableCell>
                     <button
                       type="button"
@@ -258,10 +258,10 @@ export default function WorkspacePage() {
                       <span className="truncate font-mono text-sm">{e.name}</span>
                     </button>
                   </TableCell>
-                  <TableCell className="text-right font-mono text-muted-foreground text-xs">
+                  <TableCell className="text-right font-mono text-muted-foreground text-xs tabular-nums">
                     {e.dir ? "—" : formatBytes(e.size)}
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-xs">
+                  <TableCell className="text-muted-foreground text-xs tabular-nums">
                     {formatShortDateTime(e.mtime, { year: true, seconds: false })}
                   </TableCell>
                   <TableCell>
