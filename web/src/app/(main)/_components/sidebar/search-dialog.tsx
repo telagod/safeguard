@@ -15,24 +15,15 @@ import { auth } from "@/lib/auth";
 import { updateQuery } from "@/lib/navigation";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import { hitHref, isSearchShortcut, type NavigationHit, searchPath } from "@/navigation/sidebar/links";
-import { auditItems, auditTitle, primaryItems, relatedItems, settingsItems } from "@/navigation/sidebar/sidebar-items";
+import { navGroups } from "@/navigation/sidebar/sidebar-items";
 import { useCompanyStore } from "@/stores/company/company-store";
 
 const placeholder = t("Search pages, tasks, findings and assets…");
-const pages = [
-  {
-    title: t("Primary navigation"),
-    items: primaryItems,
-    aliases: [t("Overview"), t("Engagements")],
-  },
-  { title: t("Engagements"), items: relatedItems, aliases: [] },
-  { title: auditTitle, items: auditItems.filter((item) => item.id !== "approvals"), aliases: [t("Evidence")] },
-  {
-    title: t("System Settings"),
-    items: settingsItems,
-    aliases: [t("AI & Tools"), t("Guardrails"), t("Administration")],
-  },
-];
+const pages = navGroups.map((group) => ({
+  title: group.label,
+  items: group.items,
+  aliases: group.aliases ?? [],
+}));
 
 const sections = [
   { kind: "task", title: t("Tasks"), icon: Target },

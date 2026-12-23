@@ -4,11 +4,17 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
+import { Moon, Sun } from "lucide-react";
+
 import { AiPlanDialog } from "@/components/batch/ai-plan-dialog";
 import { InstallPwaButton } from "@/components/pwa/install-pwa-button";
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { t } from "@/i18n";
+import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { cn } from "@/lib/utils";
+import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { shouldShowMobileNav } from "./mobile-bottom-nav";
 import { SectionSwitcher } from "./section-switcher";
@@ -26,7 +32,31 @@ function isFullBleed(pathname: string) {
   // Static export enables trailingSlash, so the list page's own pathname is "/function/tasks/",
   // strip the trailing slash before the prefix test, or the list page would be mistaken for a detail page and lose the global header.
   const normalized = p.replace(/\/+$/, "");
-  return normalized.startsWith("/function/tasks/");
+  return normalized.startsWith("/function/tasks/") || normalized === "/function/findings/detail";
+}
+
+export function ThemeToggleButton() {
+  const resolved = usePreferencesStore((s) => s.resolvedThemeMode);
+  const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
+  const isDark = resolved === "dark";
+  const toggle = () => {
+    const next = isDark ? "light" : "dark";
+    setThemeMode(next);
+    void persistPreference("theme_mode", next);
+  };
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      onClick={toggle}
+      aria-label={isDark ? t("Light") : t("Dark")}
+      title={isDark ? t("Light") : t("Dark")}
+      className="size-7 text-muted-foreground hover:text-foreground"
+    >
+      {isDark ? <Sun className="size-3.5" aria-hidden="true" /> : <Moon className="size-3.5" aria-hidden="true" />}
+    </Button>
+  );
 }
 
 export function MainContent({ children }: { children: ReactNode }) {
@@ -69,6 +99,7 @@ export function MainContent({ children }: { children: ReactNode }) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <InstallPwaButton />
+            <ThemeToggleButton />
           </div>
         </div>
       </header>
