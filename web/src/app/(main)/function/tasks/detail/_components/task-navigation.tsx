@@ -78,10 +78,10 @@ export function TaskNavigation({
   }, [tab]);
 
   return (
-    <div className="flex min-w-0 @3xl/task-header:flex-row flex-col @3xl/task-header:items-center gap-x-5 gap-y-1">
+    <div className="flex min-w-0 @3xl/task-header:flex-row flex-col @3xl/task-header:items-center gap-x-3 gap-y-1.5">
       <fieldset
         aria-label={t("Task views")}
-        className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5"
+        className="flex min-w-0 shrink-0 items-center gap-0.5 rounded-lg border border-border/70 bg-muted/60 p-0.5"
       >
         {TASK_VIEWS.map((view) => (
           <Button
@@ -91,20 +91,29 @@ export function TaskNavigation({
             variant="ghost"
             aria-pressed={view === current}
             data-task-view={view.id}
-            className="h-auto min-h-7 min-w-0 flex-1 whitespace-normal @sm/task-header:px-4 px-1 @sm/task-header:text-sm text-muted-foreground text-xs [overflow-wrap:anywhere] aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
+            className="h-auto min-h-6 min-w-0 flex-1 gap-1.5 whitespace-normal rounded-md @sm/task-header:px-3 px-1.5 font-medium @sm/task-header:text-xs text-muted-foreground text-xs [overflow-wrap:anywhere] aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
             onClick={() => onNavigate(view.tabs[0].value)}
           >
-            {view.label}
+            <span>{view.label}</span>
+            <span className="hidden text-[10px] text-muted-foreground/75 tabular-nums sm:inline">
+              {view.tabs.length}
+            </span>
           </Button>
         ))}
       </fieldset>
+      <span className="@3xl/task-header:block hidden h-4 w-px shrink-0 bg-border" aria-hidden="true" />
       <div className="min-w-0 overflow-x-auto" ref={strip}>
-        <TabsList aria-label={current.label} variant="line" className="min-w-max gap-1 px-1 sm:gap-2">
+        <TabsList aria-label={current.label} variant="line" className="min-w-max gap-0.5 px-0.5 pb-px sm:gap-1">
           {current.tabs.map((item) => (
-            <TabsTrigger key={item.value} data-task-tab={item.value} value={item.value} className="px-2 text-[13px]">
+            <TabsTrigger
+              key={item.value}
+              data-task-tab={item.value}
+              value={item.value}
+              className="px-2.5 pb-1.5 text-[12.5px] data-active:font-semibold data-active:text-foreground"
+            >
               {item.label}
               {item.value === "intercept" && pendingCount > 0 && (
-                <span className="rounded-md bg-amber-500/15 px-1.5 font-semibold text-amber-900 text-xs tabular-nums dark:text-amber-200">
+                <span className="rounded bg-amber-500/15 px-1 font-semibold text-[11px] text-amber-800 tabular-nums dark:text-amber-300">
                   {pendingCount}
                 </span>
               )}

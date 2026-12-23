@@ -345,16 +345,16 @@ export default function ToolsPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-semibold text-xl tracking-tight">{t("Tools")}</h1>
-          <p className="text-muted-foreground text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="font-semibold text-[15px] tracking-tight">{t("Tools")}</h1>
+          <p className="truncate text-muted-foreground text-xs">
             {t("Descriptions/bindings for system tools, plus custom tools (command/script/http)")}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger className="h-8 w-40 text-sm" aria-label={t("Category")}>
+            <SelectTrigger className="h-7 w-36 text-xs" aria-label={t("Category")}>
               <SelectValue placeholder={t("All categories")} />
             </SelectTrigger>
             <SelectContent>
@@ -366,10 +366,10 @@ export default function ToolsPage() {
               ))}
             </SelectContent>
           </Select>
-          <div className="relative w-64">
+          <div className="relative w-60">
             <SearchIcon className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
-              className="h-8 pl-8 text-sm"
+              className="h-7 pl-8 text-xs"
               placeholder={t("Search tool name, description, agent…")}
               value={query}
               onChange={(e) => dispatch({ type: "queryChanged", query: e.target.value })}
@@ -378,7 +378,7 @@ export default function ToolsPage() {
         </div>
       </div>
 
-      {audit && (
+      {audit && Array.isArray(audit.agents) && typeof audit.window_days === "number" && (
         <Card>
           <CardHeader>
             <CardTitle>{t("Tool design audit (last {days} days)", { days: audit.window_days })}</CardTitle>
@@ -388,23 +388,23 @@ export default function ToolsPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {audit.agents.map((a) => (
-                <div key={a.agent_key} className="rounded-md border p-3 text-xs">
+              {(audit.agents ?? []).map((a) => (
+                <div key={a.agent_key} className="rounded-lg border border-border bg-muted/20 p-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-medium font-mono">{a.agent_key}</span>
-                    <Badge variant="secondary" className="font-normal text-xs">
+                    <Badge variant="secondary" className="font-normal text-[11px] tabular-nums">
                       {t("{visible} visible / {bound} bound", { visible: a.visible, bound: a.bound })}
                     </Badge>
                   </div>
-                  <p className="mt-1 text-muted-foreground">
+                  <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
                     {t("{deferred} deferred · {calls} calls · {errors} errors", {
                       deferred: a.deferred,
                       calls: a.calls,
                       errors: a.errors,
                     })}
                   </p>
-                  {a.unused_bound.length > 0 && (
-                    <p className="mt-1 truncate text-muted-foreground" title={a.unused_bound.join(", ")}>
+                  {(a.unused_bound ?? []).length > 0 && (
+                    <p className="mt-1 truncate text-[11px] text-muted-foreground" title={a.unused_bound.join(", ")}>
                       {t("Unused: {tools}", {
                         tools: a.unused_bound.slice(0, 6).join(", ") + (a.unused_bound.length > 6 ? "…" : ""),
                       })}
@@ -413,15 +413,15 @@ export default function ToolsPage() {
                 </div>
               ))}
             </div>
-            <p className="text-muted-foreground text-xs">
+            <p className="text-muted-foreground text-xs tabular-nums">
               {t("{skills} skills called · {missing} missing", {
-                skills: audit.skills.length,
-                missing: audit.missing_skills.length,
+                skills: (audit.skills ?? []).length,
+                missing: (audit.missing_skills ?? []).length,
               })}
-              {audit.tools.filter((tool) => tool.calls > 0 && tool.errors > 0).length > 0
+              {(audit.tools ?? []).filter((tool) => tool.calls > 0 && tool.errors > 0).length > 0
                 ? " · " +
                   t("Highest error rates: {list}", {
-                    list: audit.tools
+                    list: (audit.tools ?? [])
                       .filter((tool) => tool.calls > 0 && tool.errors > 0)
                       .sort((a, b) => b.error_rate - a.error_rate)
                       .slice(0, 5)

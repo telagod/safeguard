@@ -38,5 +38,6 @@ export function resolveDraftAgentKey(
   }
   if (currentKey && hasKey(currentKey)) return currentKey;
   if (hasKey("auto")) return "auto";
-  return "";
+  if (hasKey("mainagent")) return "mainagent";
+  return agents[0]?.key ?? "";
 }

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ThemeToggleButton } from "@/app/(main)/_components/main-content";
 import { CopyButton } from "@/components/copy-button";
 import { FindingDeepenDialog } from "@/components/finding-deepen-dialog";
 import { FindingLootChatsPanel } from "@/components/finding-loot-chats-panel";
@@ -112,9 +113,9 @@ function verificationClaim(claim?: string) {
 // FieldRow is one label/value line in the right-hand status panel.
 function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-3 py-2.5">
-      <span className="shrink-0 pt-0.5 text-muted-foreground text-xs">{label}</span>
-      <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm">{children}</div>
+    <div className="flex items-start justify-between gap-4 py-2">
+      <span className="shrink-0 pt-0.5 text-[11px] text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 flex-1 flex-col items-end gap-1 overflow-hidden text-right text-xs">{children}</div>
     </div>
   );
 }
@@ -245,22 +246,29 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
   const title = finding.name || finding.vulnclass || t("Uncategorized");
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
+    <Tabs
+      value={tab}
+      onValueChange={setTab}
+      data-viewport-lock="true"
+      className="flex min-h-0 flex-1 flex-col gap-0 overflow-hidden"
+    >
       {/* Sticky header */}
-      <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
+      <header className="sticky top-0 z-20 flex shrink-0 flex-col gap-1 border-border/80 border-b bg-[var(--surface-header)] px-3 pt-2 pb-1 backdrop-blur-md lg:px-4">
         <div className="flex flex-wrap items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
-          <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href={backHref}>
-              <ArrowLeftIcon />
+          <SidebarTrigger className="-ml-1 size-7 text-muted-foreground hover:text-foreground" />
+          <Button asChild variant="ghost" size="icon-sm" className="size-7 text-muted-foreground hover:text-foreground">
+            <Link href={backHref} aria-label={t("Back to findings")}>
+              <ArrowLeftIcon className="size-3.5" />
             </Link>
           </Button>
-          <ShieldAlertIcon className="size-4 text-muted-foreground" />
-          <h1 className="max-w-md truncate font-semibold text-sm" title={title}>
+          <ShieldAlertIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <h1 className="min-w-0 max-w-xl truncate font-semibold text-[14px] tracking-tight" title={title}>
             {title}
           </h1>
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">#{finding.id}</code>
-          <Separator orientation="vertical" className="mx-1 h-4" />
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+            #{finding.id}
+          </code>
+          <Separator orientation="vertical" className="mx-0.5 data-[orientation=vertical]:h-3.5" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
           <ReportStateBadge state={finding.report_state} />
@@ -268,15 +276,17 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
           {finding.finding_category && (
             <Badge
               variant="outline"
-              className={cn("text-xs", findingCategoryMeta(finding.finding_category).badgeClass)}
+              className={cn("h-5 text-[11px]", findingCategoryMeta(finding.finding_category).badgeClass)}
             >
               {findingCategoryMeta(finding.finding_category).label}
             </Badge>
           )}
           {finding.inherited && finding.source_task_id && (
-            <Badge variant="outline">{t("Source task #{id} · read-only", { id: finding.source_task_id })}</Badge>
+            <Badge variant="outline" className="h-5 text-[11px]">
+              {t("Source task #{id} · read-only", { id: finding.source_task_id })}
+            </Badge>
           )}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-1.5">
             <Button
               size="sm"
               variant="outline"
@@ -297,30 +307,61 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                 {t("Deepen")}
               </Button>
             )}
+            <ThemeToggleButton />
           </div>
         </div>
-        <TabsList className="max-w-full overflow-x-auto overflow-y-hidden">
-          <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
-          <TabsTrigger value="lineage">{t("Exploration graph")}</TabsTrigger>
+        <TabsList variant="line" className="max-w-full gap-1 overflow-x-auto overflow-y-hidden pb-px">
+          <TabsTrigger value="overview" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Overview")}
+          </TabsTrigger>
+          <TabsTrigger value="lineage" className="px-2.5 pb-1.5 text-[12.5px]">
+            {t("Exploration graph")}
+          </TabsTrigger>
         </TabsList>
       </header>
 
       {/* Tab content */}
-      <div className="flex-1 p-4 lg:p-6">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 lg:px-4">
         {/* Overview: left (digest + evidence) / right (status panel) */}
         <TabsContent value="overview" className="mt-0">
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_290px]">
             {/* Left column */}
-            <div className="flex flex-col gap-4 lg:col-span-2">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm">{t("Digest")}</CardTitle>
+            <div className="flex min-w-0 flex-col gap-3">
+              <Card size="sm">
+                <CardHeader className="border-border/60 border-b bg-muted/20 py-2">
+                  <CardTitle className="font-semibold text-[12.5px]">{t("Digest")}</CardTitle>
                 </CardHeader>
-                <CardContent>
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.summary || t("(no digest)")}</p>
+                <CardContent className="py-2.5">
+                  <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
+                    {finding.summary || t("(no digest)")}
+                  </p>
                 </CardContent>
               </Card>
-              <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
+              <Card size="sm">
+                <CardHeader className="border-border/60 border-b bg-muted/20 py-2">
+                  <CardTitle className="font-semibold text-[12.5px]">{t("Evidence / PoC")}</CardTitle>
+                </CardHeader>
+                <CardContent className="py-2.5">
+                  {finding.evidence ? (
+                    <ScrollToEndArea
+                      contentKey={finding.evidence}
+                      viewportClassName="max-h-[42vh] rounded-md border border-border/70 bg-muted/40 px-3 py-2"
+                    >
+                      <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed">{finding.evidence}</pre>
+                    </ScrollToEndArea>
+                  ) : (
+                    <p className="text-muted-foreground text-xs">{t("(no evidence)")}</p>
+                  )}
+                </CardContent>
+              </Card>
+              <FindingTrafficPanel
+                key={`traffic-${id}`}
+                findingId={id}
+                contextTask={contextTaskId || undefined}
+                readOnly={finding.inherited}
+                onChanged={load}
+              />
+              <FindingRetestPanel key={`retest-${id}`} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <FunnelActionReportPanel finding={finding} onUpdated={setFinding} />
               <FindingLootChatsPanel key={`loot-${id}`} findingId={id} readOnly={finding.inherited} onUpdated={load} />
               {finding.intel_meta && Object.keys(finding.intel_meta).length > 0 && (
@@ -380,59 +421,35 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                   </CardContent>
                 </Card>
               )}
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-sm">{t("Evidence / PoC")}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {finding.evidence ? (
-                    <ScrollToEndArea
-                      contentKey={finding.evidence}
-                      viewportClassName="max-h-[46vh] rounded-md bg-muted px-3 py-2"
-                    >
-                      <pre className="whitespace-pre-wrap font-mono text-xs">{finding.evidence}</pre>
-                    </ScrollToEndArea>
-                  ) : (
-                    <p className="text-muted-foreground text-sm">{t("(no evidence)")}</p>
-                  )}
-                </CardContent>
-              </Card>
               {finding.counterevidence?.trim() && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-sm">{t("Counterevidence")}</CardTitle>
+                <Card size="sm">
+                  <CardHeader className="border-border/60 border-b bg-muted/20 py-2">
+                    <CardTitle className="font-semibold text-[12.5px]">{t("Counterevidence")}</CardTitle>
                   </CardHeader>
-                  <CardContent>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.counterevidence}</p>
+                  <CardContent className="py-2.5">
+                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{finding.counterevidence}</p>
                   </CardContent>
                 </Card>
               )}
               {finding.confidence_rationale?.trim() && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-sm">{t("Confidence rationale")}</CardTitle>
+                <Card size="sm">
+                  <CardHeader className="border-border/60 border-b bg-muted/20 py-2">
+                    <CardTitle className="font-semibold text-[12.5px]">{t("Confidence rationale")}</CardTitle>
                   </CardHeader>
-                  <CardContent>
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.confidence_rationale}</p>
+                  <CardContent className="py-2.5">
+                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{finding.confidence_rationale}</p>
                   </CardContent>
                 </Card>
               )}
-              <FindingTrafficPanel
-                key={id}
-                findingId={id}
-                contextTask={contextTaskId || undefined}
-                readOnly={finding.inherited}
-                onChanged={load}
-              />
               {/* Below evidence: detailed report (rendered Markdown) */}
-              <Card>
-                <CardHeader className="flex-row items-center justify-between">
-                  <CardTitle className="text-sm">{t("Detailed report")}</CardTitle>
+              <Card size="sm">
+                <CardHeader className="flex-row items-center justify-between border-border/60 border-b bg-muted/20 py-2">
+                  <CardTitle className="font-semibold text-[12.5px]">{t("Detailed report")}</CardTitle>
                   {finding.report && <CopyButton text={finding.report} successMessage={t("Detailed report copied")} />}
                 </CardHeader>
-                <CardContent>
+                <CardContent className="py-2.5">
                   {finding.report_stale ? (
-                    <Alert>
+                    <Alert className="mb-2.5">
                       <AlertDescription>
                         {t("Traffic evidence has changed; the detailed report is pending an update.")}
                       </AlertDescription>
@@ -441,23 +458,23 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                   {finding.report ? (
                     <ScrollToEndArea
                       contentKey={finding.report}
-                      viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4"
+                      viewportClassName="max-h-[60vh] rounded-md border border-border/70 bg-muted/20 p-3.5"
                     >
                       <Markdown text={finding.report} />
                     </ScrollToEndArea>
                   ) : (
-                    <p className="text-muted-foreground text-sm">{t("No detailed report yet.")}</p>
+                    <p className="text-muted-foreground text-xs">{t("No detailed report yet.")}</p>
                   )}
                 </CardContent>
               </Card>
             </div>
 
             {/* Right column: status panel */}
-            <Card className="h-fit lg:sticky lg:top-24">
-              <CardHeader>
-                <CardTitle className="text-sm">{t("Status")}</CardTitle>
+            <Card size="sm" className="h-fit lg:sticky lg:top-0">
+              <CardHeader className="border-border/60 border-b bg-muted/20 py-2">
+                <CardTitle className="font-semibold text-[12.5px]">{t("Status")}</CardTitle>
               </CardHeader>
-              <CardContent className="divide-y">
+              <CardContent className="divide-y divide-border/60 px-3 py-1">
                 {/* Weakness ID */}
                 <FieldRow label={t("Weakness ID")}>
                   <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">
@@ -617,7 +634,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
                   {finding.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${finding.task_id}`}
-                      className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
+                      className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
                       title={finding.task_description}
                     >
                       <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>
