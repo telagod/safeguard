@@ -355,7 +355,7 @@ export function ServerPerfPanel() {
                 </div>
               ) : (
                 <ChartContainer config={perfChartConfig} className="h-40 w-full">
-                  <AreaChart data={chartData} margin={{ top: 4, right: 6, left: -16, bottom: 0 }}>
+                  <AreaChart data={chartData} margin={{ top: 4, right: 6, left: 0, bottom: 0 }}>
                     <CartesianGrid vertical={false} strokeDasharray="3 3" strokeOpacity={0.2} />
                     <XAxis
                       dataKey="time"
