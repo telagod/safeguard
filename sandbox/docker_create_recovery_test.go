@@ -345,3 +345,29 @@ func TestDockerCreateRetainsRemovalUntilAbsenceConfirmed(t *testing.T) {
 		})
 	}
 }
+
+func TestDockerCreateLateWorkerAbsenceAfterGraceReleasesFence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, tc, e := creationFixture(t)
+		rs, err := NewRunnerServer("synthetic", "fixture", b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopTestLeaseTimers(t, rs, "t1")
+		e.hidden = true
+		e.createErr = io.ErrUnexpectedEOF
+		spec := conflictSpec("t1")
+		spec["Labels"].(map[string]string)[LabelComponent] = ComponentWorker
+		name := b.resourceName("safeguard-worker-", "t1")
+		if id, err := b.createContainer(t.Context(), tc, name, spec); !errors.Is(err, errDockerCreatePending) || id != "" || tc.pendingCreate == nil {
+			t.Fatal("late worker was not fenced")
+		}
+		if err := rs.revokePolicy(t.Context(), "t1", 4); !errors.Is(err, errDockerCreatePending) {
+			t.Fatal("absence before grace accepted as final proof", err)
+		}
+		time.Sleep(lateCreateGrace + time.Second)
+		if err := rs.revokePolicy(t.Context(), "t1", 4); err != nil || tc.pendingCreate != nil || b.WorkerCount() != 0 {
+			t.Fatal("late create absence after grace did not release the fence", err)
+		}
+	})
+}

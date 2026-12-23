@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // A deterministic name and deployment labels identify a role, not the
@@ -25,7 +26,13 @@ type dockerCreateAttempt struct {
 	observed string // negative constraint only, including a damaged receipt
 	id       string // immutable once verified, never used to start a container
 	late     bool   // no definitive response, so a first 404 may precede creation
+	lateAt   time.Time
 }
+
+// A delayed create is fenced until the daemon either publishes the container
+// or a full inventory proves it absent. Docker create is synchronous; after
+// this grace period an absent container can no longer wedge stop/delete.
+const lateCreateGrace = 2 * time.Minute
 
 var (
 	errDockerCreatePending = errors.New("container creation unconfirmed, cleanup pending")
@@ -113,6 +120,7 @@ func (b *DockerBackend) createContainer(ctx context.Context, tc *taskContainers,
 				return "", err
 			}
 			p.late = true
+			p.lateAt = time.Now()
 			return "", b.lostCreate(ctx, p, errors.Join(ErrDockerUnavailable, ctx.Err()))
 		}
 		code := resp.StatusCode
@@ -123,6 +131,9 @@ func (b *DockerBackend) createContainer(ctx context.Context, tc *taskContainers,
 			if receiptErr != nil {
 				p.observed = string(receipt.ID)
 				p.late = ctx.Err() != nil || errors.Is(receiptErr, context.DeadlineExceeded)
+				if p.late {
+					p.lateAt = time.Now()
+				}
 				return "", b.lostCreate(ctx, p, errors.New("invalid Docker create receipt"))
 			}
 			tc.pendingCreate = nil
@@ -131,6 +142,7 @@ func (b *DockerBackend) createContainer(ctx context.Context, tc *taskContainers,
 		resp.Body.Close()
 		if code < 400 || code >= 500 || code == http.StatusRequestTimeout {
 			p.late = true
+			p.lateAt = time.Now()
 			return "", b.lostCreate(ctx, p, fmt.Errorf("HTTP %d", code))
 		}
 		// A rejected request confers no rights over an existing holder,
@@ -233,11 +245,13 @@ func (b *DockerBackend) reconcileCreate(ctx context.Context, tc *taskContainers)
 			return errors.Join(errDockerCreatePending, err)
 		}
 	} else {
-		if p.late {
+		if p.late && time.Since(p.lateAt) < lateCreateGrace {
 			return fmt.Errorf("%w: waiting for the Docker create result", errDockerCreatePending)
 		}
 		// A success header with an unreadable body is terminal, but a
 		// renamed container may still exist. Never delete by label alone.
+		// After the grace period a full inventory can prove a late create
+		// absent and release the fence instead of wedging forever.
 		items, err := b.inventory(ctx)
 		if err != nil {
 			return err
