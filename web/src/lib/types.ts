@@ -3580,3 +3580,47 @@ export interface BriefingCardResponse {
   cards: BriefingCard[];
   queue?: BriefingCurationQueueStatus;
 }
+
+// ---- Unified Results model (GET /api/results) ----
+export type ResultKind = "credential" | "access" | "data" | "vulnerability" | "";
+export type ResultDisposition =
+  | "open"
+  | "confirmed"
+  | "reported"
+  | "accepted"
+  | "rejected"
+  | "fixed"
+  | "ignored"
+  | "duplicate";
+export type ResultEvidenceState = "unverified" | "verified" | "disproven";
+
+export interface ResultRow {
+  id: number;
+  finding_id: number;
+  task_id?: number | null;
+  kind: ResultKind;
+  title: string;
+  target: string;
+  provider: string;
+  severity: string;
+  evidence_state: ResultEvidenceState;
+  disposition: ResultDisposition;
+  note: string;
+  tags: string[];
+  has_report: boolean;
+  report_updated: string;
+  updated_at: string;
+}
+
+export interface ResultsSummary {
+  open: number;
+  confirmed: number;
+  reported: number;
+  closed: number;
+  total: number;
+}
+
+export interface ResultsResponse {
+  summary: ResultsSummary;
+  results: ResultRow[];
+}
