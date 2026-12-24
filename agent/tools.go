@@ -2003,8 +2003,15 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 // --- worker write tools ---
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeTool("report_finding", "Record a confirmed finding with verifiable proof (command output/logs; pass current intent_id in a task). Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
+	return writeTool("report_finding", "Record one confirmed result with verifiable proof (command output/logs; pass current intent_id in a task). Classify at report time: choose kind (credential|access|data|vulnerability) and pass only that kind's fields — credential: provider + secret (or the exact secret in evidence), origin if known; access: resource + privilege; data: resource + data_type + scope; vulnerability: vulnclass + severity + reproducible PoC. Call report_finding ONCE per kind + root cause: a duplicate report returns the existing finding_id/finding_node_id instead of creating a second row. Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
 		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
+		"kind":      map[string]any{"type": "string", "enum": []string{"credential", "access", "data", "vulnerability"}, "description": "Result kind, classified at report time. Omit only when vulnclass makes it unambiguous."},
+		"provider":  str("credential kind only: service/vendor/product the credential belongs to (e.g. openai, aws, elasticsearch)."),
+		"secret":    str("credential kind only: exact credential/secret value when the proof is a live key; never fabricate or alter one."),
+		"resource":  str("access/data kind: target resource or endpoint the result applies to (URL or host/path)."),
+		"privilege": str("access kind only: privilege or capability gained (e.g. admin, read-write, cluster-admin)."),
+		"data_type": str("data kind only: what data is exposed (e.g. customer_orders, user_pii, api_keys)."),
+		"scope":     str("data kind only: how much data is exposed (e.g. record count, full index, single tenant)."),
 		"intent_id": idp("current intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
 		"evidence":         str("verifiable PoC/command output"),
 		"evidence_hint_id": idp("optional local hint node ID carrying structured traffic_refs"),
@@ -2016,6 +2023,8 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 	}, "vulnclass", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Severity, Summary, Evidence string
+			Kind, Provider, Secret, Resource             string
+			Privilege, DataType, Scope                   string
 			Counterevidence                              string            `json:"counterevidence"`
 			ConfidenceRationale                          string            `json:"confidence_rationale"`
 			ForceRegister                                bool              `json:"force_register"`
@@ -2074,6 +2083,17 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: canonVC, FindingCategory: findingCat, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		// Classification happens here, at report time: one result record is one
+		// findings row. The kind and dedup key are fixed before any duplicate check
+		// so credential/access/data results dedup across reworded summaries.
+		cls, clsErr := classifyResult(input, resultReportFields{
+			Kind: a.Kind, Provider: a.Provider, Secret: a.Secret, Resource: a.Resource,
+			Privilege: a.Privilege, DataType: a.DataType, Scope: a.Scope,
+		})
+		if clsErr != nil {
+			return actool.Errorf(fmt.Sprintf("invalid result kind: %q (must be credential|access|data|vulnerability)", a.Kind)), nil
+		}
+		input.ResultKind, input.ResultKey, input.ResultMeta = cls.Kind, cls.Key, cls.Meta
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2084,22 +2104,43 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// force_register is the way back out of a wrong suppression: without it the
 		// advice "register it again if it is distinct" is unactionable, because the
 		// retry hits the same check and is suppressed again.
+		// Duplicate checks, in order: unified result key (credential/access/data/
+		// vulnerability), then the legacy deterministic fingerprint for
+		// vulnerabilities, then the advisory LLM triage.
+		var dup findingFingerprintMatch
+		dupSource := ""
+		if !a.ForceRegister {
+			if m, ok := t.resultKeyDuplicate(cls.Key); ok {
+				dup, dupSource = m, "result_key"
+				if strings.HasPrefix(cls.Key, "fp:") {
+					dupSource = "fingerprint"
+				}
+			} else if cls.Kind == "" || cls.Kind == db.ResultKindVulnerability {
+				if m, ok := t.fingerprintDuplicate(input); ok {
+					dup, dupSource = m, "fingerprint"
+				}
+			}
+		}
 		if a.ForceRegister {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
-		} else if dup, ok := t.fingerprintDuplicate(input); ok {
+		} else if dupSource != "" {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,
-				"dedup_source":                 "fingerprint",
+				"dedup_source":                 dupSource,
 				"fingerprint":                  dup.Fingerprint,
 				"evidence_status":              "duplicate_not_registered",
-				"note": fmt.Sprintf("Deterministic fingerprint (%s) matched already registered finding_id %d (exploration node %d), so no new finding was created. "+
+				"note": fmt.Sprintf("Result key (%s) matched already registered finding_id %d (exploration node %d), so no new finding was created. "+
 					"To extend that finding with new evidence, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
-					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
+					"If the new evidence is in fact a distinct defect or credential (different root cause), call report_finding again with force_register=true.",
 					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
 			}
 			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
+			label := "key"
+			if dupSource == "fingerprint" {
+				label = "fingerprint"
+			}
+			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s %s) — not registered again\n%s", dup.FindingID, dup.NodeID, label, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,

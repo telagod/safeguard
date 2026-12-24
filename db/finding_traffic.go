@@ -405,6 +405,11 @@ type RecordFindingInput struct {
 	Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale      string // optional; "" = not given
 	AssetIDs                                  []int64
+	// Unified Results classification, set by report_finding. Empty values are
+	// derived deterministically / assigned the finding:<id> key by storage.
+	ResultKind string
+	ResultKey  string
+	ResultMeta map[string]any
 }
 
 type RecordedFinding struct {
@@ -468,9 +473,25 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,finding_category,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, fcat, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale).Scan(&out.FindingID); err != nil {
+	kind := strings.ToLower(strings.TrimSpace(in.ResultKind))
+	if !ValidResultKind(kind) || kind == "" {
+		kind = DeriveResultKind(in.VulnClass, fcat)
+	}
+	resultKey := strings.TrimSpace(in.ResultKey)
+	metaRaw := []byte("{}")
+	if len(in.ResultMeta) > 0 {
+		if b, merr := json.Marshal(in.ResultMeta); merr == nil {
+			metaRaw = b
+		}
+	}
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,finding_category,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,result_kind,result_key,result_meta)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, fcat, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, kind, resultKey, string(metaRaw)).Scan(&out.FindingID); err != nil {
 		return nil, err
+	}
+	if resultKey == "" {
+		if _, err := tx.Exec(`UPDATE findings SET result_key = 'finding:' || id WHERE id = $1`, out.FindingID); err != nil {
+			return nil, err
+		}
 	}
 	// Register a push event in the **same transaction**: committing guarantees
 	// "finding persisted" and "push task exists" are atomic — there is no window

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 )
@@ -76,6 +77,41 @@ func (s *ExplorationStore) FindingsSharingAssets(assetIDs []int64, excludeTask i
 type FindingDedupMeta struct {
 	AssetIDs []int64
 	Status   string
+}
+
+// ResultKeyMatch is one existing finding carrying a unified-result dedup key.
+type ResultKeyMatch struct {
+	FindingID int64
+	NodeID    int64
+	Status    string
+}
+
+// FindingsByResultKey returns live findings carrying an exact unified-result
+// dedup key (result_key), newest first. Dismissed dispositions are filtered by
+// the caller to match the fingerprint dedup semantics.
+func (s *ExplorationStore) FindingsByResultKey(resultKey string) ([]ResultKeyMatch, error) {
+	key := strings.TrimSpace(resultKey)
+	if key == "" || s == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(status,'pending') FROM findings
+WHERE result_key = $1 AND deleted_at IS NULL
+ORDER BY id DESC LIMIT 50`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ResultKeyMatch
+	for rows.Next() {
+		var m ResultKeyMatch
+		var nid sql.NullInt64
+		if err := rows.Scan(&m.FindingID, &nid, &m.Status); err != nil {
+			return nil, err
+		}
+		m.NodeID = nid.Int64
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // FindingDedupMetadata returns asset_ids and status keyed by finding id.
