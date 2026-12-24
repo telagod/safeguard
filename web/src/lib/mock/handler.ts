@@ -25,6 +25,9 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
+  ResultDisposition,
+  ResultRow,
+  ResultsResponse,
   ScopeRow,
   Task,
   TaskArchive,
@@ -47,6 +50,87 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+const mockResults: ResultRow[] = [
+  {
+    id: 1,
+    finding_id: 1,
+    task_id: 1,
+    kind: "credential",
+    title: "Default admin credentials",
+    target: "admin.acme.com/admin/login",
+    provider: "openai",
+    severity: "high",
+    evidence_state: "verified",
+    disposition: "open",
+    note: "",
+    tags: [],
+    has_report: true,
+    report_updated: "2026-11-14T03:58:22Z",
+    updated_at: "2026-11-14T03:58:22Z",
+  },
+  {
+    id: 2,
+    finding_id: 2,
+    task_id: 1,
+    kind: "vulnerability",
+    title: "SQL injection in search parameter",
+    target: "www.acme.com/search?q=",
+    provider: "",
+    severity: "high",
+    evidence_state: "verified",
+    disposition: "confirmed",
+    note: "",
+    tags: ["sqli"],
+    has_report: false,
+    report_updated: "",
+    updated_at: "2026-11-14T03:58:22Z",
+  },
+  {
+    id: 3,
+    finding_id: 3,
+    task_id: 1,
+    kind: "data",
+    title: "Exposed customer order export",
+    target: "api.acme.com/v1/orders",
+    provider: "",
+    severity: "medium",
+    evidence_state: "unverified",
+    disposition: "open",
+    note: "",
+    tags: [],
+    has_report: false,
+    report_updated: "",
+    updated_at: "2026-11-14T03:58:22Z",
+  },
+  {
+    id: 4,
+    finding_id: 4,
+    task_id: 1,
+    kind: "access",
+    title: "Public .git directory",
+    target: "www.acme.com/.git/HEAD",
+    provider: "",
+    severity: "medium",
+    evidence_state: "disproven",
+    disposition: "ignored",
+    note: "Not exploitable; directory listing disabled.",
+    tags: [],
+    has_report: false,
+    report_updated: "",
+    updated_at: "2026-11-14T03:58:22Z",
+  },
+];
+
+function resultsSummary(rows: ResultRow[]): ResultsResponse["summary"] {
+  const summary = { open: 0, confirmed: 0, reported: 0, closed: 0, total: rows.length };
+  for (const row of rows) {
+    if (row.disposition === "open") summary.open++;
+    else if (row.disposition === "confirmed") summary.confirmed++;
+    else if (row.disposition === "reported") summary.reported++;
+    else summary.closed++;
+  }
+  return summary;
+}
 let dispatchRevision = 1;
 const mockSettings = structuredClone(D.settings);
 Object.assign(mockSettings, {
@@ -3473,6 +3557,38 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "schedules" && seg[2] === "runs") return { runs: [] };
   if (path === "/action-reports" && m === "GET")
     return { reports: [], count: 0, counts: { total: 0, unread: 0, read: 0, archived: 0 } };
+  if (seg[0] === "results") {
+    if (seg.length === 1 && m === "GET") {
+      const kind = q.get("kind") || "";
+      const state = q.get("state") || "";
+      const taskId = q.get("task_id") ? Number(q.get("task_id")) : null;
+      const text = (q.get("q") || "").trim().toLowerCase();
+      const includeClosed = q.get("include_closed") === "true" || state === "closed";
+      const closed = new Set(["accepted", "rejected", "fixed", "ignored", "duplicate"]);
+      const all = mockResults.filter((row) => {
+        if (kind && row.kind !== kind) return false;
+        if (state === "closed" && !closed.has(row.disposition)) return false;
+        if (state === "open" && row.disposition !== "open") return false;
+        if (state === "confirmed" && row.disposition !== "confirmed") return false;
+        if (state === "reported" && row.disposition !== "reported") return false;
+        if (!state && !includeClosed && closed.has(row.disposition)) return false;
+        if (taskId != null && row.task_id !== taskId) return false;
+        if (text && !`${row.title} ${row.target} #${row.finding_id}`.toLowerCase().includes(text)) return false;
+        return true;
+      });
+      return { summary: resultsSummary(mockResults), results: structuredClone(all) };
+    }
+    if (seg.length === 2 && m === "PATCH") {
+      const id = Number(seg[1]);
+      const row = mockResults.find((item) => item.id === id);
+      if (!row) throw new ApiError("Result not found", 404);
+      if (typeof b.disposition === "string") row.disposition = b.disposition as ResultDisposition;
+      if (typeof b.note === "string") row.note = b.note;
+      if (Array.isArray(b.tags)) row.tags = b.tags.filter((tag): tag is string => typeof tag === "string");
+      row.updated_at = new Date().toISOString();
+      return structuredClone(row);
+    }
+  }
   if (path === "/loot/funnel" && m === "GET")
     return {
       summary: {

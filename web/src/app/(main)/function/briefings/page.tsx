@@ -1,11 +1,11 @@
 import { Suspense } from "react";
 
-import { BriefingsWorkbench } from "@/components/briefings-workbench";
+import { ResultsWorkbench } from "@/components/results-workbench";
 
 export default function BriefingsPage() {
   return (
     <Suspense>
-      <BriefingsWorkbench />
+      <ResultsWorkbench />
     </Suspense>
   );
 }

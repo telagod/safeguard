@@ -57,7 +57,7 @@ export const primaryItems: NavItem[] = [
 
 export const relatedItems: NavItem[] = [
   { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen, parent: "tasks" },
-  { id: "briefings", title: t("Action Briefings"), url: "/function/briefings", icon: FileText, parent: "findings" },
+  { id: "briefings", title: t("Results"), url: "/function/briefings", icon: FileText, parent: "findings" },
   { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync, parent: "assets" },
   { id: "operations", title: t("Operations"), url: "/function/operations", icon: ListChecks },
 ];
@@ -106,7 +106,7 @@ const overviewItems: NavItem[] = [
 const engagementItems: NavItem[] = [
   { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
   { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
-  { id: "briefings", title: t("Action Briefings"), url: "/function/briefings", icon: FileText },
+  { id: "briefings", title: t("Results"), url: "/function/briefings", icon: FileText },
   { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
   { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },
   { id: "workspace", title: t("Workspace"), url: "/function/workspace", icon: FolderOpen },

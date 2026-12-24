@@ -109,6 +109,8 @@ import type {
   ProxyPoolCheckResult,
   ProxyPoolEntry,
   ProxyPoolRotateResult,
+  ResultDisposition,
+  ResultsResponse,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -2400,6 +2402,23 @@ export const api = {
     get<{ runs: import("@/lib/types").ScheduledJobRun[] }>(`/schedules/${id}/runs?limit=${limit}`, signal).then((r) =>
       arr(r.runs),
     ),
+
+  // ---- Unified Results model ----
+  results: (params?: { kind?: string; state?: string; q?: string; task_id?: number; include_closed?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.kind) sp.set("kind", params.kind);
+    if (params?.state) sp.set("state", params.state);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.task_id != null) sp.set("task_id", String(params.task_id));
+    if (params?.include_closed !== undefined) sp.set("include_closed", params.include_closed ? "true" : "false");
+    const qs = sp.toString();
+    return get<ResultsResponse>(`/results${qs ? `?${qs}` : ""}`).then((r) => ({
+      summary: r.summary ?? { open: 0, confirmed: 0, reported: 0, closed: 0, total: 0 },
+      results: arr(r.results).map((row) => ({ ...row, tags: arr(row.tags) })),
+    }));
+  },
+  markResult: (id: number, body: { disposition?: ResultDisposition; note?: string; tags?: string[] }) =>
+    patch<import("@/lib/types").ResultRow>(`/results/${id}`, body),
 
   // ---- Action Reports, Categorized Loot Funnel, Evolution Radar & Delegations ----
   lootFunnel: (params?: {
