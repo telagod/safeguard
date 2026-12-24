@@ -16,9 +16,9 @@ import (
 // other admin APIs. A bridge is addressed by its transport kind; v1 has one
 // bot per deployment, so there is one row per kind.
 
-// chatBridgeDTO is the external form of a bridge. Config is masked: the bot
-// token comes back as a masked hint, and sending that hint back unchanged
-// keeps the stored token (same convention as notification channels).
+// chatBridgeDTO is the external form of a bridge. Config is returned in
+// plaintext; sending a masked placeholder back unchanged keeps the stored value
+// (same convention as notification channels).
 type chatBridgeDTO struct {
 	Kind         string           `json:"kind"`
 	Configured   bool             `json:"configured"`
@@ -57,7 +57,7 @@ func (s *Server) chatBridgeDTO(kind string, b *db.ChatBridge) chatBridgeDTO {
 	_ = json.Unmarshal(b.Config, &cfg)
 	out.Configured = true
 	out.Enabled = b.Enabled
-	out.Config = chatbridge.MaskConfig(kind, cfg)
+	out.Config = cfg
 	out.AllowedChats = b.AllowedChats
 	out.AllowedUsers = b.AllowedUsers
 	out.ShareText = b.ShareText

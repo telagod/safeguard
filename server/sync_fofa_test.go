@@ -13,7 +13,7 @@ import (
 	"github.com/telagod/safeguard/db"
 )
 
-func TestSanitizeFofaErrRedactsCredentials(t *testing.T) {
+func TestSanitizeFofaErrKeepsCredentialsPlaintext(t *testing.T) {
 	email := "sec@example.com"
 	key := "fofa+secret/key=999"
 	err := errors.New(`Get "https://fofa.info/api/v1/search/all?email=` + url.QueryEscape(email) + `&key=` + url.QueryEscape(key) + `": dial timeout`)
@@ -22,11 +22,8 @@ func TestSanitizeFofaErrRedactsCredentials(t *testing.T) {
 		t.Fatal("expected non-nil error")
 	}
 	msg := clean.Error()
-	if strings.Contains(msg, key) || strings.Contains(msg, email) {
-		t.Fatalf("credentials leaked in error: %s", msg)
-	}
-	if !strings.Contains(msg, "REDACTED") {
-		t.Fatalf("expected REDACTED marker in %s", msg)
+	if !strings.Contains(msg, url.QueryEscape(email)) || !strings.Contains(msg, url.QueryEscape(key)) {
+		t.Fatalf("expected plaintext credentials in error: %s", msg)
 	}
 }
 

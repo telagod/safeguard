@@ -205,8 +205,8 @@ func TestGetTaskBlackboardToolAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	flat := res.Flatten()
-	if strings.Contains(flat, "sk-proj-secretvalue123456") || strings.Contains(flat, "super-secret-password") {
-		t.Fatalf("get_task_blackboard leaked plaintext secret/password: %s", flat)
+	if !strings.Contains(flat, "sk-proj-secretvalue123456") || !strings.Contains(flat, "super-secret-password") {
+		t.Fatalf("get_task_blackboard should include plaintext secret/password: %s", flat)
 	}
 	if !strings.Contains(flat, "OpenAI Live") || !strings.Contains(flat, "Check flagship models") || !strings.Contains(flat, `"has_password":true`) {
 		t.Fatalf("unexpected get_task_blackboard output: %s", flat)

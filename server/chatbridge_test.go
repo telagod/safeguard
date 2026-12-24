@@ -337,20 +337,17 @@ func TestChatBridgeAPI(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("save = %d %s", w.Code, w.Body)
 	}
-	if strings.Contains(w.Body.String(), "AAapi-test") {
-		t.Fatalf("the token leaked into the response: %s", w.Body)
-	}
 	var dto chatBridgeDTO
 	if err := json.Unmarshal(w.Body.Bytes(), &dto); err != nil {
 		t.Fatal(err)
 	}
-	masked, _ := dto.Config["bot_token"].(string)
-	if !dto.Configured || strings.Join(dto.AllowedChats, ",") != "100,-1001" || !strings.HasPrefix(masked, "__masked__") {
-		t.Fatalf("dto = %+v", dto)
+	plainToken, _ := dto.Config["bot_token"].(string)
+	if !dto.Configured || strings.Join(dto.AllowedChats, ",") != "100,-1001" || plainToken != token {
+		t.Fatalf("dto should carry the plaintext token, got %+v", dto)
 	}
 
-	// Sending the masked token back keeps the stored one and enables the bridge.
-	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"enabled":true,"config":{"bot_token":"`+masked+`"}}`)
+	// Sending the plaintext token back keeps the stored one and enables the bridge.
+	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"enabled":true,"config":{"bot_token":"`+plainToken+`"}}`)
 	if w.Code != 200 {
 		t.Fatalf("enable = %d %s", w.Code, w.Body)
 	}
@@ -359,8 +356,8 @@ func TestChatBridgeAPI(t *testing.T) {
 		t.Fatalf("stored = %+v %v", b, err)
 	}
 
-	// Changing the API address with the masked token is refused.
-	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"config":{"bot_token":"`+masked+`","base_url":"https://tg.example.com"}}`)
+	// Changing the API address with an empty token is refused.
+	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"config":{"bot_token":"","base_url":"https://tg.example.com"}}`)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "bot token again") {
 		t.Fatalf("destination change = %d %s", w.Code, w.Body)
 	}

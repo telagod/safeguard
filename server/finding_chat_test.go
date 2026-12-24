@@ -61,7 +61,7 @@ func TestFindingChatEndpointsReuseIsolationAndContextAppendix(t *testing.T) {
 		ActualConcurrency: "5/5 OK · avg 160ms",
 		ActualRequest:     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
 		ActualResponse:    "HTTP 200 · gpt-4o OK",
-		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + verifier.MaskSecret(key1) + "'",
+		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + key1 + "'",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -399,8 +399,8 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	if funnelOut.Returned != 1 || len(funnelOut.Items) != 1 || funnelOut.Summary.VerifiedLive != 1 {
 		t.Fatalf("unexpected list_loot output: %+v", funnelOut)
 	}
-	if _, hasPlain := funnelOut.Items[0]["secret_plain"]; hasPlain {
-		t.Fatalf("list_loot should redact secret_plain by default: %+v", funnelOut.Items[0])
+	if funnelOut.Items[0]["secret_plain"] != key1 {
+		t.Fatalf("list_loot should return plaintext secret_plain by default: %+v", funnelOut.Items[0])
 	}
 	funnelPlainRes, err := listTool.Call(ctx, json.RawMessage(`{"finding_id":`+strconv.FormatInt(fid, 10)+`,"stage":"usable","include_secrets":true}`), nil)
 	if err != nil || funnelPlainRes.IsError {
@@ -458,7 +458,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		t.Fatalf("expected 1 item for finding_id=%d, got %+v", fid, byFindingResp.Items)
 	}
 
-	// 2e. loadChatMention for a finding includes redacted loot_keys.
+	// 2e. loadChatMention for a finding includes plaintext loot_keys.
 	mentionData, err := loadChatMention(m.pg, chatMentionRef{Kind: "finding", ID: fid, Name: "finding"})
 	if err != nil || mentionData == nil {
 		t.Fatalf("loadChatMention failed: err=%v data=%+v", err, mentionData)
@@ -468,8 +468,8 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	if len(mentionLoot) != 1 || mentionLoot[0]["provider"] != "openai" || mentionLoot[0]["secret_sha16"] != sha1 || mentionLoot[0]["billing_tier"] != "Pay-as-you-go · Tier 1 ($5 credit)" {
 		t.Fatalf("unexpected loot_keys in finding mention: %+v", mentionMap["loot_keys"])
 	}
-	if _, hasPlain := mentionLoot[0]["secret_plain"]; hasPlain {
-		t.Fatalf("chat mention loot_keys must not include secret_plain: %+v", mentionLoot[0])
+	if mentionLoot[0]["secret_plain"] != key1 {
+		t.Fatalf("chat mention loot_keys must include plaintext secret_plain: %+v", mentionLoot[0])
 	}
 
 	// 3. The finding context capsule carries the full loot_keys section.

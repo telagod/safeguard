@@ -40,6 +40,7 @@ export function FofaPanel() {
         setStatus(s);
         setEnabled(s.enabled);
         setEmail(s.email ?? "");
+        setApiKey(s.api_key ?? "");
         setProxy(s.proxy ?? "");
       })
       .catch(() => setStatus(null));
@@ -59,7 +60,9 @@ export function FofaPanel() {
         proxy: proxy.trim(),
       });
       setStatus(next);
-      setApiKey("");
+      setApiKey(next.api_key ?? "");
+      setEmail(next.email ?? "");
+      setProxy(next.proxy ?? "");
       toast.success(t("FOFA configuration saved"));
     } catch (e) {
       toast.error((e as Error).message);
@@ -128,10 +131,10 @@ export function FofaPanel() {
             <div className="grid gap-1">
               <Label className="text-xs">{t("FOFA API Key")}</Label>
               <Input
-                type="password"
+                type="text"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder={status?.key_set ? "••••••••" : t("Enter FOFA API key")}
+                placeholder={t("Enter FOFA API key")}
               />
             </div>
             <div className="grid gap-1">

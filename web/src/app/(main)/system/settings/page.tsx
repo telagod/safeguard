@@ -969,7 +969,7 @@ export default function SystemSettingsPage() {
                       <div className="flex items-center gap-2">
                         <Input
                           id="brave-key"
-                          type="password"
+                          type="text"
                           autoComplete="off"
                           placeholder={braveKeySet ? t("Configured (leave empty to keep)") : t("Enter Brave API Key")}
                           value={braveKeyInput}
@@ -1010,7 +1010,7 @@ export default function SystemSettingsPage() {
                       <div className="flex items-center gap-2">
                         <Input
                           id="tavily-key"
-                          type="password"
+                          type="text"
                           autoComplete="off"
                           placeholder={
                             tavilyKeySet ? t("Configured (leave empty to keep)") : t("Enter Tavily API Key (tvly-…)")
@@ -1051,7 +1051,7 @@ export default function SystemSettingsPage() {
                       <div className="flex items-center gap-2">
                         <Input
                           id="keenable-key"
-                          type="password"
+                          type="text"
                           autoComplete="off"
                           placeholder={
                             keenableKeySet
@@ -1186,7 +1186,7 @@ export default function SystemSettingsPage() {
                     <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                       <Input
                         id="shodan-key"
-                        type="password"
+                        type="text"
                         autoComplete="off"
                         placeholder={shodanKeySet ? t("Configured (leave empty to keep)") : t("Enter Shodan API Key")}
                         value={shodanKeyInput}
@@ -1521,7 +1521,7 @@ function DNSLogCard() {
   const apply = React.useCallback((value: Awaited<ReturnType<typeof api.dnslogSettings>>) => {
     setSaved(value);
     setForm({ enabled: value.enabled, server: value.server, domain: value.domain });
-    setToken(undefined);
+    setToken(value.token ?? "");
     setError("");
   }, []);
   const load = React.useCallback(() => {
@@ -1535,7 +1535,7 @@ function DNSLogCard() {
   React.useEffect(load, [load]);
   const dirty =
     !saved ||
-    token !== undefined ||
+    (token ?? "") !== (saved.token ?? "") ||
     form.enabled !== saved.enabled ||
     form.server !== saved.server ||
     form.domain !== saved.domain;
@@ -1602,10 +1602,10 @@ function DNSLogCard() {
         <div className="flex gap-2">
           <Input
             id="dnslog-token"
-            type="password"
-            autoComplete="new-password"
+            type="text"
+            autoComplete="off"
             value={token ?? ""}
-            placeholder={token === undefined && saved?.token_set ? t("Configured") : ""}
+            placeholder={t("DNSLog token")}
             disabled={!saved || busy}
             onChange={(e) => setToken(e.target.value)}
           />

@@ -143,7 +143,7 @@ Write natural-language fields (title, tags, reason) in ` + langName + `. Emit on
 			lastSteps, _ := pg.ConversationActivitiesForExport(c.ID, 3)
 			steps := make([]string, 0, len(lastSteps))
 			for _, a := range lastSteps {
-				steps = append(steps, briefingTruncate(firstNonEmptyStr(a.Summary, a.Detail), 240))
+				steps = append(steps, truncateBriefingStr(firstNonEmptyStr(a.Summary, a.Detail), 240))
 			}
 			digests = append(digests, map[string]any{
 				"conversation_id": c.ID,
@@ -154,7 +154,7 @@ Write natural-language fields (title, tags, reason) in ` + langName + `. Emit on
 				"errors":          c.ErrorCount,
 				"cost_micros":     c.CostMicros,
 				"outcome":         c.Outcome,
-				"preview":         briefingTruncate(c.LastMessagePreview, 240),
+				"preview":         truncateBriefingStr(c.LastMessagePreview, 240),
 				"finding_id":      c.FindingID,
 				"task_id":         c.TaskID,
 				"recent_steps":    steps,
@@ -224,7 +224,7 @@ Write natural-language fields (title, tags, reason) in ` + langName + `. Emit on
 				ConversationID: p.ConversationID,
 				Action:         action,
 				Payload:        rawPayload,
-				Reason:         briefingTruncate(p.Reason, 300),
+				Reason:         truncateBriefingStr(p.Reason, 300),
 				Confidence:     conf,
 			})
 		}
@@ -387,7 +387,7 @@ Write in ` + langName + `. Base the summary only on the transcript; do not inven
 	model, err := s.aiCompleteJSON(r.Context(), c.LLMProfileID, system, "Conversation title: "+c.Title+"\n\n"+digest, &parsed)
 	if err != nil {
 		// Deterministic fallback so the Continue view still works without an LLM.
-		recap.Summary = firstNonEmptyStr(c.OutcomeSummary, briefingTruncate(c.LastMessagePreview, 300), "No summary available yet.")
+		recap.Summary = firstNonEmptyStr(c.OutcomeSummary, truncateBriefingStr(c.LastMessagePreview, 300), "No summary available yet.")
 		recap.NextStep = "Continue the investigation from the last step."
 		recap.SuggestedPrompt = "Continue where we left off and summarize the next steps."
 		recap.OpenQuestions = ""

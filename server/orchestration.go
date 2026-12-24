@@ -476,7 +476,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 
 func (s *Server) toolGetTaskBlackboard() actool.CoreTool {
 	return roTool("get_task_blackboard",
-		"Inspect shared V3 task blackboard state (masked capability_handles, open_leads, cooled_off_dead_ends, and task_credentials metadata). task_id defaults to the active/source task when omitted.",
+		"Inspect shared V3 task blackboard state (capability_handles, open_leads, cooled_off_dead_ends, and task_credentials with plaintext credentials). task_id defaults to the active/source task when omitted.",
 		objSchema(map[string]any{
 			"task_id": map[string]any{"type": "integer", "description": "Task ID (optional when called within a task or linked finding session)"},
 			"section": map[string]any{"type": "string", "enum": []string{"all", "handles", "leads", "dead_ends", "credentials"}, "description": "Blackboard section filter (default: all)"},
@@ -531,6 +531,7 @@ func (s *Server) toolGetTaskBlackboard() actool.CoreTool {
 							"label":             h.Label,
 							"target_scope":      h.TargetScope,
 							"liveness":          h.Liveness,
+							"secret_plain":      h.SecretPlain,
 							"secret_masked":     h.SecretMasked,
 							"capabilities":      h.Capabilities,
 							"source_finding_id": h.SourceFindingID,
@@ -560,6 +561,7 @@ func (s *Server) toolGetTaskBlackboard() actool.CoreTool {
 							"id":           c.ID,
 							"domain":       c.Domain,
 							"username":     c.Username,
+							"password":     c.Password,
 							"source":       c.Source,
 							"has_password": c.Password != "",
 						}

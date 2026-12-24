@@ -525,7 +525,7 @@ export function ProxyNetworkSection({
   const openEdit = (entry: ProxyPoolEntry) => {
     setEditTarget(entry);
     setEditLabel(entry.label);
-    setEditAddress("");
+    setEditAddress(entry.address ?? "");
     setEditEnabled(entry.enabled);
   };
 
@@ -537,7 +537,7 @@ export function ProxyNetworkSection({
       return;
     }
     const patch: { label: string; address?: string; enabled?: boolean } = { label };
-    if (editAddress.trim()) patch.address = editAddress.trim();
+    if (editAddress.trim() && editAddress.trim() !== (editTarget.address ?? "")) patch.address = editAddress.trim();
     if (!editTarget.active) patch.enabled = editEnabled;
     setEditSubmitting(true);
     try {
@@ -631,6 +631,7 @@ export function ProxyNetworkSection({
           <TableHeader>
             <TableRow>
               <TableHead>{t("Node")}</TableHead>
+              <TableHead>{t("Address")}</TableHead>
               <TableHead>{t("Status")}</TableHead>
               <TableHead>{t("Egress IP")}</TableHead>
               <TableHead>{t("Last checked")}</TableHead>
@@ -653,6 +654,9 @@ export function ProxyNetworkSection({
                         </Badge>
                       )}
                     </div>
+                  </TableCell>
+                  <TableCell className="max-w-[22rem] truncate font-mono text-xs" title={entry.address}>
+                    {entry.address}
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-col items-start gap-1">{renderEntryStatus(entry)}</div>
@@ -1163,7 +1167,7 @@ export function ProxyNetworkSection({
           </div>
           <p className="text-muted-foreground text-xs leading-relaxed">
             {privateEgressProxySet
-              ? t("A private egress route is configured. The stored address is encrypted and masked in this form.")
+              ? t("A private egress route is configured. The stored address is shown in this form.")
               : t(
                   "No private egress route configured. Private destinations remain policy-blocked unless an operator adds a route.",
                 )}
@@ -1177,7 +1181,7 @@ export function ProxyNetworkSection({
           <DialogHeader>
             <DialogTitle>{t("Add proxy pool nodes")}</DialogTitle>
             <DialogDescription>
-              {t("Addresses are encrypted at rest and never returned in plain text.")}
+              {t("Addresses are encrypted at rest and returned in plain text for operators.")}
             </DialogDescription>
           </DialogHeader>
           <Tabs value={addTab} onValueChange={(v) => setAddTab(v as "single" | "batch")}>
@@ -1259,11 +1263,10 @@ export function ProxyNetworkSection({
               <Input id="pp-edit-label" value={editLabel} onChange={(e) => setEditLabel(e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="pp-edit-address">{t("New proxy address (optional)")}</Label>
+              <Label htmlFor="pp-edit-address">{t("Proxy address")}</Label>
               <Input
                 id="pp-edit-address"
                 autoComplete="off"
-                placeholder={t("Leave empty to keep stored address")}
                 value={editAddress}
                 onChange={(e) => setEditAddress(e.target.value)}
               />

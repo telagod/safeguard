@@ -137,7 +137,7 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 }
 
 func (d *DB) ListProfiles() ([]*LLMProfile, error) {
-	rows, err := d.Query(`SELECT ` + profileCols + ` FROM llm_profiles ORDER BY id`)
+	rows, err := d.Query(`SELECT ` + profileColsKey + ` FROM llm_profiles ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +145,11 @@ func (d *DB) ListProfiles() ([]*LLMProfile, error) {
 	var out []*LLMProfile
 	for rows.Next() {
 		var p LLMProfile
-		if err := scanProfile(rows, &p.APIKeyHint, &p); err != nil {
+		if err := scanProfile(rows, &p.APIKey, &p); err != nil {
 			return nil, err
+		}
+		if len(p.APIKey) >= 4 {
+			p.APIKeyHint = "…" + p.APIKey[len(p.APIKey)-4:]
 		}
 		out = append(out, &p)
 	}

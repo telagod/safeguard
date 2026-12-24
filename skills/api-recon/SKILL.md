@@ -15,7 +15,7 @@ gated-tools: [js_harvest, wayback_cdx, mpa_spider, route_extract, traffic_blob]
 
 Loading this skill unlocks the recon helpers below (schema-deferred: discover with `SearchExtraTools`, invoke with `ExecuteExtraTool`):
 
-- `js_harvest` — fetch a page or JS bundle through the egress proxy; extract API routes, sourcemaps, WebSockets, cloud buckets, and masked credential matches.
+- `js_harvest` — fetch a page or JS bundle through the egress proxy; extract API routes, sourcemaps, WebSockets, cloud buckets, and plaintext credential matches.
 - `mpa_spider` — bounded same-host crawl (up to 30 pages / depth 3) through the egress proxy.
 - `wayback_cdx` — enumerate historical URLs from the Internet Archive CDX API.
 - `route_extract` — statically extract API routes, GraphQL/Swagger paths, full URLs, WebSocket endpoints, and cloud buckets from local files.

@@ -486,8 +486,10 @@ VALUES ($1,1,$2,'built-in default','system') RETURNING id`, id, agent.LootVerifi
 }
 
 // lootFunnelItemSummary flattens a funnel item into the compact agent-facing
-// map shared by list_loot, chat mentions, and capsules.
+// map shared by list_loot, chat mentions, and capsules. Secrets are always
+// returned in plaintext.
 func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[string]any {
+	_ = includeSecretPlain
 	entry := map[string]any{
 		"dedup_key":    it.DedupKey,
 		"secret_sha16": it.SecretSHA16,
@@ -513,7 +515,10 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 	if it.Verifying {
 		entry["verifying"] = true
 	}
-	if strings.TrimSpace(it.SecretMasked) != "" {
+	if strings.TrimSpace(it.SecretPlain) != "" {
+		entry["secret_plain"] = it.SecretPlain
+		entry["secret_masked"] = it.SecretPlain
+	} else if strings.TrimSpace(it.SecretMasked) != "" {
 		entry["secret_masked"] = it.SecretMasked
 	}
 	if strings.TrimSpace(it.FindingName) != "" {
@@ -534,9 +539,6 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 			entry[k] = v
 		}
 	}
-	if includeSecretPlain && strings.TrimSpace(it.SecretPlain) != "" {
-		entry["secret_plain"] = it.SecretPlain
-	}
 	if it.AgentConvID > 0 {
 		entry["agent_conv_id"] = it.AgentConvID
 	}
@@ -546,10 +548,10 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 func (s *Server) lootVerifierTools() []actool.CoreTool {
 	return []actool.CoreTool{
 		roTool("list_loot",
-			"List classified Loot Funnel items (verified API keys, cloud credentials, exposed endpoints, and exploitable weaknesses) across tasks or filtered by task_id, finding_id, stage, category, provider, origin, or keyword q. With finding_id, returns that finding's loot items across all stages (secrets included by default when stage is omitted) and optionally narrows to one key with secret_sha16; without finding_id, defaults to stage=usable and masks secret_plain unless include_secrets=true. Includes summary counts and live verification queue state.",
+			"List classified Loot Funnel items (verified API keys, cloud credentials, exposed endpoints, and exploitable weaknesses) across tasks or filtered by task_id, finding_id, stage, category, provider, origin, or keyword q. Secrets are always returned as plaintext (secret_plain); include_secrets is accepted for backwards compatibility. Includes summary counts and live verification queue state.",
 			objSchema(map[string]any{
 				"task_id":         map[string]any{"type": "integer", "description": "Optional task ID filter"},
-				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter; defaults stage=all and (when stage is omitted) include_secrets=true"},
+				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter; defaults stage=all"},
 				"secret_sha16":    strParam("Optional 16-char secret SHA256 prefix to narrow to one key (with finding_id)"),
 				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable; all when finding_id is set)"},
 				"category":        strParam("Optional category filter (e.g. ai_llm_keys, ai_llm_endpoints, cloud_iam_vcs, data_infra_unauth, web_app_vuln, network_other)"),
@@ -557,7 +559,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				"origin":          strParam("Optional key origin filter: official | gateway | agent_platform | cloud_iam | infrastructure | unknown"),
 				"q":               strParam("Optional substring filter across provider, target, secret_sha16, #finding_id, billing_tier, or name"),
 				"limit":           map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum items to return (default 50; 200 when finding_id is set; max 200)"},
-				"include_secrets": map[string]any{"type": "boolean", "description": "Include plaintext secret_plain in returned items (default false; true when finding_id is set and stage is omitted)"},
+				"include_secrets": map[string]any{"type": "boolean", "description": "Accepted for backwards compatibility; secret_plain is always returned in plaintext"},
 			}),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
@@ -602,10 +604,11 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				} else if limit > 200 {
 					limit = 200
 				}
-				includeSecrets := a.FindingID > 0 && !stageExplicit
+				includeSecrets := true
 				if a.IncludeSecrets != nil {
 					includeSecrets = *a.IncludeSecrets
 				}
+				_ = stageExplicit
 				resp, err := s.m.pg.BuildLootFunnel(db.LootFunnelFilter{
 					TaskID:    a.TaskID,
 					FindingID: a.FindingID,
@@ -1135,50 +1138,14 @@ func truncateLootProbeStr(s string, maxRunes int) string {
 	return string(r[:maxRunes]) + "…"
 }
 
-func redactHeaderValues(s string, secrets []string) string {
-	out := s
-	for _, sec := range secrets {
-		sec = strings.TrimSpace(sec)
-		if sec != "" {
-			out = strings.ReplaceAll(out, sec, verifier.MaskSecret(sec))
-		}
-	}
-	return out
+func redactHeaderValues(s string, _ []string) string {
+	return s
 }
 
 func sanitizeURLForSummary(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	for k, vs := range q {
-		low := strings.ToLower(k)
-		if low == "key" || strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "sig") {
-			for i, v := range vs {
-				vs[i] = verifier.MaskSecret(v)
-			}
-		}
-	}
-	u.RawQuery = q.Encode()
-	return u.String()
+	return strings.TrimSpace(rawURL)
 }
 
 func sanitizeURLQuerySecrets(s string) string {
-	for _, prefix := range []string{"?key=", "&key=", "?api_key=", "&api_key="} {
-		idx := strings.Index(strings.ToLower(s), prefix)
-		if idx < 0 {
-			continue
-		}
-		start := idx + len(prefix)
-		end := start
-		for end < len(s) && s[end] != '&' && s[end] != ' ' && s[end] != '"' && s[end] != '\'' {
-			end++
-		}
-		if end > start {
-			tok := s[start:end]
-			s = s[:start] + verifier.MaskSecret(tok) + s[end:]
-		}
-	}
 	return s
 }

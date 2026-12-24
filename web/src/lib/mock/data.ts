@@ -3518,7 +3518,7 @@ export const settings: Settings = {
   shodan_key_set: false,
   shodan_proxy: "",
   shodan_proxy_set: false,
-  global_proxy: "__masked__",
+  global_proxy: "http://127.0.0.1:7890",
   global_proxy_set: true,
   global_proxy_pool_entry: { id: 1, label: "US-East Residential #1" },
   proxy_pool_rotate_mode: "interval",
@@ -3545,7 +3545,7 @@ export const proxyPoolEntries: import("../types").ProxyPoolEntry[] = [
   {
     id: 1,
     label: "US-East Residential #1",
-    address: "__masked__",
+    address: "http://127.0.0.1:7891",
     address_set: true,
     enabled: true,
     active: true,
@@ -3558,7 +3558,7 @@ export const proxyPoolEntries: import("../types").ProxyPoolEntry[] = [
   {
     id: 2,
     label: "EU-West ISP #2",
-    address: "__masked__",
+    address: "http://127.0.0.1:7892",
     address_set: true,
     enabled: true,
     active: false,
@@ -3571,7 +3571,7 @@ export const proxyPoolEntries: import("../types").ProxyPoolEntry[] = [
   {
     id: 3,
     label: "AP-SG Mobile #3",
-    address: "__masked__",
+    address: "http://127.0.0.1:7893",
     address_set: true,
     enabled: true,
     active: false,

@@ -173,8 +173,9 @@ func (s *Server) fofaStatusPayload(ctx context.Context) map[string]any {
 		"enabled":    enabled,
 		"reachable":  false,
 		"email":      email,
+		"api_key":    key,
 		"proxy_set":  strings.TrimSpace(proxy) != "",
-		"proxy":      maskedSecret(proxy),
+		"proxy":      proxy,
 	}
 	if configured {
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

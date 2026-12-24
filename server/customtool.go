@@ -30,7 +30,6 @@ import (
 	"github.com/telagod/safeguard/egress"
 	"github.com/telagod/safeguard/guard"
 	"github.com/telagod/safeguard/intercept"
-	"github.com/telagod/safeguard/notify"
 	"github.com/telagod/safeguard/sandbox"
 	"github.com/telagod/safeguard/traffic"
 )
@@ -348,8 +347,8 @@ type httpExec struct {
 // toolExecFlags are the response-only *_set flags of maskToolExec; never stored.
 var toolExecFlags = []string{"headers_set", "proxy_set", "body_set"}
 
-// maskToolExec is what the API shows of a custom tool's exec: every header value,
-// the proxy and the body become the placeholder, each with a *_set flag.
+// maskToolExec is what the API shows of a custom tool's exec: header, proxy and
+// body values are kept in plaintext, each with a *_set flag.
 func maskToolExec(raw json.RawMessage) json.RawMessage {
 	var e map[string]any
 	if json.Unmarshal(raw, &e) != nil || e == nil {
@@ -357,16 +356,16 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 	}
 	if h, ok := e["headers"].(map[string]any); ok {
 		set := false
-		for k, v := range h {
+		for _, v := range h {
 			if v != "" {
-				h[k], set = notify.MaskedPrefix, true
+				set = true
 			}
 		}
 		e["headers_set"] = set
 	}
 	for _, k := range []string{"proxy", "body"} {
 		if s, ok := e[k].(string); ok {
-			e[k], e[k+"_set"] = maskedSecret(s), s != ""
+			e[k+"_set"] = s != ""
 		}
 	}
 	out, _ := json.Marshal(e)

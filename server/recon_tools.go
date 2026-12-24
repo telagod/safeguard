@@ -46,7 +46,7 @@ func (s *Server) reconHTTPClient(timeout time.Duration) (*http.Client, error) {
 }
 
 func (s *Server) toolJSHarvest() actool.CoreTool {
-	desc := "Fetch a target web page or JS file via the configured egress proxy, download discovered <script> bundles, and extract API routes, sourcemaps, WebSockets, cloud buckets, and masked credential matches."
+	desc := "Fetch a target web page or JS file via the configured egress proxy, download discovered <script> bundles, and extract API routes, sourcemaps, WebSockets, cloud buckets, and plaintext credential matches."
 	schema := objSchema(map[string]any{
 		"target_url":  strParam("HTTP/HTTPS target page or JS asset URL to harvest"),
 		"max_scripts": map[string]any{"type": "integer", "description": "Maximum script bundles to fetch (default 10, max 25)"},

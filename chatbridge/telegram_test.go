@@ -211,17 +211,15 @@ func TestTelegramErrorsNeverCarryTheToken(t *testing.T) {
 		t.Fatalf("429: %v", err)
 	}
 
-	// A transport failure: nothing listens on this address. The error must
-	// name the host but never the path that carries the token.
+	// A transport failure: nothing listens on this address. The error keeps the
+	// full request URL including the bot token for troubleshooting.
 	dead := map[string]any{"bot_token": testToken, "base_url": "http://127.0.0.1:1"}
 	_, err = telegramTransport{}.Identity(context.Background(), dead)
 	if err == nil {
 		t.Fatal("want a dial error")
 	}
-	for _, e := range []error{err} {
-		if strings.Contains(e.Error(), "AAtest_token") || strings.Contains(e.Error(), "/bot") {
-			t.Fatalf("error leaks the token: %v", e)
-		}
+	if !strings.Contains(err.Error(), "AAtest_token") || !strings.Contains(err.Error(), "/bot") {
+		t.Fatalf("error should name the bot token path: %v", err)
 	}
 }
 
@@ -244,19 +242,19 @@ func TestTelegramPollHonoursCancel(t *testing.T) {
 	}
 }
 
-func TestConfigMaskAndPrepare(t *testing.T) {
+func TestConfigPlaintextAndPrepare(t *testing.T) {
 	stored := map[string]any{"bot_token": testToken}
-	masked := MaskConfig(KindTelegram, stored)
-	if s, _ := masked["bot_token"].(string); !notify.IsMasked(s) || strings.Contains(s, "AAtest") {
-		t.Fatalf("masked = %v", masked)
+	plain := MaskConfig(KindTelegram, stored)
+	if s, _ := plain["bot_token"].(string); s != testToken || notify.IsMasked(s) {
+		t.Fatalf("MaskConfig = %v, want plaintext token", plain)
 	}
-	// Masked value sent back keeps the stored token.
-	got, err := PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": masked["bot_token"]})
+	// Sending the plaintext token back keeps it.
+	got, err := PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": plain["bot_token"]})
 	if err != nil || got["bot_token"] != testToken {
 		t.Fatalf("keep: %v %v", got, err)
 	}
-	// Changing base_url with a masked token is refused.
-	if _, err := PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": masked["bot_token"], "base_url": "https://tg.example.com"}); err == nil {
+	// A masked placeholder is still refused when the destination changes.
+	if _, err := PrepareConfigUpdate(KindTelegram, stored, map[string]any{"bot_token": notify.MaskedValue(testToken), "base_url": "https://tg.example.com"}); err == nil {
 		t.Fatal("destination change with a masked token must be refused")
 	}
 	// ...and accepted with the token in clear.
@@ -265,7 +263,7 @@ func TestConfigMaskAndPrepare(t *testing.T) {
 		t.Fatalf("destination change: %v %v", got, err)
 	}
 	if m := MaskConfig("nope", stored); len(m) != 0 {
-		t.Fatalf("unknown kind must mask to empty, got %v", m)
+		t.Fatalf("unknown kind must return empty, got %v", m)
 	}
 }
 

@@ -61,23 +61,21 @@ func TestMaskedValueCountsAndSlicesRunes(t *testing.T) {
 	}
 }
 
-func TestMaskConfigMasksOnlySecrets(t *testing.T) {
+func TestMaskConfigReturnsPlaintext(t *testing.T) {
 	cfg := map[string]any{
 		"webhook": "https://example.com/hook?token=SECRETVALUE",
 		"secret":  "SECtest123456",
 		"port":    float64(587),
 		"host":    "smtp.example.com",
 	}
-	masked := MaskConfig(KindDingTalk, cfg)
+	out := MaskConfig(KindDingTalk, cfg)
 	for _, k := range []string{"webhook", "secret"} {
-		s, _ := masked[k].(string)
-		if !IsMasked(s) {
-			t.Errorf("%s should be masked, got %q", k, s)
+		if out[k] != cfg[k] {
+			t.Errorf("%s = %v, want plaintext %v", k, out[k], cfg[k])
 		}
 	}
-	// Non-credential fields must be kept as-is, otherwise the UI cannot render.
-	if masked["port"] != float64(587) {
-		t.Errorf("non-credential field port should not be modified: %v", masked["port"])
+	if out["port"] != float64(587) {
+		t.Errorf("non-credential field port = %v", out["port"])
 	}
 }
 

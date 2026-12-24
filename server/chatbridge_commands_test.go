@@ -223,10 +223,11 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	if !strings.HasPrefix(msg, "Task #"+task.ID+", main agent:") || !strings.Contains(msg, "Next I will map the admin panel.") {
 		t.Fatalf("relay = %q", msg)
 	}
-	for _, leak := range []string{"Correct-Horse-9", "abcdef123456", "GET /admin"} {
-		if strings.Contains(msg, leak) {
-			t.Fatalf("relay leaked %q: %q", leak, msg)
-		}
+	if !strings.Contains(msg, "Correct-Horse-9") {
+		t.Fatalf("relay should include the plaintext credential: %q", msg)
+	}
+	if strings.Contains(msg, "GET /admin") {
+		t.Fatalf("relay should omit code blocks: %q", msg)
 	}
 
 	// A turn that ended without an answer gets a fixed reason, not the error.

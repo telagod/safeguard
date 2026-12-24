@@ -1,6 +1,7 @@
 package db
 
 import (
+	"io/fs"
 	"testing"
 
 	"github.com/telagod/safeguard/verifier"
@@ -16,6 +17,13 @@ func TestResultModelBackfillMigration0068(t *testing.T) {
 	d, err := Open(dsn)
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)
+	}
+	// Migration 0069 drops the legacy table on a fresh database; recreate it
+	// here so this fixture can seed pre-0068 cards.
+	if legacy, rerr := fs.ReadFile(migrationsFS(), "0059_briefing_cards.sql"); rerr != nil {
+		t.Fatalf("read legacy briefing_cards schema: %v", rerr)
+	} else if _, eerr := d.Exec(string(legacy)); eerr != nil {
+		t.Fatalf("recreate legacy briefing_cards: %v", eerr)
 	}
 	seed := func(vulnclass, fcat, name string, status string) int64 {
 		t.Helper()
@@ -59,7 +67,8 @@ func TestResultModelBackfillMigration0068(t *testing.T) {
 		t.Fatalf("insert other card: %v", err)
 	}
 
-	// Rewind migration 0068 so reopening runs it against the seeded legacy rows.
+	// Rewind migrations 0068/0069 so reopening runs the backfill before the
+	// legacy table is dropped.
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 68`); err != nil {
 		t.Fatalf("rewind migrations: %v", err)
 	}

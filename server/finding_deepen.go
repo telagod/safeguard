@@ -274,6 +274,7 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 			"label":         h.Label,
 			"target_scope":  h.TargetScope,
 			"liveness":      h.Liveness,
+			"secret_plain":  h.SecretPlain,
 			"secret_masked": h.SecretMasked,
 			"capabilities":  h.Capabilities,
 		})
@@ -325,7 +326,6 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 			if len(resp.Items) > 5 && i >= maxVerboseLootKeys {
 				delete(entry, "actual_response")
 				delete(entry, "verify_cmd")
-				delete(entry, "secret_plain")
 			}
 			lootKeys = append(lootKeys, entry)
 		}

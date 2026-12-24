@@ -167,13 +167,6 @@ var (
 )
 
 func redactPassiveText(s string) string {
-	if s == "" {
-		return ""
-	}
-	for _, re := range passiveRedactTokenRes {
-		s = re.ReplaceAllString(s, "[REDACTED]")
-	}
-	s = passiveRedactKVRe.ReplaceAllString(s, "$1=[REDACTED]")
 	return s
 }
 

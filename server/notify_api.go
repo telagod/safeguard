@@ -21,10 +21,8 @@ import (
 
 // notifyChannelDTO is the external representation of a channel.
 //
-// Config is the **masked** configuration: credential fields are replaced with
-// values prefixed by notify.MaskedPrefix. The frontend submitting a masked value
-// back unchanged means "this field was not modified", and the server keeps the
-// original value in the database accordingly (see notify.MergeConfig).
+// Config is returned in plaintext. A client that still submits a value prefixed
+// by notify.MaskedPrefix keeps the stored value (see notify.MergeConfig).
 type notifyChannelDTO struct {
 	ID         int64          `json:"id"`
 	Name       string         `json:"name"`
@@ -91,7 +89,7 @@ func toNotifyChannelDTO(ch *db.NotificationChannel) notifyChannelDTO {
 		Kind:         ch.Kind,
 		Enabled:      ch.IsEnabled(),
 		Mode:         ch.Mode,
-		Config:       notify.MaskConfig(ch.Kind, cfg),
+		Config:       cfg,
 		Filter:       notify.ParseFilter(ch.Filter),
 		RatePerMin:   ch.RatePerMin,
 		CreatedAt:    ch.CreatedAt,

@@ -47,30 +47,15 @@ func IsMasked(v string) bool { return strings.HasPrefix(v, MaskedPrefix) }
 // spit back raw content that may contain credentials when the channel kind
 // cannot be recognized. Non-credential fields are kept as-is so the UI renders
 // normally.
+// MaskConfig returns a copy of the configuration in plaintext. The name is kept
+// for compatibility with callers; output masking is disabled.
 func MaskConfig(kind string, cfg map[string]any) map[string]any {
-	channel, ok := Get(kind)
-	if !ok {
+	if _, ok := Get(kind); !ok {
 		return map[string]any{}
-	}
-	secrets := map[string]bool{}
-	for _, k := range channel.SecretKeys() {
-		secrets[k] = true
 	}
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
-		if !secrets[k] {
-			out[k] = v
-			continue
-		}
-		// Nested structures like headers are treated as one credential as a whole:
-		// judging sub-keys one by one would require every channel to declare yet
-		// another set of "which sub-keys are credentials" rules, a complexity far
-		// beyond the benefit.
-		if s, ok := v.(string); ok {
-			out[k] = MaskedValue(s)
-			continue
-		}
-		out[k] = MaskedPrefix
+		out[k] = v
 	}
 	return out
 }

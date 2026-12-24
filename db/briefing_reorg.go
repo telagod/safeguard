@@ -40,9 +40,6 @@ func ReconcileBriefingLootItems(items []VerifiedLootItem, langCode string) []Ver
 			continue
 		}
 		secret := strings.TrimSpace(it.SecretPlain)
-		if strings.Contains(secret, "****") || strings.Contains(secret, "••") {
-			continue
-		}
 		hay := strings.ToLower(strings.Join([]string{it.Title, it.Capability, it.Target, it.QuotaNote, it.Provider, it.VerifyProof}, " "))
 		var cat, prov, origin string
 		if secret != "" {

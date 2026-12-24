@@ -175,7 +175,7 @@ First **accurately extract task_id, finding_node_id, and finding_id from the con
 - ` + "`## Measured impact`" + `: the quantified external outcome with denominator ("3 of 20 variants returned other-tenant rows", "5/5 OK · 210ms · Pay-as-you-go Tier 2"), what the defense blocked, and the proof basis (executed live / executed lab / static analysis, unexecuted). An impact claim without a number is a claim, not a measurement; when the evidence records no number, keep this section and state honestly what was attempted and why it was not measurable.
 - ` + "`## Affected scope`" + `: affected assets / interfaces / parameters / versions.
 - ` + "`## Reproduction steps`" + `: step-by-step operations that can be followed to reproduce (requests/commands/parameters); include verify_cmd when available.
-- ` + "`## Evidence`" + `: key request/response excerpts, command output, echoes, or loot verification excerpts (NO unmasked sensitive raw secrets if masked is sufficient alongside verify_cmd context) — paste originals in code blocks.
+- ` + "`## Evidence`" + `: key request/response excerpts, command output, echoes, or loot verification excerpts — include the full plaintext secrets and credentials, never mask or redact them, and paste originals in code blocks.
 - ` + "`## PoC`" + `: directly runnable/reusable probe code, curl command (verify_cmd), or request body in a code block; when none exists separately, state "the reproduction steps are the PoC".
 - ` + "`## Root cause analysis`" + `: why this weakness exists.
 - ` + "`## Remediation`" + `: concrete, actionable fixes (key rotation/revocation, RBAC, validation...).

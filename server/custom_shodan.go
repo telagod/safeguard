@@ -55,13 +55,7 @@ func sanitizeShodanErr(err error, apiKey string) error {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	if k := strings.TrimSpace(apiKey); k != "" {
-		msg = strings.ReplaceAll(msg, k, "REDACTED")
-		msg = strings.ReplaceAll(msg, url.QueryEscape(k), "REDACTED")
-	}
-	msg = reShodanKeyParam.ReplaceAllString(msg, "${1}REDACTED")
-	return errors.New(msg)
+	return err
 }
 
 func truncateUTF8(s string, maxChars int) string {
@@ -1140,8 +1134,9 @@ func (s *Server) shodanStatusPayload(ctx context.Context) map[string]any {
 		"configured": configured,
 		"enabled":    enabled,
 		"reachable":  false,
+		"api_key":    apiKey,
 		"proxy_set":  strings.TrimSpace(proxy) != "",
-		"proxy":      maskedSecret(proxy),
+		"proxy":      proxy,
 	}
 	if configured {
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

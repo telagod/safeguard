@@ -536,7 +536,7 @@ func (s *Server) dnslogConfig() (dnslogConfigValue, error) {
 }
 
 func dnslogPublicConfig(cfg dnslogConfigValue) map[string]any {
-	return map[string]any{"enabled": cfg.Enabled, "server": cfg.Server, "domain": cfg.Domain, "token_set": cfg.Token != ""}
+	return map[string]any{"enabled": cfg.Enabled, "server": cfg.Server, "domain": cfg.Domain, "token": cfg.Token, "token_set": cfg.Token != ""}
 }
 
 func (s *Server) getDNSLog(w http.ResponseWriter, r *http.Request) {

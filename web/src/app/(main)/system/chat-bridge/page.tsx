@@ -73,7 +73,7 @@ export default function ChatBridgePage() {
 
   async function save() {
     const config: Record<string, unknown> = { base_url: form.baseURL.trim() };
-    // An empty token field keeps the stored token: the masked value tells the server "unchanged".
+    // An empty token field keeps the stored token (the echoed plaintext token is sent back unchanged).
     config.bot_token = form.token.trim() || storedToken;
     dispatch({ type: "request/started", key: "save" });
     try {
@@ -170,15 +170,9 @@ export default function ChatBridgePage() {
               <Label htmlFor="cb-token">{t("Bot token")}</Label>
               <Input
                 id="cb-token"
-                type="password"
+                type="text"
                 autoComplete="off"
-                placeholder={
-                  storedToken
-                    ? t("Stored ({hint}); leave empty to keep it", {
-                        hint: storedToken.replace(/^__masked__:?/, "") || "…",
-                      })
-                    : "123456789:AA…"
-                }
+                placeholder={storedToken ? t("Bot token") : "123456789:AA…"}
                 value={form.token}
                 onChange={(e) => dispatch({ type: "formChanged", patch: { token: e.target.value } })}
               />
@@ -247,7 +241,7 @@ export default function ChatBridgePage() {
               </div>
               <p className="text-muted-foreground text-xs">
                 {t(
-                  "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.",
+                  "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends excerpts of what agents and operators wrote, in plaintext.",
                 )}
               </p>
             </div>

@@ -257,23 +257,12 @@ const resultDispositionExpr = `CASE
 	WHEN COALESCE(f.status,'pending') = 'confirmed' THEN 'confirmed'
 	ELSE 'open' END`
 
-// resultSelectCols must stay in sync with scanResultRow. Card target/provider
-// are preferred (confirmed/limited cards first); result_meta is the fallback; a
-// missing value stays empty (never fabricated).
+// resultSelectCols must stay in sync with scanResultRow. Target/provider come
+// from result_meta; a missing value stays empty (never fabricated).
 const resultSelectCols = `f.id, f.task_id, COALESCE(f.result_kind,''),
 	COALESCE(NULLIF(f.name,''), f.vulnclass, ''),
-	COALESCE(
-		(SELECT NULLIF(b.target,'') FROM briefing_cards b
-		  WHERE b.finding_id = f.id AND b.target <> ''
-		  ORDER BY CASE WHEN b.verdict IN ('confirmed','limited') THEN 0 ELSE 1 END, b.id
-		  LIMIT 1),
-		NULLIF(f.result_meta->>'target',''), ''),
-	COALESCE(
-		(SELECT NULLIF(b.provider,'') FROM briefing_cards b
-		  WHERE b.finding_id = f.id AND b.provider <> ''
-		  ORDER BY CASE WHEN b.verdict IN ('confirmed','limited') THEN 0 ELSE 1 END, b.id
-		  LIMIT 1),
-		NULLIF(f.result_meta->>'provider',''), ''),
+	COALESCE(NULLIF(f.result_meta->>'target',''), ''),
+	COALESCE(NULLIF(f.result_meta->>'provider',''), ''),
 	COALESCE(f.severity,''), COALESCE(f.verification_status,'unverified'),
 	` + resultDispositionExpr + `,
 	COALESCE(f.result_note,''), COALESCE(f.result_tags,'[]'::jsonb),
@@ -377,14 +366,8 @@ func (d *DB) ListResults(filter ResultFilter) (*ResultsResponse, error) {
 			COALESCE(f.result_meta->>'target','') ILIKE %s ESCAPE '\' OR
 			COALESCE(f.result_meta->>'provider','') ILIKE %s ESCAPE '\' OR
 			f.id::text ILIKE %s ESCAPE '\' OR
-			('#' || f.id::text) ILIKE %s ESCAPE '\' OR
-			EXISTS (SELECT 1 FROM briefing_cards b WHERE b.finding_id = f.id AND (
-				COALESCE(b.title,'') ILIKE %s ESCAPE '\' OR
-				COALESCE(b.target,'') ILIKE %s ESCAPE '\' OR
-				COALESCE(b.provider,'') ILIKE %s ESCAPE '\' OR
-				COALESCE(b.kind,'') ILIKE %s ESCAPE '\'
-			))
-		)`, p, p, p, p, p, p, p, p, p, p, p, p, p))
+			('#' || f.id::text) ILIKE %s ESCAPE '\'
+		)`, p, p, p, p, p, p, p, p, p))
 	}
 	scopeSQL := strings.Join(scope, " AND ")
 

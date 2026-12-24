@@ -103,13 +103,12 @@ func TestConfigStores(t *testing.T) {
 	if err != nil || act == nil || act.APIKey != "secret123" {
 		t.Fatalf("active profile/key: %+v err=%v", act, err)
 	}
-	// list must hide the key, expose hint
+	// list returns the key, plus the hint
 	list, _ := d.ListProfiles()
 	for _, p := range list {
 		if p.ID == pid {
-			b, _ := json.Marshal(p)
-			if string(b) == "" || contains(string(b), "secret123") {
-				t.Fatalf("api key leaked in list json: %s", b)
+			if p.APIKey != "secret123" {
+				t.Fatalf("list api key = %q, want secret123", p.APIKey)
 			}
 			if p.APIKeyHint != "…t123" {
 				t.Fatalf("hint want …t123, got %q", p.APIKeyHint)

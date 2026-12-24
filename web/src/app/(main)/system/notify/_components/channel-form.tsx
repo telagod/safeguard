@@ -1,7 +1,5 @@
 "use client";
 
-import { CheckIcon } from "lucide-react";
-
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -23,18 +21,14 @@ function asText(v: unknown): string {
 }
 
 // inputType maps a field kind to the input's type attribute.
-function inputType(kind: FieldKind): "text" | "password" | "number" {
-  if (kind === "password") return "password";
+function inputType(kind: FieldKind): "text" | "number" {
   if (kind === "number") return "number";
   return "text";
 }
 
-// ConfigField renders the control matching a field definition.
-//
-// Masked fields are the one subtlety here: the input **does not show** the masked value itself, only a
-// "Saved" line. That leaves one rule on screen — text in the box means the user typed it,
-// an empty box means an empty value. Putting "__masked__:…abc123" into the input would look like placeholder
-// text to delete, making accidental credential wipes more likely.
+// ConfigField renders the control matching a field definition. Secret fields show the
+// stored value in plaintext so an operator can inspect and copy it; an empty box means
+// an empty value.
 export function ConfigField({
   def,
   value,
@@ -48,9 +42,6 @@ export function ConfigField({
 }) {
   const id = `n-cfg-${def.key}`;
   const raw = asText(value);
-  // Backend-echoed masked value: shaped like "__masked__:…abc123", with a recognizable tail of the original value.
-  const masked = isSecret && raw.startsWith("__masked__");
-  const maskedTail = masked ? (raw.split("…")[1] ?? "") : "";
 
   if (def.kind === "switch") {
     return (
@@ -91,7 +82,7 @@ export function ConfigField({
           id={id}
           className="font-mono"
           placeholder={def.placeholder}
-          value={masked ? "" : raw}
+          value={raw}
           onChange={(e) => onChange(e.target.value)}
         />
       );
@@ -112,22 +103,13 @@ export function ConfigField({
         className={def.kind === "text" ? "font-mono" : ""}
         type={inputType(def.kind)}
         placeholder={def.placeholder}
-        value={masked ? "" : raw}
+        value={raw}
         onChange={(e) => onChange(e.target.value)}
       />
     );
   }
 
-  const hint = masked ? (
-    <p className="flex items-center gap-1 text-muted-foreground text-xs">
-      <CheckIcon className="size-3" />
-      {maskedTail
-        ? t("Saved (tail {tail}) · enter a new value to overwrite, clear to remove it", { tail: maskedTail })
-        : t("Saved · enter a new value to overwrite, clear to remove it")}
-    </p>
-  ) : (
-    def.help && <p className="text-muted-foreground text-xs">{def.help}</p>
-  );
+  const hint = def.help && <p className="text-muted-foreground text-xs">{def.help}</p>;
 
   return (
     <div className="grid gap-2">

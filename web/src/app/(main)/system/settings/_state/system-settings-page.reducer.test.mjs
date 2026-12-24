@@ -28,13 +28,17 @@ test("settingsLoaded keeps typed keys and returns the same state when nothing ch
   assert.equal(again.apiKeys.brave.input, "secret");
 });
 
-test("apiKeySaved applies settings and clears only that provider's input", () => {
+test("apiKeySaved applies settings and keeps the echoed plaintext key", () => {
   const s = reduce([
     { type: "apiKeyInputChanged", provider: "brave", input: "b" },
     { type: "apiKeyInputChanged", provider: "keenable", input: "k" },
-    { type: "apiKeySaved", provider: "brave", settings: { ...settings, brave_key_set: true } },
+    {
+      type: "apiKeySaved",
+      provider: "brave",
+      settings: { ...settings, brave_key_set: true, brave_search_api_key: "b" },
+    },
   ]);
-  assert.deepEqual(s.apiKeys.brave, { set: true, input: "" });
+  assert.deepEqual(s.apiKeys.brave, { set: true, input: "b" });
   assert.equal(s.apiKeys.keenable.input, "k");
   assert.equal(s.switches.trafficCapture, true);
 });
@@ -126,13 +130,14 @@ test("settingsLoaded and actions handle Shodan settings and API key cleanly", ()
         ...settings,
         shodan_enabled: true,
         shodan_key_set: true,
-        shodan_proxy: "__masked__",
+        shodan_api_key: "old-key",
+        shodan_proxy: "socks5://u:p@h:1080",
         shodan_proxy_set: true,
       },
     },
     { type: "apiKeyInputChanged", provider: "shodan", input: "shodan-secret" },
   ]);
-  assert.deepEqual(loaded.shodan, { enabled: true, proxy: "__masked__", proxySet: true });
+  assert.deepEqual(loaded.shodan, { enabled: true, proxy: "socks5://u:p@h:1080", proxySet: true });
   assert.deepEqual(loaded.apiKeys.shodan, { set: true, input: "shodan-secret" });
 
   const saved = systemSettingsPageReducer(loaded, {
@@ -142,11 +147,12 @@ test("settingsLoaded and actions handle Shodan settings and API key cleanly", ()
       ...settings,
       shodan_enabled: true,
       shodan_key_set: true,
-      shodan_proxy: "__masked__",
+      shodan_api_key: "shodan-secret",
+      shodan_proxy: "socks5://u:p@h:1080",
       shodan_proxy_set: true,
     },
   });
-  assert.deepEqual(saved.apiKeys.shodan, { set: true, input: "" });
+  assert.deepEqual(saved.apiKeys.shodan, { set: true, input: "shodan-secret" });
 
   const patched = systemSettingsPageReducer(saved, {
     type: "shodanChanged",

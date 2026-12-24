@@ -2865,12 +2865,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       message_total: items.filter((message) => message.direction !== "meta").length,
     };
   }
-  if (path === "/settings/dnslog" && m === "GET") return { enabled: false, server: "", domain: "", token_set: false };
+  if (path === "/settings/dnslog" && m === "GET")
+    return { enabled: false, server: "", domain: "", token: "", token_set: false };
   if (path === "/settings/dnslog" && m === "PUT")
     return {
       enabled: b.enabled ?? false,
       server: b.server ?? "",
       domain: b.domain ?? "",
+      token: typeof b.token === "string" ? b.token : "",
       token_set: Boolean(b.token),
     };
   if (path === "/settings/dnslog/test" && m === "POST") return { ok: true };
@@ -2902,15 +2904,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     Object.assign(mockSettings, values);
     if (b.shodan_api_key !== undefined && b.shodan_api_key !== "__masked__") {
       mockSettings.shodan_key_set = Boolean(String(b.shodan_api_key).trim());
-      delete mockSettings.shodan_api_key;
+      mockSettings.shodan_api_key = String(b.shodan_api_key).trim();
     }
     if (b.shodan_proxy !== undefined && b.shodan_proxy !== "__masked__") {
       mockSettings.shodan_proxy_set = Boolean(String(b.shodan_proxy).trim());
-      mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
+      mockSettings.shodan_proxy = String(b.shodan_proxy).trim();
     }
     if (b.global_proxy !== undefined && b.global_proxy !== "__masked__") {
       mockSettings.global_proxy_set = Boolean(String(b.global_proxy).trim());
-      mockSettings.global_proxy = mockSettings.global_proxy_set ? "__masked__" : "";
+      mockSettings.global_proxy = String(b.global_proxy).trim();
       mockSettings.global_proxy_pool_entry = null;
       for (const entry of mockProxyPool) entry.active = false;
       if (b.proxy_pool_rotate_mode === undefined) {
@@ -2921,7 +2923,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       const first = mockProxyPool.find((e) => e.enabled) ?? null;
       if (first) {
         for (const entry of mockProxyPool) entry.active = entry.id === first.id;
-        mockSettings.global_proxy = "__masked__";
+        mockSettings.global_proxy = first.address ?? "";
         mockSettings.global_proxy_set = true;
         mockSettings.global_proxy_pool_entry = { id: first.id, label: first.label };
       }
@@ -2938,8 +2940,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const entry = {
       id,
       label: String(b.label || `Proxy #${id}`),
-      address: "__masked__",
-      address_set: true,
+      address: String(b.address ?? ""),
+      address_set: Boolean(b.address),
       enabled: b.enabled !== false,
       active: false,
       egress_ip: null,
@@ -2977,7 +2979,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const idx = enabled.findIndex((e) => e.active);
     const next = idx < 0 ? enabled[0] : enabled[(idx + 1) % enabled.length];
     for (const e of mockProxyPool) e.active = e.id === next.id;
-    mockSettings.global_proxy = "__masked__";
+    mockSettings.global_proxy = next.address ?? "";
     mockSettings.global_proxy_set = true;
     mockSettings.global_proxy_pool_entry = { id: next.id, label: next.label };
     return {
@@ -3000,7 +3002,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const target = mockProxyPool.find((e) => e.id === Number(ppActivate[1]));
     if (target) {
       for (const e of mockProxyPool) e.active = e.id === target.id;
-      mockSettings.global_proxy = "__masked__";
+      mockSettings.global_proxy = target.address ?? "";
       mockSettings.global_proxy_set = true;
       mockSettings.global_proxy_pool_entry = { id: target.id, label: target.label };
       return { ...target, applied: { saved: true, recorder: "ok", browser_sync: "ok", agents: "ok" } };
@@ -3322,6 +3324,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       configured: Boolean(mockSettings.shodan_key_set),
       enabled: Boolean(mockSettings.shodan_enabled),
       reachable: Boolean(mockSettings.shodan_key_set),
+      api_key: mockSettings.shodan_api_key ?? "",
       proxy_set: Boolean(mockSettings.shodan_proxy_set),
       proxy: mockSettings.shodan_proxy ?? "",
       plan: mockSettings.shodan_key_set ? "dev" : undefined,
@@ -3334,16 +3337,18 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (typeof b.enabled === "boolean") mockSettings.shodan_enabled = b.enabled;
     if (typeof b.api_key === "string" && b.api_key !== "__masked__") {
       mockSettings.shodan_key_set = Boolean(b.api_key.trim());
+      mockSettings.shodan_api_key = b.api_key.trim();
       if (mockSettings.shodan_key_set && b.enabled === undefined) mockSettings.shodan_enabled = true;
     }
     if (typeof b.proxy === "string" && b.proxy !== "__masked__") {
       mockSettings.shodan_proxy_set = Boolean(b.proxy.trim());
-      mockSettings.shodan_proxy = mockSettings.shodan_proxy_set ? "__masked__" : "";
+      mockSettings.shodan_proxy = b.proxy.trim();
     }
     return {
       configured: Boolean(mockSettings.shodan_key_set),
       enabled: Boolean(mockSettings.shodan_enabled),
       reachable: Boolean(mockSettings.shodan_key_set),
+      api_key: mockSettings.shodan_api_key ?? "",
       proxy_set: Boolean(mockSettings.shodan_proxy_set),
       proxy: mockSettings.shodan_proxy ?? "",
       plan: mockSettings.shodan_key_set ? "dev" : undefined,

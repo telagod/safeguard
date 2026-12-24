@@ -52,8 +52,8 @@ func TestBedrockGatewaySavedProfileAndConnection(t *testing.T) {
 			continue
 		}
 		b, _ := json.Marshal(llmProfileDTO(p))
-		if !strings.Contains(string(b), `"custom_headers_set":true`) || strings.Contains(string(b), token) || strings.Contains(string(b), "synthetic-route") {
-			t.Fatal("profile DTO exposed a secret or omitted header status")
+		if !strings.Contains(string(b), `"custom_headers_set":true`) || !strings.Contains(string(b), token) || !strings.Contains(string(b), "synthetic-route") {
+			t.Fatal("profile DTO should return plaintext secrets and keep header status")
 		}
 	}
 	body, _ := json.Marshal(map[string]any{"profile_id": id})

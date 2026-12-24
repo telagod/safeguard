@@ -1287,7 +1287,9 @@ export function OverviewTab({
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                         <code>{h.kind}</code>
                         {h.target_scope && <span>· {h.target_scope}</span>}
-                        {h.secret_masked && <code className="rounded bg-muted px-1">{h.secret_masked}</code>}
+                        {(h.secret_plain || h.secret_masked) && (
+                          <code className="rounded bg-muted px-1">{h.secret_plain || h.secret_masked}</code>
+                        )}
                       </div>
                     </div>
                   ))}

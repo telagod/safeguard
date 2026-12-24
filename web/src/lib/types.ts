@@ -1574,8 +1574,8 @@ export interface Settings {
   browser_sync?: "ok" | "failed" | "skipped";
   agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
-  // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
-  // (the values are never returned). On PUT, send the corresponding field to set/clear.
+  // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored.
+  // Credentials and proxies are returned in plaintext; on PUT send the field to set/clear.
   web_search_enabled: boolean;
   web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "keenable" | "deepseek"
   brave_key_set: boolean;
@@ -1587,7 +1587,7 @@ export interface Settings {
   keenable_search_api_key?: string;
   // Dedicated egress proxy (http/https/socks5) for reaching search endpoints; unrelated to the MITM proxy that records traffic. Empty = direct.
   web_search_proxy?: string;
-  // Shodan intelligence & asset mapping. shodan_key_set / shodan_proxy_set reflect stored state; shodan_api_key is write-only.
+  // Shodan intelligence & asset mapping. shodan_key_set / shodan_proxy_set reflect stored state; values are returned in plaintext.
   shodan_enabled?: boolean;
   shodan_key_set?: boolean;
   shodan_api_key?: string;
@@ -1824,6 +1824,8 @@ export interface LLMProfile {
   base_url?: string;
   proxy?: string;
   model: string;
+  api_key?: string;
+  custom_headers?: string;
   api_key_hint?: string;
   rate_per_second: number;
   rate_per_minute: number;
@@ -2439,6 +2441,7 @@ export interface ShodanStatus {
   configured: boolean;
   enabled: boolean;
   reachable: boolean;
+  api_key?: string;
   proxy_set: boolean;
   proxy?: string;
   plan?: string;
@@ -3055,6 +3058,7 @@ export interface FofaStatus {
   enabled: boolean;
   email?: string;
   key_set: boolean;
+  api_key?: string;
   proxy?: string;
   proxy_set: boolean;
 }
@@ -3390,6 +3394,7 @@ export interface CapabilityHandleItem {
   kind: string;
   label: string;
   target_scope: string;
+  secret_plain?: string;
   secret_masked?: string;
   capabilities?: Record<string, unknown>;
   liveness: string;
@@ -3523,62 +3528,6 @@ export interface LootFunnelResponse {
   items: LootFunnelItem[];
   total_items: number;
   agent_queue?: LootAgentQueueStatus;
-}
-
-export interface BriefingCard {
-  id: number;
-  finding_id: number;
-  dedup_key: string;
-  secret_sha16?: string;
-  verdict: "confirmed" | "limited" | "rejected" | "unverified" | string;
-  kind: string;
-  category?: string;
-  provider?: string;
-  title: string;
-  what: string;
-  capability: string;
-  evidence: string;
-  target?: string;
-  secret_plain?: string;
-  verify_cmd?: string;
-  value: "high" | "medium" | "low" | string;
-  value_reason?: string;
-  confidence: "high" | "medium" | "low" | string;
-  next_step?: string;
-  reason?: string;
-  model?: string;
-  language?: string;
-  curated_at: string;
-  updated_at: string;
-  finding_name?: string;
-  task_id?: number;
-  task_name?: string;
-}
-
-export interface BriefingCurationQueueStatus {
-  running: boolean;
-  curated: number;
-  remaining: number;
-  last_error?: string;
-  started_at?: string;
-  finished_at?: string;
-}
-
-export interface BriefingCardSummary {
-  confirmed: number;
-  limited: number;
-  rejected: number;
-  unverified: number;
-  total: number;
-  pending_curation: number;
-  by_kind: Record<string, number>;
-  by_value: Record<string, number>;
-}
-
-export interface BriefingCardResponse {
-  summary: BriefingCardSummary;
-  cards: BriefingCard[];
-  queue?: BriefingCurationQueueStatus;
 }
 
 // ---- Unified Results model (GET /api/results) ----

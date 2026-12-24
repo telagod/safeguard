@@ -8,8 +8,6 @@ import { useRouter } from "next/navigation";
 import {
   ArrowUpRightIcon,
   BotIcon,
-  EyeIcon,
-  EyeOffIcon,
   GaugeIcon,
   KeyRoundIcon,
   Loader2Icon,
@@ -50,7 +48,6 @@ export function FindingLootChatsPanel({
   const [pendingKeys, setPendingKeys] = React.useState<Set<string>>(() => new Set());
   const [chattingKey, setChattingKey] = React.useState<string | null>(null);
   const [creatingThread, setCreatingThread] = React.useState(false);
-  const [revealedKeys, setRevealedKeys] = React.useState<Set<string>>(() => new Set());
 
   const wasActiveRef = React.useRef(false);
 
@@ -97,15 +94,6 @@ export function FindingLootChatsPanel({
     }, 3500);
     return () => clearInterval(timer);
   }, [hasActiveWork, load]);
-
-  function toggleReveal(key: string) {
-    setRevealedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }
 
   async function verifyLoot(it: LootFunnelItem) {
     if (!numericFindingId || readOnly) return;
@@ -209,11 +197,9 @@ export function FindingLootChatsPanel({
             lootItems.map((it) => {
               const lv = lootLivenessBadge(it.liveness);
               const pmeta = lootProviderMeta(it.provider, it.category);
-              const isSecret = Boolean(it.secret_plain);
-              const revealed = revealedKeys.has(it.dedup_key);
               let displayValue = it.target || it.finding_name;
               if (it.secret_plain) {
-                displayValue = revealed ? it.secret_plain : it.secret_masked || it.secret_plain;
+                displayValue = it.secret_plain;
               }
               const isVerifying = Boolean(it.verifying) || pendingKeys.has(it.dedup_key);
               const billingText = it.billing_tier || it.metric;
@@ -273,18 +259,6 @@ export function FindingLootChatsPanel({
                         <code className="max-w-xs select-all truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
                           {displayValue}
                         </code>
-                        {isSecret && (
-                          <Button
-                            type="button"
-                            size="icon-sm"
-                            variant="ghost"
-                            className="size-6 shrink-0"
-                            onClick={() => toggleReveal(it.dedup_key)}
-                            title={revealed ? t("Mask") : t("Reveal")}
-                          >
-                            {revealed ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
-                          </Button>
-                        )}
                         <CopyButton
                           text={it.secret_plain || it.target || it.finding_name}
                           label=""

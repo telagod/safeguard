@@ -130,8 +130,8 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 	if probeOut.RateLimitHeaders["x-ratelimit-limit-requests"] != "500" {
 		t.Fatalf("missing x-ratelimit-limit-requests header: %+v", probeOut.RateLimitHeaders)
 	}
-	if strings.Contains(probeOut.SampleBodyExcerpt, fakeSecret) || strings.Contains(probeRes.Flatten(), fakeSecret) {
-		t.Fatalf("secret leaked unredacted in probe output: %s", probeRes.Flatten())
+	if !strings.Contains(probeOut.SampleBodyExcerpt, fakeSecret) {
+		t.Fatalf("probe output should include plaintext secret: %s", probeRes.Flatten())
 	}
 
 	// Disallowed method must return an error tool result without hitting upstream.
@@ -173,7 +173,7 @@ func TestLootVerifierSeedToolsAndHandlers(t *testing.T) {
 		"actual_concurrency": "5/5 OK · avg 140ms (RPM=500)",
 		"actual_request":     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
 		"actual_response":    "HTTP 200 · gpt-4o-mini OK",
-		"verify_cmd":         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + verifier.MaskSecret(liveKey) + "'",
+		"verify_cmd":         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + liveKey + "'",
 		"models_summary":     "gpt-4o + o3",
 		"secret_plain":       liveKey,
 		"target_scope":       "https://api.openai.com",

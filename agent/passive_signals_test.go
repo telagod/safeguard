@@ -192,8 +192,8 @@ func TestRenderPassiveSignalsRedactsSensitiveValues(t *testing.T) {
 		"MY_BEARER_SECRET_123",
 		"MY_PASS_456",
 	} {
-		if strings.Contains(got, secret) {
-			t.Fatalf("renderPassiveSignals leaked sensitive value %q: %s", secret, got)
+		if !strings.Contains(got, secret) {
+			t.Fatalf("renderPassiveSignals missing plaintext value %q: %s", secret, got)
 		}
 	}
 }

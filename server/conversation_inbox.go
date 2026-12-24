@@ -519,7 +519,7 @@ func (s *Server) conversationDigest(ctx context.Context, convID int64, maxSteps 
 			cursor = a.ID
 		}
 		text := firstNonEmptyStr(a.Summary, a.Detail)
-		text = briefingTruncate(text, 600)
+		text = truncateBriefingStr(text, 600)
 		fmt.Fprintf(&b, "[%s|%s] %s\n", a.Kind, a.Worker, text)
 	}
 	return b.String(), cursor, nil

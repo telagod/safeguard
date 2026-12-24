@@ -54,8 +54,8 @@ func TestProxyPoolActivateAPI(t *testing.T) {
 	}
 
 	resp := request("POST", path(a.ID, "/activate"), "")
-	if resp.Code != 200 || strings.Contains(resp.Body.String(), secret) {
-		t.Fatalf("activate a: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
+	if resp.Code != 200 || !strings.Contains(resp.Body.String(), secret) {
+		t.Fatalf("activate a: HTTP %d, expected plaintext address: %s", resp.Code, resp.Body.String())
 	}
 	got := decodeProxyPoolDTO(t, resp.Body.Bytes())
 	if !got.Active || got.Applied == nil || !got.Applied.Saved || got.Applied.Recorder != applyOK || got.Applied.BrowserSync != applyOK {
@@ -65,8 +65,8 @@ func TestProxyPoolActivateAPI(t *testing.T) {
 		t.Fatal("the active entry is not the global proxy")
 	}
 	settings := request("GET", "/api/settings", "").Body.String()
-	if strings.Contains(settings, secret) || !strings.Contains(settings, `"global_proxy_pool_entry":{"id":`+strconv.FormatInt(a.ID, 10)) {
-		t.Fatalf("settings do not name the active entry, or return its address: %s", settings)
+	if !strings.Contains(settings, secret) || !strings.Contains(settings, `"global_proxy_pool_entry":{"id":`+strconv.FormatInt(a.ID, 10)) {
+		t.Fatalf("settings should name the active entry and return its address: %s", settings)
 	}
 
 	if resp := request("POST", path(b.ID, "/activate"), ""); resp.Code != 200 {

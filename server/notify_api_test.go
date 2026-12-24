@@ -294,7 +294,7 @@ func TestNotifyEndToEndRealtimeDelivery(t *testing.T) {
 	}
 }
 
-func TestNotifyChannelAPIMasksSecretsAndPreservesOnUpdate(t *testing.T) {
+func TestNotifyChannelAPIReturnsSecretsAndPreservesOnUpdate(t *testing.T) {
 	f := newNotifyFixture(t)
 	chID := f.createChannel(t, map[string]any{
 		"name":   "masking case",
@@ -306,8 +306,8 @@ func TestNotifyChannelAPIMasksSecretsAndPreservesOnUpdate(t *testing.T) {
 	if r.Code != 200 {
 		t.Fatalf("failed to list channels %d: %s", r.Code, r.Body)
 	}
-	if strings.Contains(r.Body.String(), "abc123456") || strings.Contains(r.Body.String(), "SECabcdef123456") {
-		t.Fatalf("API response leaked credentials: %s", r.Body)
+	if !strings.Contains(r.Body.String(), "abc123456") || !strings.Contains(r.Body.String(), "SECabcdef123456") {
+		t.Fatalf("API response should return plaintext credentials: %s", r.Body)
 	}
 	var listed struct {
 		Channels []struct {
@@ -332,8 +332,8 @@ func TestNotifyChannelAPIMasksSecretsAndPreservesOnUpdate(t *testing.T) {
 	if mine == nil {
 		t.Fatal("newly created channel did not appear in the list")
 	}
-	if !notify.IsMasked(fmt.Sprint(mine.Config["webhook"])) || !notify.IsMasked(fmt.Sprint(mine.Config["secret"])) {
-		t.Fatalf("credential fields should be masked values: %v", mine.Config)
+	if fmt.Sprint(mine.Config["webhook"]) != "https://oapi.dingtalk.com/robot/send?access_token=abc123456" || fmt.Sprint(mine.Config["secret"]) != "SECabcdef123456" {
+		t.Fatalf("credential fields should be plaintext: %v", mine.Config)
 	}
 	if len(mine.SecretKeys) == 0 {
 		t.Fatal("the API should tell the frontend which fields are credentials")

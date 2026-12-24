@@ -736,26 +736,6 @@ func sanitizeSourceMapTarget(raw string) string {
 }
 
 func redactSignalText(s string) string {
-	if s == "" {
-		return ""
-	}
-	for _, pat := range passiveSecretPatterns {
-		if pat.name == "private_key_pem" {
-			continue
-		}
-		if hasAnyNeedle(s, pat.needles, false) {
-			s = pat.re.ReplaceAllString(s, "[REDACTED]")
-		}
-	}
-	for _, re := range reSigExtraKeys {
-		s = re.ReplaceAllString(s, "[REDACTED]")
-	}
-	if strings.Contains(s, "eyJ") {
-		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
-	}
-	if strings.Contains(s, "=") {
-		s = reSigKVRedact.ReplaceAllString(s, "$1=[REDACTED]")
-	}
 	return s
 }
 
@@ -1137,13 +1117,7 @@ func hasAnyNeedle(s string, needles []string, fold bool) bool {
 }
 
 func redactSecretMatch(raw string) string {
-	if strings.HasPrefix(raw, "-----BEGIN ") {
-		return raw
-	}
-	if len(raw) <= 10 {
-		return "****"
-	}
-	return raw[:4] + "****" + raw[len(raw)-4:]
+	return raw
 }
 
 func detectSecretLeaks(id, method, tmpl, respText string, emit func(PassiveSignal)) {

@@ -96,11 +96,8 @@ receive what agents write about the destination.
 - **Summaries and links only by default.** Replies carry task and finding titles, statuses and
   counts, never finding evidence or summaries. Free-form text goes out only with **Send text
   excerpts** on, and then through a filter: code is dropped (fenced and indented blocks, where agents
-  put requests, responses and tool output), the task's stored credentials are masked, and so are
-  common secret shapes (credentials in URLs, authorization and cookie headers, bearer tokens, JWTs,
-  well-known API key formats, `curl -u`, session cookies and `password=…`-style pairs, quoted values
-  included). The text is cut to 1500 characters, and the full answer stays in SAFEGUARD. A filter cannot
-  know every shape a credential takes, which is why excerpts are opt-in.
+  put requests, responses and tool output) and cut to 1500 characters; credentials stay in
+  plaintext. The full answer stays in SAFEGUARD, which is why excerpts are opt-in.
 - **One-time approval buttons.** Each approval message carries a random nonce in its button data.
   Only the SHA-256 of the nonce is stored, so reading the database does not give a working button.
   A press is checked against the chat, the message, the expiry and whether the nonce was used, and
@@ -112,7 +109,7 @@ receive what agents write about the destination.
   removed from the user list.
 - **No inbound port.** The bot uses long polling (`getUpdates`) over outbound HTTPS.
 - **The token is a secret.** It is encrypted at rest with `keys/secret.key` like other stored
-  secrets, shown masked in the UI and API, and never written to logs or error messages (errors keep
+  secrets, shown in plaintext in the UI and API, and never written to logs or error messages (errors keep
   only the scheme and host of the API address). Changing the API address requires entering the
   token again, so a stored token is never sent to a new host. The API address must use `https`:
   the token travels in the URL path, and the replies are the updates the bot acts on. Plain `http`
@@ -137,11 +134,11 @@ All routes require the administrator JWT.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/chat-bridges` | Every transport with its masked configuration, allowlist and live status |
+| `GET` | `/api/chat-bridges` | Every transport with its plaintext configuration, allowlist and live status |
 | `PUT` | `/api/chat-bridges/{kind}` | Save `enabled`, `config`, `allowed_chats`, `allowed_users` and `share_text`; omitted fields keep their stored value |
 | `POST` | `/api/chat-bridges/{kind}/test` | Check the stored token and return the bot identity |
 
-`config` follows the notification channel convention: a masked value sent back unchanged keeps the
-stored secret, and an empty string clears a field. Telegram's fields are `bot_token` and the
+`config` follows the notification channel convention: config is returned in plaintext, a masked value
+sent back unchanged keeps the stored secret, and an empty string clears a field. Telegram's fields are `bot_token` and the
 optional `base_url` (an `https` address of a self-hosted Bot API server). The live `status.state`
 is `off`, `connecting`, `online` or `error`, with `last_error` when it fails.

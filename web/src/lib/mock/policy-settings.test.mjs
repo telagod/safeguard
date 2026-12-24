@@ -79,7 +79,7 @@ test("mock repair cannot override already valid settings", async () => {
 
 test("mock settings handle missing, malformed and non-object request bodies", async () => {
   const { mockHandle } = await import("./handler.ts");
-  const defaults = { enabled: false, server: "", domain: "", token_set: false };
+  const defaults = { enabled: false, server: "", domain: "", token: "", token_set: false };
   for (const body of [undefined, "not JSON", "null", "[]", "1", "false", '"text"']) {
     assert.deepEqual(await mockHandle("PUT", "/settings/dnslog", body), defaults);
   }
@@ -88,6 +88,7 @@ test("mock settings handle missing, malformed and non-object request bodies", as
     enabled: true,
     server: "test.invalid",
     domain: "test.invalid",
+    token: "fixture",
     token_set: true,
   });
 });

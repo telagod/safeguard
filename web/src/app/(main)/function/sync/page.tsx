@@ -600,6 +600,7 @@ function ShodanSourceCard({
   React.useEffect(() => {
     if (!status) return;
     setEnabled(status.enabled);
+    setApiKey(status.api_key ?? "");
     setProxy(status.proxy ?? "");
   }, [status]);
 
@@ -615,7 +616,7 @@ function ShodanSourceCard({
       }
       const next = await api.shodanConfig(payload);
       onSaved(next);
-      setApiKey("");
+      setApiKey(next.api_key ?? "");
       toast.success(t("Saved Shodan config"));
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
@@ -667,9 +668,9 @@ function ShodanSourceCard({
             </Label>
             <Input
               id="sync-shodan-key"
-              type="password"
+              type="text"
               autoComplete="off"
-              placeholder={status?.configured ? t("Configured (leave empty to keep)") : t("Enter Shodan API Key")}
+              placeholder={t("Enter Shodan API Key")}
               value={apiKey}
               disabled={busy}
               onChange={(e) => setApiKey(e.target.value)}

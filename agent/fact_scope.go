@@ -246,10 +246,10 @@ func sanitizeFactObservationScopeForDisplay(in *FactObservationScope) *FactObser
 		return nil
 	}
 	out := &FactObservationScope{
-		Host:   sanitizeScopeHost(in.Host),
-		Path:   sanitizeScopePath(in.Path),
+		Host:   strings.TrimSpace(in.Host),
+		Path:   strings.TrimSpace(in.Path),
 		Method: sanitizeScopeMethod(in.Method),
-		Actor:  sanitizeScopeActor(in.Actor),
+		Actor:  strings.TrimSpace(in.Actor),
 	}
 	if in.StatusCode != nil && *in.StatusCode >= 100 && *in.StatusCode <= 599 {
 		sc := *in.StatusCode
@@ -259,7 +259,7 @@ func sanitizeFactObservationScopeForDisplay(in *FactObservationScope) *FactObser
 		seen := make(map[string]bool, len(in.UntestedDimensions))
 		dims := make([]string, 0, len(in.UntestedDimensions))
 		for _, raw := range in.UntestedDimensions {
-			d := sanitizeScopeDimension(raw)
+			d := strings.TrimSpace(raw)
 			if d == "" {
 				continue
 			}

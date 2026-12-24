@@ -390,6 +390,7 @@ func (t *ToolSet) populatePlannerV3Overview(out map[string]any) {
 				"label":             h.Label,
 				"target_scope":      h.TargetScope,
 				"liveness":          h.Liveness,
+				"secret_plain":      h.SecretPlain,
 				"secret_masked":     h.SecretMasked,
 				"capabilities":      h.Capabilities,
 				"source_finding_id": h.SourceFindingID,

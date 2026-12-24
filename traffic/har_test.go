@@ -786,32 +786,30 @@ func TestHARImportStripsAndRedactsURLUserinfo(t *testing.T) {
 		t.Fatalf("ImportHAR userinfo result = %+v, want 1 imported / 2 failed", res)
 	}
 	for _, e := range res.Errors {
-		for _, secret := range []string{"bob", "topsecret", "carol", "hiddenpass"} {
-			if strings.Contains(e.URL, secret) || strings.Contains(e.Reason, secret) {
-				t.Fatalf("import error leaked userinfo %q: %+v", secret, e)
-			}
+		if !strings.Contains(e.URL, "bob") && !strings.Contains(e.URL, "carol") && e.URL != "" {
+			t.Fatalf("import error should preserve userinfo URL: %+v", e)
 		}
 	}
 
-	// Stored URL must have userinfo stripped.
+	// Stored URL preserves userinfo.
 	rows, total, err := tr.Page(PageQuery{RespMin: -1, RespMax: -1}, 0, 10)
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("Page = (%d, %d, %v)", len(rows), total, err)
 	}
-	if rows[0].URL != "https://api.example.com/v1/items?k=1" {
-		t.Fatalf("stored URL = %q, want userinfo stripped", rows[0].URL)
+	if rows[0].URL != "https://alice:supersecret@api.example.com/v1/items?k=1" {
+		t.Fatalf("stored URL = %q, want userinfo preserved", rows[0].URL)
 	}
-	// FTS must NOT find the stripped password.
-	if found, tot, err := tr.Page(PageQuery{Query: "supersecret", RespMin: -1, RespMax: -1}, 0, 10); err != nil || tot != 0 || len(found) != 0 {
-		t.Fatalf("FTS leaked userinfo secret: %+v", found)
+	// FTS finds the preserved password.
+	if found, tot, err := tr.Page(PageQuery{Query: "supersecret", RespMin: -1, RespMax: -1}, 0, 10); err != nil || tot != 1 || len(found) != 1 {
+		t.Fatalf("FTS should find preserved userinfo secret: %+v", found)
 	}
-	// Exported HAR must NOT contain the password.
+	// Exported HAR keeps userinfo credentials.
 	doc, _, err := tr.ExportHAR(PageQuery{RespMin: -1, RespMax: -1}, HARExportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(doc)
-	if strings.Contains(string(raw), "supersecret") || strings.Contains(string(raw), "alice") {
-		t.Fatalf("exported HAR leaked userinfo: %s", string(raw))
+	if !strings.Contains(string(raw), "supersecret") || !strings.Contains(string(raw), "alice") {
+		t.Fatalf("exported HAR should preserve userinfo: %s", string(raw))
 	}
 }

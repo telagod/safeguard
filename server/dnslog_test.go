@@ -62,15 +62,15 @@ func TestDNSLogSettingsAndTools(t *testing.T) {
 		b, _ := json.Marshal(body)
 		return request("PUT", "/api/settings/dnslog", string(b))
 	}
-	if w := put(); w.Code != 200 || strings.Contains(w.Body.String(), "token-private") {
-		t.Fatalf("PUT %d %s", w.Code, w.Body.String())
+	if w := put(); w.Code != 200 || !strings.Contains(w.Body.String(), "token-private") {
+		t.Fatalf("PUT should echo plaintext token: %d %s", w.Code, w.Body.String())
 	}
 	var raw string
 	if err := pg.QueryRow(`SELECT value FROM settings WHERE key=$1`, settingDNSLog).Scan(&raw); err != nil || !strings.HasPrefix(raw, "enc:v1:") || strings.Contains(raw, "token-private") {
 		t.Fatal("DNSLog credentials not encrypted at rest", err)
 	}
-	if w := request("GET", "/api/settings/dnslog", ""); w.Code != 200 || strings.Contains(w.Body.String(), "token-private") || !strings.Contains(w.Body.String(), `"token_set":true`) {
-		t.Fatal("unsafe settings response", w.Body.String())
+	if w := request("GET", "/api/settings/dnslog", ""); w.Code != 200 || !strings.Contains(w.Body.String(), "token-private") || !strings.Contains(w.Body.String(), `"token_set":true`) {
+		t.Fatal("settings response should include plaintext token", w.Body.String())
 	}
 	delete(body, "token")
 	if w := put(); w.Code != 200 {

@@ -215,7 +215,6 @@ type Server struct {
 	scopeJudgeCacheMu     sync.Mutex
 	scopeJudgeCache       map[string]scopeJudgeCacheEntry
 	lootVerify            *lootVerifyQueue
-	briefingCurator       *briefingCuratorQueue
 	allowVerifierLoopback bool
 }
 
@@ -262,7 +261,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		opCancel:   map[int64]context.CancelFunc{},
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.lootVerify = newLootVerifyQueue(s)
-	s.briefingCurator = newBriefingCuratorQueue(s)
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
@@ -1138,8 +1136,6 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/loot/funnel", perm.Authenticated, s.lootFunnelHandler)
 	s.handle(mux, "POST /api/loot/verify", perm.Authenticated, s.lootVerifyHandler)
 	s.handle(mux, "POST /api/loot/sweep", perm.Authenticated, s.lootSweepHandler)
-	s.handle(mux, "GET /api/briefings/cards", perm.Authenticated, s.briefingCardsHandler)
-	s.handle(mux, "POST /api/briefings/curate", perm.Authenticated, s.briefingCurateHandler)
 	// Unified Results workbench: one result record is one findings row.
 	s.handle(mux, "GET /api/results", perm.Authenticated, s.listResultsHandler)
 	s.handle(mux, "PATCH /api/results/{id}", perm.Authenticated, s.patchResultHandler)
@@ -1892,7 +1888,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"id": t.ID, "reopened": n, "queued": queued})
 }
 
-// getLLM returns the current LLM config (key never exposed).
+// getLLM returns the current LLM config in plaintext for troubleshooting.
 func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
@@ -1901,7 +1897,9 @@ func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 		"provider":         s.llmCfg.Provider(),
 		"model":            s.llmCfg.Model,
 		"base_url":         s.llmCfg.BaseURL,
-		"proxy":            maskedSecret(s.llmCfg.Proxy),
+		"api_key":          s.llmCfg.APIKey,
+		"custom_headers":   s.llmCfg.CustomHeaders,
+		"proxy":            s.llmCfg.Proxy,
 		"proxy_set":        s.llmCfg.Proxy != "",
 		"key_set":          s.llmCfg.APIKey != "",
 		"rate_per_second":  s.llmCfg.RatePerSecond,
@@ -4250,9 +4248,8 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	count, _ := tr.Count() // global total, for the stat card
 	enabled := s.m.TrafficEnabled()
 	// The proxy agents use: the local recording proxy with capture on, else
-	// the global egress proxy, which may carry user:pass and is masked as in
-	// GET /api/settings.
-	proxy := maskedSecret(s.m.GlobalProxy())
+	// the global egress proxy (returned in plaintext as in GET /api/settings).
+	proxy := s.m.GlobalProxy()
 	if enabled {
 		proxy = tr.ProxyAddr()
 	}
@@ -4531,9 +4528,8 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getSettings returns the runtime app settings the UI toggles. The Brave API key
-// is returned as a boolean presence flag (brave_key_set), never the value itself,
-// so the UI can show "configured" without echoing the secret back.
+// getSettings returns the runtime app settings the UI toggles. Credentials and
+// proxies are returned in plaintext; the *_set flags remain for compatibility.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	view, ok := dispatchSettingsView(w, r)
 	if !ok {
@@ -4584,21 +4580,26 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":                  strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                 strings.TrimSpace(tavilyKey) != "",
 		"keenable_key_set":               strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":               maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"brave_search_api_key":           braveKey,
+		"tavily_search_api_key":          tavilyKey,
+		"keenable_search_api_key":        keenableKey,
+		"web_search_proxy":               proxy, // "" = direct
 		"web_search_proxy_set":           proxy != "",
 		"shodan_enabled":                 shodanOn,
 		"shodan_key_set":                 strings.TrimSpace(shodanKey) != "",
-		"shodan_proxy":                   maskedSecret(shodanProxy),
+		"shodan_api_key":                 shodanKey,
+		"shodan_proxy":                   shodanProxy,
 		"shodan_proxy_set":               strings.TrimSpace(shodanProxy) != "",
 		"fofa_enabled":                   fofaOn,
 		"fofa_email":                     fofaEmail,
 		"fofa_key_set":                   strings.TrimSpace(fofaKey) != "",
-		"fofa_proxy":                     maskedSecret(fofaProxy),
+		"fofa_api_key":                   fofaKey,
+		"fofa_proxy":                     fofaProxy,
 		"fofa_proxy_set":                 strings.TrimSpace(fofaProxy) != "",
-		"global_proxy":                   maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy":                   globalProxy, // "" = direct
 		"global_proxy_set":               globalProxy != "",
-		"global_proxy_pool_entry":        poolEntry,                        // {id,label} of the active pool entry, null when set by hand or direct
-		"private_egress_proxy":           maskedSecret(privateEgressProxy), // private/VPC egress route proxy, masked when set
+		"global_proxy_pool_entry":        poolEntry, // {id,label} of the active pool entry, null when set by hand or direct
+		"private_egress_proxy":           privateEgressProxy,
 		"private_egress_proxy_set":       privateEgressProxy != "",
 		"proxy_pool_rotate_mode":         rotCfg.Mode,
 		"proxy_pool_rotate_interval_sec": rotCfg.IntervalSec,

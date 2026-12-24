@@ -20,7 +20,7 @@ type CapabilityHandle struct {
 	Kind            string         `json:"kind"`
 	Label           string         `json:"label"`
 	TargetScope     string         `json:"target_scope"`
-	SecretPlain     string         `json:"-"`
+	SecretPlain     string         `json:"secret_plain,omitempty"`
 	SecretMasked    string         `json:"secret_masked,omitempty"`
 	Capabilities    map[string]any `json:"capabilities,omitempty"`
 	Liveness        string         `json:"liveness"`
@@ -57,19 +57,10 @@ func ValidCapabilityLiveness(liveness string) string {
 	}
 }
 
+// MaskSecretValue returns the plaintext secret unchanged; output masking is
+// disabled so operators can inspect full credentials.
 func MaskSecretValue(plain string) string {
-	s := strings.TrimSpace(plain)
-	if s == "" {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= 8 {
-		return "****"
-	}
-	if len(r) <= 16 {
-		return string(r[:3]) + "***" + string(r[len(r)-2:])
-	}
-	return string(r[:6]) + "…" + string(r[len(r)-4:])
+	return strings.TrimSpace(plain)
 }
 
 func scanCapabilityHandle(row interface{ Scan(...any) error }) (*CapabilityHandle, error) {

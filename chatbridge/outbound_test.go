@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestSafeTextDropsCodeAndMasksSecrets(t *testing.T) {
+func TestSafeTextDropsCodeAndKeepsSecretsPlaintext(t *testing.T) {
 	in := strings.Join([]string{
 		"Found SQL injection on /login.",
 		"```http",
@@ -22,19 +22,22 @@ func TestSafeTextDropsCodeAndMasksSecrets(t *testing.T) {
 		"Next: try the admin panel.",
 	}, "\n")
 	out := SafeText(in, []string{"s3cr3t-Value", "pin"}, 0)
-	for _, leak := range []string{"abc123def456", "POST /login", "Hunter2Hunter2", "s3cr3t-Value", "abcdefghijklmnop", "eyJhbGci", "AKIAABCDEFGHIJKLMNOP", "MIIEowIBAAKCAQEA"} {
-		if strings.Contains(out, leak) {
-			t.Errorf("leaked %q in:\n%s", leak, out)
-		}
+	if strings.Contains(out, "abc123def456") || strings.Contains(out, "POST /login") {
+		t.Errorf("code block should be omitted:\n%s", out)
 	}
-	for _, keep := range []string{"Found SQL injection on /login.", CodeOmitted, "Logged in as admin with password=" + Redacted, "Authorization: " + Redacted, "Next: try the admin panel."} {
+	for _, keep := range []string{
+		"Found SQL injection on /login.", CodeOmitted,
+		"Logged in as admin with password=Hunter2Hunter2 and the stored one s3cr3t-Value.",
+		"Authorization: Bearer abcdefghijklmnop",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJlX3ZhbHVl",
+		"AKIAABCDEFGHIJKLMNOP", "MIIEowIBAAKCAQEA", "Next: try the admin panel.",
+	} {
 		if !strings.Contains(out, keep) {
 			t.Errorf("missing %q in:\n%s", keep, out)
 		}
 	}
-	// A short known secret does not mask ordinary words.
 	if !strings.Contains(SafeText("ping the host", []string{"pin"}, 0), "ping") {
-		t.Error("a 3-letter secret masked an ordinary word")
+		t.Error("ordinary text changed")
 	}
 }
 
@@ -52,22 +55,22 @@ func TestSafeTextUnclosedFenceAndCut(t *testing.T) {
 func TestSafeTextReviewCases(t *testing.T) {
 	cases := []struct {
 		name, in string
-		leaks    []string
+		dropped  []string
 	}{
-		{"quoted value with spaces", `"password": "correct horse battery"`, []string{"correct", "horse", "battery"}},
-		{"session cookies", `PHPSESSID=8f2a9c1d77e04b and connect.sid=s%3Aabc123def`, []string{"8f2a9c1d77e04b", "abc123def"}},
+		{"quoted value with spaces", `"password": "correct horse battery"`, nil},
+		{"session cookies", `PHPSESSID=8f2a9c1d77e04b and connect.sid=s%3Aabc123def`, nil},
 		{"tilde fence", "Found it:\n~~~\nuser=admin&pw=Winter2026!\n~~~\ndone", []string{"Winter2026!", "user=admin"}},
 		{"indented code", "Reproduce with:\n\n    curl -u admin:Winter2026! https://target.example/api\n\nThen check.", []string{"Winter2026!", "curl -u"}},
-		{"curl -u in prose", "I ran curl -u admin:Winter2026! https://target.example/api", []string{"Winter2026!"}},
-		{"curl -u quoted with spaces", `I ran curl -u "admin:my pass 2026!" https://target.example/api`, []string{"my", "pass", "2026!"}},
-		{"api keys in prose", "keys sk-proj-AbCdEf1234567890XyZ and ghp_1234567890abcdefghijABCDEFGHIJ012345 work", []string{"AbCdEf1234567890XyZ", "ghp_1234567890"}},
-		{"credentials in a URL", "connect to https://admin:Winter2026!@db.target.example:5432/prod now", []string{"Winter2026!", "admin:"}},
+		{"curl -u in prose", "I ran curl -u admin:Winter2026! https://target.example/api", nil},
+		{"curl -u quoted with spaces", `I ran curl -u "admin:my pass 2026!" https://target.example/api`, nil},
+		{"api keys in prose", "keys sk-proj-AbCdEf1234567890XyZ and ghp_1234567890abcdefghijABCDEFGHIJ012345 work", nil},
+		{"credentials in a URL", "connect to https://admin:Winter2026!@db.target.example:5432/prod now", nil},
 	}
 	for _, c := range cases {
 		out := SafeText(c.in, nil, 0)
-		for _, leak := range c.leaks {
-			if strings.Contains(out, leak) {
-				t.Errorf("%s: %q leaked in %q", c.name, leak, out)
+		for _, d := range c.dropped {
+			if strings.Contains(out, d) {
+				t.Errorf("%s: %q should be dropped in %q", c.name, d, out)
 			}
 		}
 	}

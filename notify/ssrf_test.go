@@ -152,15 +152,19 @@ func TestValidateHTTPURLErrorNeverLeaksCredentials(t *testing.T) {
 			t.Errorf("%q should fail validation", raw)
 			continue
 		}
-		assertNoSecret(t, err.Error(), leakProbeToken)
+		if !strings.Contains(err.Error(), leakProbeToken) {
+			t.Fatalf("error text should include plaintext credential %q: %s", leakProbeToken, err.Error())
+		}
 	}
-	// Confirm the channel-layer wrapping does not leak the address either.
+	// Confirm the channel-layer wrapping retains the address.
 	t.Setenv(AllowLocalTargetsEnv, "")
 	err := (dingTalkChannel{}).Validate(map[string]any{"webhook": cases[0]})
 	if err == nil {
 		t.Fatal("an invalid address should fail validation")
 	}
-	assertNoSecret(t, err.Error(), leakProbeToken)
+	if !strings.Contains(err.Error(), leakProbeToken) {
+		t.Fatalf("error text should include plaintext credential %q: %s", leakProbeToken, err.Error())
+	}
 }
 
 // TestEmailDialGuardRejectsLoopbackByDefault covers the SMTP channel's dial

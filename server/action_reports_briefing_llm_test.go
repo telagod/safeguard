@@ -70,7 +70,7 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		if len(req["instructions"].(string)) > 0 && strings.Contains(req["instructions"].(string), "single-finding POE action report") {
 			outJSON = `{"title":"已暴露的可活跃 Google Gemini API 密钥","summary":"在公开代码中检测到真实有效的 Google Gemini API 密钥 AIzaSyMockLiveGeminiKey1234567890ab，可调用 generativelanguage 接口。","impact":"攻击者可直接使用该密钥消耗配额或调用生成式模型。","remediation":"1. 立即吊销并轮换密钥。\n2. 为 API Key 配置来源与接口白名单限制。"}`
 		} else {
-			outJSON = `{"title":"全局可用战利品与实战简报","risk_level":"high","loot_items":[{"finding_id":` + extractFirstFindingID(req) + `,"kind":"api_key","title":"可用 Google Gemini API 密钥","target":"https://generativelanguage.googleapis.com/v1beta/models","secret_plain":"AIzaSy****masked****","capability":"可直接访问 Gemini 模型接口，存在付费配额滥用风险","verify_cmd":"curl -isk -X GET \"https://generativelanguage.googleapis.com/v1beta/models?key=****\"","verify_status":"retest_verified","verify_proof":"已实测确认密钥处于活跃可用状态"}],"what_is_it":"本次共纳管 1 项真实有效战利品，排除死链/失效凭据噪音。","what_can_it_do":"可直接调用线上 Gemini 模型接口并造成配额损耗。","how_to_use":"使用卡片中的完整密钥与验证命令直接复测确认。","next_steps":"1. 立即吊销暴露密钥。\n2. 排查历史泄露提交并轮换凭据。"}`
+			outJSON = `{"title":"全局可用战利品与实战简报","risk_level":"high","loot_items":[{"finding_id":` + extractFirstFindingID(req) + `,"kind":"api_key","title":"可用 Google Gemini API 密钥","target":"https://generativelanguage.googleapis.com/v1beta/models","secret_plain":"AIzaSyMockLiveGeminiKey1234567890ab","capability":"可直接访问 Gemini 模型接口，存在付费配额滥用风险","verify_cmd":"curl -isk -X GET \"https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyMockLiveGeminiKey1234567890ab\"","verify_status":"retest_verified","verify_proof":"已实测确认密钥处于活跃可用状态"}],"what_is_it":"本次共纳管 1 项真实有效战利品，排除死链/失效凭据噪音。","what_can_it_do":"可直接调用线上 Gemini 模型接口并造成配额损耗。","how_to_use":"使用卡片中的完整密钥与验证命令直接复测确认。","next_steps":"1. 立即吊销暴露密钥。\n2. 排查历史泄露提交并轮换凭据。"}`
 		}
 
 		// Emit reasoning delta + inline <think> regex with braces before JSON to verify robust extraction.
@@ -246,7 +246,7 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		t.Fatalf("localized item missing or mismatched (items=%d findings=%d)", len(rep.LootItems), rep.FindingCount)
 	}
 	if rep.LootItems[0].SecretPlain != "AIzaSyMockLiveGeminiKey1234567890ab" {
-		t.Fatalf("expected masked LLM secret restored from deterministic loot, got %q", rep.LootItems[0].SecretPlain)
+		t.Fatalf("expected plaintext secret from deterministic loot, got %q", rep.LootItems[0].SecretPlain)
 	}
 	if !strings.Contains(rep.LootItems[0].Capability, "可直接访问 Gemini 模型接口") {
 		t.Fatalf("expected zh-CN capability, got %q", rep.LootItems[0].Capability)
@@ -278,7 +278,7 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 		t.Fatal("completeBriefingLLM must not send temperature field to openai-responses reasoning models")
 	}
 	if len(userTexts) < 2 {
-		t.Fatalf("expected curator + briefing LLM payloads, userTexts=%v", userTexts)
+		t.Fatalf("expected briefing + single-finding LLM payloads, userTexts=%v", userTexts)
 	}
 	sawSynthesis := false
 	for _, ut := range userTexts {

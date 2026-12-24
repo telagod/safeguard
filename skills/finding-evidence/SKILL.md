@@ -27,7 +27,7 @@ vulnerability until proven.
   reworded summary. `force_register` only for a genuinely distinct root cause.
 - Fill **only** the fields for that kind; other kind-specific fields are ignored.
 - Bind traffic (`bind_finding_traffic` / `traffic_refs`), then write **one** report via
-  `update_finding_report`. Never use briefing-curator-like fields (`value`, `confidence`) in reports.
+  `update_finding_report`.
 
 ## Facts vs findings
 

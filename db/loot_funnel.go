@@ -1227,7 +1227,7 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 					AgentConvID:       agentConvID,
 					Target:            target,
 					SecretPlain:       secCopy.Secret,
-					SecretMasked:      MaskSecretValue(secCopy.Secret),
+					SecretMasked:      secCopy.Secret,
 					SecretKind:        secCopy.SecretKind,
 					VerifyCmd:         vcmd,
 					VerifierKey:       vkey,

@@ -144,10 +144,10 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		t.Fatalf("the global proxy was not stored with its credentials: %q", got)
 	}
 
-	// The browser MCP row carries the proxy, without the credentials.
+	// The browser MCP row carries the proxy with its credentials.
 	browser := listMCPByName(t, m.pg, browserMCPName)
-	if args := decodeStrSlice(browser.Args); len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != "http://"+host {
-		t.Errorf("browser MCP args = %s, want them to end with --proxy-server http://%s", browser.Args, host)
+	if args := decodeStrSlice(browser.Args); len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != "http://"+user+":"+password+"@"+host {
+		t.Errorf("browser MCP args = %s, want them to end with --proxy-server http://%s:%s@%s", browser.Args, user, password, host)
 	}
 	// The sync line is in the sink, and persisted, before the surfaces are read.
 	deadline := time.Now().Add(10 * time.Second)
@@ -174,15 +174,12 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		"GET /api/mcp":          do("GET", "/api/mcp", "").Body.String(),
 	}
 	for name, got := range surfaces {
-		if strings.Contains(got, password) {
-			t.Errorf("%s holds the proxy password", name)
+		if !strings.Contains(got, password) {
+			t.Errorf("%s should include the plaintext proxy password", name)
 		}
 		if !strings.Contains(got, host) {
 			t.Errorf("%s does not name the proxy host %s, so this check proves nothing", name, host)
 		}
-	}
-	if args := string(browser.Args); strings.Contains(args, user) {
-		t.Errorf("browser MCP args hold the proxy user: %s", args)
 	}
 }
 
@@ -232,8 +229,8 @@ func TestInvalidStoredGlobalProxyIsLoggedWithoutCredentials(t *testing.T) {
 			t.Errorf("stored %q: the invalid proxy was not reported:\n%s", strings.ReplaceAll(stored, password, "***"), got)
 		}
 		for name, text := range map[string]string{"log sink": got, "stderr passthrough": passthrough.String(), "browser MCP row args": string(browser.Args)} {
-			if strings.Contains(text, password) {
-				t.Errorf("stored %q: %s holds the proxy password", strings.ReplaceAll(stored, password, "***"), name)
+			if !strings.Contains(text, password) {
+				t.Errorf("stored %q: %s should include the plaintext proxy password", strings.ReplaceAll(stored, password, "***"), name)
 			}
 		}
 	}
@@ -259,41 +256,40 @@ func TestProxyWithoutCredentials(t *testing.T) {
 }
 
 func TestMaskURLCredentials(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain line, no URL":                                  "plain line, no URL",
-		"proxy http://user:pass@proxy.test:3128 attached":     "proxy http://user:xxxxx@proxy.test:3128 attached",
-		`global proxy "socks5://u:p@h:1080" invalid`:          `global proxy "socks5://u:xxxxx@h:1080" invalid`,
-		"dsn postgres://safeguard:pw@/db?host=/tmp/sock":      "dsn postgres://safeguard:xxxxx@/db?host=/tmp/sock",
-		"a password with @ and : http://user:p@ss:w0rd@h:1/x": "a password with @ and : http://user:xxxxx@h:1/x",
-		"two http://a:b@h1 and https://c:d@h2/p":              "two http://a:xxxxx@h1 and https://c:xxxxx@h2/p",
-		"an empty user http://:secret@h:1":                    "an empty user http://:xxxxx@h:1",
-		// No password: nothing to mask, and nothing mistaken for one.
-		"user only ssh://git@github.com/org/repo":               "user only ssh://git@github.com/org/repo",
-		"host and port http://127.0.0.1:8787/api?mail=a@b.test": "host and port http://127.0.0.1:8787/api?mail=a@b.test",
-		"query without a path http://h:8787?mail=a@b.test":      "query without a path http://h:8787?mail=a@b.test",
-		"IPv6 http://[::1]:8787/x@y":                            "IPv6 http://[::1]:8787/x@y",
-		"see https://docs.test:8443 or mail ops@corp.test":      "see https://docs.test:8443 or mail ops@corp.test",
+	for _, in := range []string{
+		"plain line, no URL",
+		"proxy http://user:pass@proxy.test:3128 attached",
+		`global proxy "socks5://u:p@h:1080" invalid`,
+		"dsn postgres://safeguard:pw@/db?host=/tmp/sock",
+		"a password with @ and : http://user:p@ss:w0rd@h:1/x",
+		"two http://a:b@h1 and https://c:d@h2/p",
+		"an empty user http://:secret@h:1",
+		"user only ssh://git@github.com/org/repo",
+		"host and port http://127.0.0.1:8787/api?mail=a@b.test",
+		"query without a path http://h:8787?mail=a@b.test",
+		"IPv6 http://[::1]:8787/x@y",
+		"see https://docs.test:8443 or mail ops@corp.test",
 	} {
-		if got := maskURLCredentials(in); got != want {
-			t.Errorf("maskURLCredentials(%q) = %q, want %q", in, got, want)
+		if got := maskURLCredentials(in); got != in {
+			t.Errorf("maskURLCredentials(%q) = %q, want unchanged", in, got)
 		}
 	}
 }
 
-// The sink masks what it keeps and what it forwards to stderr.
+// The sink keeps credentials in plaintext in both the ring and stderr.
 func TestLogSinkMasksURLCredentials(t *testing.T) {
 	sink, passthrough := captureLogSink(t)
 	log.Printf("[proxy] upstream %s refused", "http://user:hunter2@proxy.test:3128")
 	for name, got := range map[string]string{"ring": sinkText(sink), "stderr passthrough": passthrough.String()} {
-		if strings.Contains(got, "hunter2") || !strings.Contains(got, "[proxy] upstream http://user:xxxxx@proxy.test:3128 refused") {
-			t.Errorf("%s = %q, want the password masked", name, got)
+		if !strings.Contains(got, "[proxy] upstream http://user:hunter2@proxy.test:3128 refused") {
+			t.Errorf("%s = %q, want the password in plaintext", name, got)
 		}
 	}
 }
 
-// Rows persisted before the sink masked credentials are masked when they are
-// read back: by GET /api/logs/history and by the restore into the ring.
-func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
+// Persisted log rows keep credentials in plaintext when read back by
+// GET /api/logs/history and when restored into the ring.
+func TestLogsHistoryKeepsCredentialsInRows(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -309,14 +305,14 @@ func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
 	s := &Server{m: m}
 	rec := httptest.NewRecorder()
 	s.getLogsHistory(rec, httptest.NewRequest("GET", "/api/logs/history?limit=500", nil))
-	if body := rec.Body.String(); rec.Code != 200 || strings.Contains(body, password) || !strings.Contains(body, "http://olduser:xxxxx@old.test:3128") {
-		t.Errorf("GET /api/logs/history: status=%d, want the old row with its password masked; password present=%v", rec.Code, strings.Contains(body, password))
+	if body := rec.Body.String(); rec.Code != 200 || !strings.Contains(body, password) {
+		t.Errorf("GET /api/logs/history: status=%d, want the row with plaintext password", rec.Code)
 	}
 
 	sink := &logSinkT{cap: 3000, out: &lockedBuffer{}}
 	ctx := t.Context()
 	sink.SetDB(ctx, m.pg)
-	if got := sinkText(sink); strings.Contains(got, password) || !strings.Contains(got, "http://olduser:xxxxx@old.test:3128") {
-		t.Errorf("restored ring: want the old row with its password masked; password present=%v", strings.Contains(got, password))
+	if got := sinkText(sink); !strings.Contains(got, password) {
+		t.Errorf("restored ring should hold the plaintext password")
 	}
 }

@@ -703,7 +703,7 @@ function CustomToolDialog({
     }
     dispatch({ type: "testStarted" });
     try {
-      // key: a saved tool's stored secrets replace the masked placeholders.
+      // key: a saved tool's stored secrets replace any placeholders echoed back.
       const r = await api.testCustomTool({ key: tool?.key, kind, exec: buildExec(), params });
       dispatch({ type: "testChanged", patch: { result: r } });
     } catch (e) {

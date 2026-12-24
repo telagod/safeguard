@@ -266,7 +266,7 @@ func TestRecordLootKeyVerificationPerKeyAnnotations(t *testing.T) {
 		ActualConcurrency: "5/5 OK · avg 190ms",
 		ActualRequest:     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
 		ActualResponse:    "HTTP 200 · model=gpt-4o-mini · x-ratelimit-limit-requests=500",
-		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + verifier.MaskSecret(k1) + "'",
+		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + k1 + "'",
 		ModelsSummary:     "gpt-4o + o3",
 		ConversationID:    77,
 	})

@@ -586,31 +586,6 @@ func (s *Server) buildAndSaveLivingBriefing(ctx context.Context, pg *db.DB, task
 	detRep := db.BuildDeterministicLivingBriefingLang(in, audience, repLang)
 	rep := detRep
 	var synthNote string
-	// AI-curated cards are the authoritative briefing loot: only cards the AI
-	// judged confirmed/limited enter. When none exist yet and an LLM is
-	// available, curate the scope first; otherwise keep the deterministic
-	// fallback.
-	if len(in.Findings) > 0 {
-		cards, cerr := pg.BriefingCardsForScope(taskID, companyID, findingIDs)
-		if cerr != nil {
-			log.Printf("[briefing] load curated cards failed (scope=%s): %v", in.ScopeKey, cerr)
-		}
-		if len(cards) == 0 && useLLM {
-			if prov, _, ok := s.globalProvider(); ok && prov != nil {
-				if _, _, cerr := s.curateBriefingCardsSync(ctx, pg, taskID, companyID, findingIDs, repLang, 12, nil); cerr != nil {
-					log.Printf("[briefing] AI curation failed (scope=%s): %v", in.ScopeKey, cerr)
-					synthNote = "AI curation fallback (deterministic extraction): " + truncateBriefingStr(cerr.Error(), 180)
-				} else if cards, cerr = pg.BriefingCardsForScope(taskID, companyID, findingIDs); cerr != nil {
-					log.Printf("[briefing] reload curated cards failed (scope=%s): %v", in.ScopeKey, cerr)
-				}
-			}
-		}
-		if len(cards) > 0 {
-			cardRep := db.BuildLivingBriefingWithLootLang(in, audience, repLang, db.BriefingCardsToLootItems(cards))
-			cardRep.POESnapshotIDs = detRep.POESnapshotIDs
-			rep = cardRep
-		}
-	}
 	if useLLM && len(in.Findings) > 0 {
 		if prov, cfg, ok := s.globalProvider(); ok && prov != nil {
 			synthesized, serr := s.synthesizeBriefingWithLLM(ctx, prov, cfg, in, rep, repLang)

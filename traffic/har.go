@@ -195,7 +195,7 @@ type HARExportMeta struct {
 // preserve that ID so distinct exchanges within the same second round-trip
 // cleanly; external HAR entries receive a deterministic content-based har- ID
 // so re-importing the same HAR is idempotent and skips existing rows. URL
-// userinfo is stripped before storing, indexing, or reporting errors. Imported
+// userinfo is preserved before storing, indexing, and reporting errors. Imported
 // traffic never passes through capture rewrite rules and never gains
 // exchange_rewrites rows.
 func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult, error) {
@@ -222,7 +222,7 @@ func (t *Traffic) ImportHAR(raw []byte, opts HARImportOptions) (HARImportResult,
 		if len(res.Errors) < maxHARImportErrors {
 			res.Errors = append(res.Errors, HARImportError{
 				Index:  idx,
-				URL:    redactURLUserinfo(rawURL),
+				URL:    rawURL,
 				Reason: reason,
 			})
 		}
@@ -316,11 +316,8 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 	rawURL := strings.TrimSpace(entry.Request.URL)
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return parsedHARExchange{}, fmt.Errorf("invalid request url %q", redactURLUserinfo(entry.Request.URL))
+		return parsedHARExchange{}, fmt.Errorf("invalid request url %q", entry.Request.URL)
 	}
-	// Strip URL userinfo (user:pass@) before storing, indexing, or exporting,
-	// matching the asset store.
-	u.User = nil
 
 	method := strings.ToUpper(strings.TrimSpace(entry.Request.Method))
 	if method == "" || !validHeaderName(method) {
@@ -446,33 +443,10 @@ func validSafeguardExchangeID(id string) bool {
 	return true
 }
 
-// redactURLUserinfo strips user:pass@ from both parseable and malformed URLs so
-// credentials never leak into stored URLs or import error details.
+// redactURLUserinfo returns the URL trimmed; userinfo is preserved in stored
+// URLs, exports, and import error details.
 func redactURLUserinfo(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if u, err := url.Parse(s); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
-	}
-	schemeEnd := strings.Index(s, "://")
-	if schemeEnd < 0 {
-		return s
-	}
-	rest := s[schemeEnd+3:]
-	authEnd := strings.IndexAny(rest, "/?#")
-	auth := rest
-	tail := ""
-	if authEnd >= 0 {
-		auth = rest[:authEnd]
-		tail = rest[authEnd:]
-	}
-	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
-		return s[:schemeEnd+3] + auth[at+1:] + tail
-	}
-	return s
+	return strings.TrimSpace(raw)
 }
 
 func formatHARHeaders(headers []HARHeader, checkHeader string) (formatted string, contentType string, hasChecked bool, err error) {
@@ -758,7 +732,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 
 		harReq := HARRequest{
 			Method:      r.method,
-			URL:         redactURLUserinfo(r.rawURL),
+			URL:         r.rawURL,
 			HTTPVersion: reqProto,
 			Cookies:     []HARCookie{},
 			Headers:     reqHeaders,

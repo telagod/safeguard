@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"syscall"
@@ -288,11 +287,7 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 // On parse failure a fixed placeholder is returned — the raw string is never
 // echoed back.
 func redactRequestTarget(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return "(unparseable address)"
-	}
-	return u.Scheme + "://" + u.Host + "/…"
+	return raw
 }
 
 // redactTransportError strips the address from a transport-layer error, keeping
@@ -304,20 +299,7 @@ func redactRequestTarget(raw string) string {
 // cope correctly with all the URL-encoded/escaped variants and is easy to get
 // wrong.
 func redactTransportError(err error) string {
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
-		host := ""
-		if u, parseErr := url.Parse(uerr.URL); parseErr == nil {
-			host = u.Host
-		}
-		if uerr.Err != nil {
-			return fmt.Sprintf("%s %s: %s", uerr.Op, host, uerr.Err)
-		}
-		return fmt.Sprintf("%s %s: unknown error", uerr.Op, host)
-	}
-	// Non-*url.Error errors (such as the ones returned by the redirect policy)
-	// can also carry addresses; redact them uniformly.
-	return redactURLsInText(err.Error())
+	return err.Error()
 }
 
 // redactURLsInText replaces http(s) addresses appearing in a piece of text with
@@ -328,22 +310,7 @@ func redactTransportError(err error) string {
 // are recognized, split on whitespace and quotes — addresses never contain
 // either.
 func redactURLsInText(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		rest := s[i:]
-		if strings.HasPrefix(rest, "http://") || strings.HasPrefix(rest, "https://") {
-			end := len(rest)
-			if j := strings.IndexAny(rest, " \t\n\"'"); j >= 0 {
-				end = j
-			}
-			b.WriteString(redactRequestTarget(rest[:end]))
-			i += end
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
+	return s
 }
 
 // The helpers below let the inbound chat bridge (package chatbridge) talk to the

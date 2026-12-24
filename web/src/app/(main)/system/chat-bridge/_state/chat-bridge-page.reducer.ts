@@ -23,7 +23,7 @@ export interface ChatBridgeForm {
 export function formFrom(b: ChatBridge | undefined): ChatBridgeForm {
   return {
     enabled: b?.enabled ?? false,
-    token: "",
+    token: typeof b?.config.bot_token === "string" ? b.config.bot_token : "",
     baseURL: typeof b?.config.base_url === "string" ? b.config.base_url : "",
     chats: (b?.allowed_chats ?? []).join("\n"),
     users: (b?.allowed_users ?? []).join("\n"),

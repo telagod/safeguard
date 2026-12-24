@@ -1,8 +1,8 @@
 # Unified Results model
 
 One result record is one `findings` row. Classification happens at agent report
-time, not in the AI briefing curator; `briefing_cards` is kept for the legacy
-briefing views but is no longer the source of truth for kind or state.
+time on the finding itself. The legacy AI-curated `briefing_cards` table and
+curator are retired (migration 0069 drops the table).
 
 ## Classification (`findings.result_kind`)
 
@@ -96,14 +96,12 @@ preserved. `marked_by` is the authenticated session subject, or `operator`.
 Each result row has exactly these JSON fields: `id`, `finding_id`, `task_id`,
 `kind`, `title`, `target`, `provider`, `severity`, `evidence_state`,
 `disposition`, `note`, `tags`, `has_report`, `report_updated`, `updated_at`.
-`title` falls back to `vulnclass`; `target`/`provider` come from a
-confirmed/limited briefing card, else `result_meta`, else empty — never
-fabricated. `tags` is always an array. `updated_at` uses `findings.created_at`
+`title` falls back to `vulnclass`; `target`/`provider` come from `result_meta`,
+else empty — never fabricated. `tags` is always an array. `updated_at` uses `findings.created_at`
 (no new timestamp column).
 
 ## Report contract
 
 `report_finding` classifies at report time and stores one row per result; the
 agent binds traffic (`bind_finding_traffic` / `traffic_refs`) and writes one
-`update_finding_report` report. Reports do not carry curator fields such as
-`value` or `confidence`.
+`update_finding_report` report.

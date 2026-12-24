@@ -278,7 +278,7 @@ func (s *Server) buildMainSessionHandoff(ctx context.Context, t *Task, prevSeg i
 	}
 	var digest strings.Builder
 	for _, a := range items {
-		text := briefingTruncate(firstNonEmptyStr(a.Summary, a.Detail), 500)
+		text := truncateBriefingStr(firstNonEmptyStr(a.Summary, a.Detail), 500)
 		if text == "" {
 			continue
 		}
@@ -301,7 +301,7 @@ Write in ` + langName + `. Base it only on the transcript excerpt.`
 	// Deterministic fallback: last few non-empty summaries.
 	lines := make([]string, 0, 4)
 	for i := len(items) - 1; i >= 0 && len(lines) < 4; i-- {
-		if text := briefingTruncate(firstNonEmptyStr(items[i].Summary, items[i].Detail), 200); text != "" {
+		if text := truncateBriefingStr(firstNonEmptyStr(items[i].Summary, items[i].Detail), 200); text != "" {
 			lines = append(lines, "- "+text)
 		}
 	}

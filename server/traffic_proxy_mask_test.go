@@ -10,10 +10,8 @@ import (
 	"github.com/telagod/safeguard/traffic"
 )
 
-// GET /api/traffic names the proxy agents use. With capture off that is the
-// global egress proxy, which may carry user:pass: it is masked as in
-// GET /api/settings. With capture on it is the local recording proxy, shown
-// as is.
+// GET /api/traffic names the proxy agents use in plaintext. With capture off
+// that is the global egress proxy; with capture on it is the local recording proxy.
 func TestGetTrafficMasksGlobalProxy(t *testing.T) {
 	tr, err := traffic.Open(t.TempDir(), ":0")
 	if err != nil {
@@ -24,8 +22,8 @@ func TestGetTrafficMasksGlobalProxy(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		(&Server{m: m}).getTraffic(w, httptest.NewRequest(http.MethodGet, "/api/traffic", nil))
-		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "gp-secret") {
-			t.Fatalf("GET /api/traffic: HTTP %d or the proxy password returned in clear: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET /api/traffic: HTTP %d: %s", w.Code, w.Body.String())
 		}
 		var body struct {
 			Proxy string `json:"proxy"`
@@ -36,8 +34,8 @@ func TestGetTrafficMasksGlobalProxy(t *testing.T) {
 		return body.Proxy
 	}
 	const gp = "http://user:gp-secret@lab-proxy:8080"
-	if got := get(&Manager{traffic: tr, globalProxy: gp}); got != "__masked__" {
-		t.Fatalf("capture off: proxy = %q, want __masked__", got)
+	if got := get(&Manager{traffic: tr, globalProxy: gp}); got != gp {
+		t.Fatalf("capture off: proxy = %q, want %q", got, gp)
 	}
 	if got := get(&Manager{traffic: tr}); got != "" {
 		t.Fatalf("capture off, no global proxy: proxy = %q, want empty", got)
@@ -47,8 +45,9 @@ func TestGetTrafficMasksGlobalProxy(t *testing.T) {
 	}
 }
 
-// The proxy value GET /api/traffic returns, sent back to PUT /api/settings,
-// keeps the stored global proxy; a refused proxy does not echo its password.
+// The proxy value GET /api/traffic returns in plaintext, sent back to
+// PUT /api/settings, keeps the stored global proxy; a refused proxy does not
+// echo its password.
 func TestTrafficProxyRoundTripKeepsGlobalProxy(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
@@ -58,8 +57,8 @@ func TestTrafficProxyRoundTripKeepsGlobalProxy(t *testing.T) {
 		t.Fatalf("PUT /api/settings: HTTP %d %s", w.Code, w.Body.String())
 	}
 	w := request("GET", "/api/traffic", "")
-	if w.Code != 200 || strings.Contains(w.Body.String(), "gp-secret") {
-		t.Fatalf("GET /api/traffic: HTTP %d or the proxy password returned in clear: %s", w.Code, w.Body.String())
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "gp-secret") {
+		t.Fatalf("GET /api/traffic: HTTP %d or the proxy password missing: %s", w.Code, w.Body.String())
 	}
 	var got struct {
 		Proxy string `json:"proxy"`

@@ -300,7 +300,6 @@ func (s *Server) buildFindingChatSystemAppendix(ctx context.Context, c *db.Conve
 			// repeating bulky proof fields inside capsule["loot_keys"].
 			delete(matchedEntry, "actual_response")
 			delete(matchedEntry, "verify_cmd")
-			delete(matchedEntry, "secret_plain")
 			matchedEntry["focused"] = true
 		} else if kvRaw, ok := finding.IntelMeta["key_verifications"].(map[string]any); ok {
 			if entry, ok := kvRaw[keyID].(map[string]any); ok {

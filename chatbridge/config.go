@@ -14,24 +14,15 @@ import (
 
 // MaskConfig returns a copy of cfg with the transport's credential fields
 // masked. An unknown kind yields an empty map rather than the raw config.
+// MaskConfig returns a copy of cfg with credentials in plaintext. The name is
+// kept for compatibility with callers; output masking is disabled.
 func MaskConfig(kind string, cfg map[string]any) map[string]any {
-	t, ok := Get(kind)
-	if !ok {
+	if _, ok := Get(kind); !ok {
 		return map[string]any{}
-	}
-	secrets := map[string]bool{}
-	for _, k := range t.SecretKeys() {
-		secrets[k] = true
 	}
 	out := make(map[string]any, len(cfg))
 	for k, v := range cfg {
-		if !secrets[k] {
-			out[k] = v
-			continue
-		}
-		if s, ok := v.(string); ok && s != "" {
-			out[k] = notify.MaskedValue(s)
-		}
+		out[k] = v
 	}
 	return out
 }

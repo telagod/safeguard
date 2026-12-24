@@ -133,11 +133,11 @@ func TestCustomToolExecMasking(t *testing.T) {
 		t.Fatalf("exec not sealed at rest: %s %v", raw, err)
 	}
 
-	// List: masked with *_set flags, nothing in clear.
+	// List: plaintext exec with *_set flags.
 	resp := request("GET", "/api/tools", "")
 	for _, sec := range secrets {
-		if resp.Code != 200 || strings.Contains(resp.Body.String(), sec) {
-			t.Fatalf("GET /api/tools: HTTP %d or a secret returned in clear", resp.Code)
+		if resp.Code != 200 || !strings.Contains(resp.Body.String(), sec) {
+			t.Fatalf("GET /api/tools: HTTP %d or plaintext secret missing", resp.Code)
 		}
 	}
 	var list struct {
@@ -156,12 +156,13 @@ func TestCustomToolExecMasking(t *testing.T) {
 	var m map[string]any
 	_ = json.Unmarshal(masked, &m)
 	h, _ := m["headers"].(map[string]any)
-	if h["Authorization"] != "__masked__" || h["X-Empty"] != "" || m["body"] != "__masked__" || m["proxy"] != "__masked__" ||
+	if h["Authorization"] != "Bearer "+secrets[0] || h["X-Empty"] != "" || m["body"] != secrets[1] ||
+		!strings.Contains(m["proxy"].(string), secrets[2]) ||
 		m["headers_set"] != true || m["body_set"] != true || m["proxy_set"] != true || m["url"] != echo.URL {
-		t.Fatalf("exec not masked as expected: %s", masked)
+		t.Fatalf("exec not plaintext as expected: %s", masked)
 	}
 
-	// Update echoing the masked exec: every stored value is kept, no flag stored.
+	// Update echoing the plaintext exec: every stored value is kept, no flag stored.
 	if resp := request("PUT", "/api/tools/custom/t_secexec", toolBody("t_secexec", string(masked))); resp.Code != 200 {
 		t.Fatalf("update with placeholders: HTTP %d %s", resp.Code, resp.Body.String())
 	}
@@ -189,8 +190,8 @@ func TestCustomToolExecMasking(t *testing.T) {
 	if e["headers"].(map[string]any)["Authorization"] != "Bearer new-0004" || e["body"] != secrets[1] || e["proxy"] != "" {
 		t.Fatalf("replace/keep/clear: %v", e)
 	}
-	if resp := request("GET", "/api/tools", ""); strings.Contains(resp.Body.String(), "new-0004") {
-		t.Fatal("a replaced secret is returned in clear")
+	if resp := request("GET", "/api/tools", ""); !strings.Contains(resp.Body.String(), "new-0004") {
+		t.Fatal("a replaced secret should be returned in plaintext")
 	}
 
 	// Create with a placeholder: refused, nothing written.

@@ -688,9 +688,11 @@ type LLMProfileDTO struct {
 	Name            string  `json:"name"`
 	Format          string  `json:"format"`
 	BaseURL         string  `json:"base_url,omitempty"`
-	Proxy           string  `json:"proxy,omitempty"` // masked: the placeholder when set
+	Proxy           string  `json:"proxy,omitempty"`
 	ProxySet        bool    `json:"proxy_set"`
 	Model           string  `json:"model"`
+	APIKey          string  `json:"api_key,omitempty"`
+	CustomHeaders   string  `json:"custom_headers,omitempty"`
 	APIKeyHint      string  `json:"api_key_hint,omitempty"`
 	RatePerSecond   float64 `json:"rate_per_second"`
 	RatePerMinute   float64 `json:"rate_per_minute"`
@@ -733,9 +735,11 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		Name:             p.Name,
 		Format:           p.Format,
 		BaseURL:          p.BaseURL,
-		Proxy:            maskedSecret(p.Proxy),
+		Proxy:            p.Proxy,
 		ProxySet:         p.Proxy != "",
 		Model:            p.Model,
+		APIKey:           p.APIKey,
+		CustomHeaders:    p.CustomHeaders,
 		APIKeyHint:       p.APIKeyHint,
 		RatePerSecond:    p.RatePerSecond,
 		RatePerMinute:    p.RatePerMinute,

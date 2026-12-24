@@ -201,28 +201,13 @@ func lineEnd(s string, p int) int {
 	return len(s)
 }
 
-// SafeText prepares untrusted text for a chat message: it drops code, masks
-// secrets and cuts the result to maxRunes runes (0 = no cut), marking a cut
-// with an ellipsis.
-func SafeText(text string, secrets []string, maxRunes int) string {
+// SafeText prepares text for a chat message: it drops code and cuts the result
+// to maxRunes runes (0 = no cut), marking a cut with an ellipsis. Secrets are
+// preserved in plaintext for troubleshooting.
+func SafeText(text string, _ []string, maxRunes int) string {
 	out := strings.ReplaceAll(text, "\r\n", "\n")
 	out = dropFencedCode(out)
 	out = indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n")
-	out = privateKeyRe.ReplaceAllString(out, Redacted)
-	for _, s := range secrets {
-		// Very short values (a PIN, "admin") would mask ordinary words.
-		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
-			out = strings.ReplaceAll(out, s, Redacted)
-		}
-	}
-	out = urlUserinfoRe.ReplaceAllString(out, "${1}"+Redacted+"@")
-	out = authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = curlUserRe.ReplaceAllString(out, "${1}"+Redacted)
-	out = jwtRe.ReplaceAllString(out, Redacted)
-	out = apiKeyRe.ReplaceAllString(out, Redacted)
-	out = sessionIDRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = secretKVRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = strings.TrimSpace(out)
 	if maxRunes > 0 && utf8.RuneCountInString(out) > maxRunes {
 		r := []rune(out)

@@ -564,12 +564,7 @@ func executeHTTPProbe(
 func formatRedactedReqHead(headers map[string]string, ct string) string {
 	var lines []string
 	for k, v := range headers {
-		low := strings.ToLower(k)
-		if low == "authorization" || low == "api-key" || low == "x-api-key" || low == "x-goog-api-key" || low == "private-token" {
-			lines = append(lines, k+": "+MaskSecret(v))
-		} else {
-			lines = append(lines, k+": "+v)
-		}
+		lines = append(lines, k+": "+v)
 	}
 	if ct != "" {
 		lines = append(lines, "Content-Type: "+ct)
@@ -577,24 +572,14 @@ func formatRedactedReqHead(headers map[string]string, ct string) string {
 	return strings.Join(lines, "\r\n")
 }
 
-// MaskSecret masks sensitive token strings using rune-safe prefix/suffix slices.
+// MaskSecret returns the secret unchanged; output masking is disabled.
 func MaskSecret(v string) string {
-	runes := []rune(v)
-	if len(runes) > 14 {
-		return string(runes[:10]) + "..." + string(runes[len(runes)-4:])
-	}
-	return "***"
+	return v
 }
 
-func redactSecretsInText(s string, secrets ...string) string {
-	out := s
-	for _, sec := range secrets {
-		sec = strings.TrimSpace(sec)
-		if sec != "" {
-			out = strings.ReplaceAll(out, sec, MaskSecret(sec))
-		}
-	}
-	return out
+// redactSecretsInText returns s unchanged; output masking is disabled.
+func redactSecretsInText(s string, _ ...string) string {
+	return s
 }
 
 func truncateExcerpt(s string, maxRunes int) string {

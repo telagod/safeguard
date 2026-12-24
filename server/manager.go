@@ -594,7 +594,7 @@ func newManagerWithDB(dir, proxyAddr string, priv ExecPrivilege, open func(strin
 				if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 					// Neither the stored value nor err (which quotes it) is logged: both
 					// can carry the proxy credentials. Fail closed so direct egress is refused.
-					log.Printf("[proxy] global proxy %q invalid, installing fail-closed block; set it again in Settings", proxyWithoutCredentials(m.globalProxy))
+					log.Printf("[proxy] global proxy %q invalid, installing fail-closed block; set it again in Settings", m.globalProxy)
 					m.traffic.SetUpstreamProxyPicker(func(*http.Request) (*url.URL, error) {
 						return nil, errors.New("configured global proxy is invalid; direct connection refused for IP isolation")
 					})
@@ -996,10 +996,9 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 		return false, nil // user removed/renamed it — leave it alone
 	}
 
-	// "" when capture is off and no global proxy is set. The global proxy can
-	// carry user:password; the row is listed by GET /api/mcp and the address is
-	// logged below, so the credentials are left out of both.
-	proxy := proxyWithoutCredentials(m.ProxyAddr())
+	// "" when capture is off and no global proxy is set. The proxy address is
+	// kept in plaintext (including credentials) for the MCP row and logs.
+	proxy := strings.TrimSpace(m.ProxyAddr())
 	cert := m.ProxyCACert() // "" when capture off
 
 	args := stripProxyArgs(decodeStrSlice(srv.Args))

@@ -184,7 +184,7 @@ function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, pat
   return next === state.apiKeys[provider] ? state : { ...state, apiKeys: { ...state.apiKeys, [provider]: next } };
 }
 
-/** Copies server settings into the form. Typed API keys are left alone (the server never returns them). */
+/** Copies server settings into the form, including plaintext API keys when the server returns them. */
 function applySettings(state: SystemSettingsPageState, s: Settings): SystemSettingsPageState {
   let next = setSlice(
     state,
@@ -215,10 +215,22 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       proxySet: s.shodan_proxy_set !== undefined ? !!s.shodan_proxy_set : Boolean(s.shodan_proxy?.trim()),
     }),
   );
-  next = setApiKey(next, "brave", { set: !!s.brave_key_set });
-  next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
-  next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
-  next = setApiKey(next, "shodan", { set: !!s.shodan_key_set });
+  next = setApiKey(next, "brave", {
+    set: !!s.brave_key_set,
+    ...(s.brave_search_api_key !== undefined ? { input: s.brave_search_api_key } : {}),
+  });
+  next = setApiKey(next, "tavily", {
+    set: !!s.tavily_key_set,
+    ...(s.tavily_search_api_key !== undefined ? { input: s.tavily_search_api_key } : {}),
+  });
+  next = setApiKey(next, "keenable", {
+    set: !!s.keenable_key_set,
+    ...(s.keenable_search_api_key !== undefined ? { input: s.keenable_search_api_key } : {}),
+  });
+  next = setApiKey(next, "shodan", {
+    set: !!s.shodan_key_set,
+    ...(s.shodan_api_key !== undefined ? { input: s.shodan_api_key } : {}),
+  });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
   next = setSlice(
     next,
@@ -307,7 +319,7 @@ export function systemSettingsPageReducer(
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
-      return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
+      return applySettings(state, action.settings);
     case "globalProxyChanged":
       return setSlice(state, "globalProxy", action.value);
     case "privateEgressProxyChanged":

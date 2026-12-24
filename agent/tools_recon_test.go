@@ -31,7 +31,7 @@ const tok = "sk-proj-RealHighEntropyKey987654ZyXwVuTsRq";
 		t.Fatalf("route_extract inline failed: err=%v out=%s", err, res.Flatten())
 	}
 	flat := res.Flatten()
-	for _, want := range []string{"/api/v1/admin/users", "wss://stream.example.com/events", "corp-assets.s3.us-east-1.amazonaws.com", "openai", "sk-pro...TsRq"} {
+	for _, want := range []string{"/api/v1/admin/users", "wss://stream.example.com/events", "corp-assets.s3.us-east-1.amazonaws.com", "openai", `"secret":"sk-proj-RealHighEntropyKey987654ZyXwVuTsRq"`, `"masked":"sk-proj-RealHighEntropyKey987654ZyXwVuTsRq"`} {
 		if !strings.Contains(flat, want) {
 			t.Fatalf("route_extract output missing %q: %s", want, flat)
 		}

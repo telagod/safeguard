@@ -92,8 +92,7 @@ function formFromChannel(ch: NotificationChannel): ChannelForm {
     mode: ch.mode,
     enabled: ch.enabled,
     ratePerMin: String(ch.rate_per_min),
-    // Credentials in the backend-echoed config are masked values; put them into the form as-is and send them back
-    // as-is on submit, which tells the backend to keep the stored values.
+    // The backend echoes config in plaintext; put it into the form as-is.
     config: { ...ch.config },
     minSeverity: f.min_severity ?? "",
     includeText: (f.vulnclass_include ?? []).join("\n"),

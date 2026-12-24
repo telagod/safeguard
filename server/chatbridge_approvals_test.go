@@ -128,12 +128,12 @@ func TestChatBridgeApprovals(t *testing.T) {
 		t.Fatalf("press after a web decision = %q", last)
 	}
 
-	// With excerpts on, the request is shown, filtered.
+	// With excerpts on, the request is shown in plaintext.
 	setBridgeShareText(t, s, true)
 	newPending()
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
 	text := fake.buttons[len(fake.buttons)-1].text
-	if !strings.Contains(text, "Request: ") || !strings.Contains(text, "cat /etc/shadow") || strings.Contains(text, "Demo-Secret-4242") || !strings.Contains(text, "Reason: rule says ask") {
+	if !strings.Contains(text, "Request: ") || !strings.Contains(text, "cat /etc/shadow") || !strings.Contains(text, "Demo-Secret-4242") || !strings.Contains(text, "Reason: rule says ask") {
 		t.Fatalf("push with excerpts = %q", text)
 	}
 }

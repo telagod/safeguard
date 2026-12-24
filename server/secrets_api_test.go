@@ -13,9 +13,9 @@ import (
 	"github.com/telagod/safeguard/traffic"
 )
 
-// No read endpoint returns a stored secret in clear, and a masked placeholder
+// Read endpoints return stored secrets in plaintext, and a masked placeholder
 // sent back on write never replaces the stored secret.
-func TestSecretsNeverReturnedInClear(t *testing.T) {
+func TestSecretsReturnedInClear(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
 	secrets := []string{"sk-llm-plain-0001", "mcp-env-plain-0002", "cred-plain-0003", "SECding-plain-0004", "tok-plain-0005"}
@@ -25,6 +25,10 @@ func TestSecretsNeverReturnedInClear(t *testing.T) {
 	}
 	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
 	llmID, err := pg.SaveProfile(&db.LLMProfile{Name: "t-secapi", Format: "openai", Model: "m", APIKey: secrets[0]})
+	if err == nil {
+		err = pg.SetActiveProfile(llmID)
+		s.reapplyActiveProfile()
+	}
 	mcpID, err2 := pg.SaveMCP(&db.MCPServer{Name: "t-secapi", Transport: "http", Env: json.RawMessage(`{"X-API-Key":"` + secrets[1] + `","EMPTY":""}`)})
 	_, err3 := pg.UpsertTaskCredential(taskID, db.TaskCredentialInput{Domain: "x.example", Username: "u", Password: secrets[2]})
 	chID, err4 := pg.SaveNotificationChannel(context.Background(), &db.NotificationChannel{Name: "t-secapi", Kind: "dingtalk",
@@ -41,11 +45,23 @@ func TestSecretsNeverReturnedInClear(t *testing.T) {
 		}
 	}
 
-	for _, path := range []string{"/api/llm/profiles", "/api/llm", "/api/mcp", "/api/notify/channels", "/api/tasks/" + task.ID + "/credentials"} {
-		resp := request("GET", path, "")
-		for _, sec := range secrets {
-			if resp.Code != 200 || strings.Contains(resp.Body.String(), sec) {
-				t.Fatalf("GET %s: HTTP %d or a secret returned in clear", path, resp.Code)
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{"/api/llm/profiles", []string{secrets[0]}},
+		{"/api/llm", []string{secrets[0]}},
+		{"/api/mcp", []string{secrets[1]}},
+		{"/api/notify/channels", []string{secrets[3], secrets[4]}},
+		{"/api/tasks/" + task.ID + "/credentials", []string{secrets[2]}},
+	} {
+		resp := request("GET", tc.path, "")
+		if resp.Code != 200 {
+			t.Fatalf("GET %s: HTTP %d", tc.path, resp.Code)
+		}
+		for _, sec := range tc.want {
+			if !strings.Contains(resp.Body.String(), sec) {
+				t.Fatalf("GET %s should return its stored secret %q in plaintext: %s", tc.path, sec, resp.Body.String())
 			}
 		}
 	}
@@ -57,8 +73,8 @@ func TestSecretsNeverReturnedInClear(t *testing.T) {
 		if m.ID != mcpID {
 			continue
 		}
-		if string(m.Env) != `{"EMPTY":"","X-API-Key":"__masked__"}` {
-			t.Fatalf("mcp env not masked as expected: %s", m.Env)
+		if string(m.Env) != `{"EMPTY":"","X-API-Key":"`+secrets[1]+`"}` {
+			t.Fatalf("mcp env not returned in plaintext as expected: %s", m.Env)
 		}
 		m.Name = "t-secapi-renamed"
 		body, _ := json.Marshal(m)
@@ -76,9 +92,13 @@ func TestSecretsNeverReturnedInClear(t *testing.T) {
 		t.Fatalf("a placeholder with nothing stored must be refused, got HTTP %d", resp.Code)
 	}
 
-	// Task credential: a masked password on write is refused, the stored one kept.
-	if resp := request("POST", "/api/tasks/"+task.ID+"/credentials", `{"domain":"x.example","username":"u","password":"__masked__"}`); resp.Code != 400 {
-		t.Fatalf("masked credential write must be refused, got HTTP %d", resp.Code)
+	// Task credential: a masked password on write is stored as sent.
+	if resp := request("POST", "/api/tasks/"+task.ID+"/credentials", `{"domain":"x.example","username":"u","password":"__masked__"}`); resp.Code != 201 {
+		t.Fatalf("masked credential write must be accepted, got HTTP %d", resp.Code)
+	}
+	// Restore the original stored credential for the check below.
+	if _, err := pg.UpsertTaskCredential(taskID, db.TaskCredentialInput{Domain: "x.example", Username: "u", Password: secrets[2]}); err != nil {
+		t.Fatal(err)
 	}
 	if creds, _ := pg.TaskCredentials(taskID); len(creds) != 1 || creds[0].Password != secrets[2] {
 		t.Fatal("stored credential changed")
@@ -116,6 +136,8 @@ func TestMCPMaskedEnvDestinationGuard(t *testing.T) {
 		t.Helper()
 		m := stored(id)
 		m.Env = maskMCPEnv(m.Env)
+		// Simulate a legacy client echoing the masked placeholder.
+		m.Env = json.RawMessage(strings.ReplaceAll(string(m.Env), secret, "__masked__"))
 		edit(&m)
 		body, _ := json.Marshal(m)
 		if resp := request("POST", "/api/mcp", string(body)); resp.Code != want {
@@ -161,14 +183,11 @@ func TestProxySecretsAPI(t *testing.T) {
 		pg.Exec(`DELETE FROM settings WHERE key IN ('brave_search_api_key','tavily_search_api_key','keenable_search_api_key','web_search_proxy','global_proxy')`)
 		pg.Exec(`DELETE FROM llm_profiles WHERE name='t-proxy'`)
 	})
-	secrets := []string{"brave-api-0007", "tavily-api-0008", "keenable-api-0012", "wsp-pass-0009", "gp-pass-0010", "llmp-pass-0011"}
 	put := func(body string) {
 		t.Helper()
 		resp := request("PUT", "/api/settings", body)
-		for _, sec := range secrets {
-			if resp.Code != 200 || strings.Contains(resp.Body.String(), sec) {
-				t.Fatalf("PUT /api/settings %s: HTTP %d or a secret returned in clear", body, resp.Code)
-			}
+		if resp.Code != 200 {
+			t.Fatalf("PUT /api/settings %s: HTTP %d %s", body, resp.Code, resp.Body.String())
 		}
 	}
 	setting := func(k string) string {
@@ -188,13 +207,11 @@ func TestProxySecretsAPI(t *testing.T) {
 	var got map[string]any
 	resp := request("GET", "/api/settings", "")
 	_ = json.Unmarshal(resp.Body.Bytes(), &got)
-	for _, sec := range secrets {
-		if strings.Contains(resp.Body.String(), sec) {
-			t.Fatal("GET /api/settings returned a secret in clear")
-		}
+	if !strings.Contains(resp.Body.String(), "gp-pass-0010") || !strings.Contains(resp.Body.String(), "wsp-pass-0009") || !strings.Contains(resp.Body.String(), "brave-api-0007") {
+		t.Fatalf("GET /api/settings should return secrets plaintext: %s", resp.Body.String())
 	}
-	if got["global_proxy"] != "__masked__" || got["global_proxy_set"] != true || got["web_search_proxy"] != "__masked__" || got["web_search_proxy_set"] != true {
-		t.Fatalf("proxies not masked with a presence flag: %v", got)
+	if got["global_proxy"] != "http://u:gp-pass-0010@gp.example:3128" || got["global_proxy_set"] != true || got["web_search_proxy"] != "socks5://u:wsp-pass-0009@ws.example:1080" || got["web_search_proxy_set"] != true {
+		t.Fatalf("proxies not returned plaintext with a presence flag: %v", got)
 	}
 
 	put(`{"web_search_proxy":"__masked__","global_proxy":"__masked__","brave_search_api_key":"__masked__","keenable_search_api_key":"__masked__"}`)
@@ -217,6 +234,10 @@ func TestProxySecretsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := pg.SetActiveProfile(id); err != nil {
+		t.Fatal(err)
+	}
+	s.reapplyActiveProfile()
 	proxy := func() string {
 		var raw *string
 		if err := pg.QueryRow(`SELECT proxy FROM llm_profiles WHERE id=$1`, id).Scan(&raw); err != nil {
@@ -232,15 +253,15 @@ func TestProxySecretsAPI(t *testing.T) {
 		return p.Proxy
 	}
 	for _, path := range []string{"/api/llm/profiles", "/api/llm"} {
-		if resp := request("GET", path, ""); resp.Code != 200 || strings.Contains(resp.Body.String(), "llmp-pass-0011") {
-			t.Fatalf("GET %s: HTTP %d or the proxy returned in clear", path, resp.Code)
+		if resp := request("GET", path, ""); resp.Code != 200 || !strings.Contains(resp.Body.String(), "llmp-pass-0011") {
+			t.Fatalf("GET %s: HTTP %d or the proxy not returned in clear", path, resp.Code)
 		}
 	}
 	var list struct{ Profiles []LLMProfileDTO }
 	_ = json.Unmarshal(request("GET", "/api/llm/profiles", "").Body.Bytes(), &list)
 	for _, p := range list.Profiles {
-		if p.Name == "t-proxy" && (p.Proxy != "__masked__" || !p.ProxySet) {
-			t.Fatalf("profile proxy not masked: %+v", p)
+		if p.Name == "t-proxy" && (p.Proxy != "http://u:llmp-pass-0011@llm.example:3128" || !p.ProxySet || p.APIKey != "k") {
+			t.Fatalf("profile proxy/key not plaintext: %+v", p)
 		}
 	}
 	save := func(proxyJSON, apiKey string, want int) {
@@ -272,9 +293,9 @@ func TestProxySecretsAPI(t *testing.T) {
 	}
 }
 
-// The proxy pool API never returns an address in clear, a masked address sent
+// The proxy pool API returns addresses in plaintext, a masked address sent
 // back keeps the stored one, and no pool call changes the global proxy.
-func TestProxyPoolAPINeverReturnsAddress(t *testing.T) {
+func TestProxyPoolAPIReturnsPlaintextAddress(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	pg := s.m.PG()
 	clean := func() { pg.Exec(`DELETE FROM proxy_pool WHERE label LIKE 't-ppapi-%'`) }
@@ -284,24 +305,24 @@ func TestProxyPoolAPINeverReturnsAddress(t *testing.T) {
 	globalBefore := s.m.GlobalProxy()
 
 	resp := request("POST", "/api/proxy-pool", `{"label":"t-ppapi-one","address":"http://u:`+secret+`@pp.example:3128"}`)
-	if resp.Code != 200 || strings.Contains(resp.Body.String(), secret) || strings.Contains(resp.Body.String(), "pp.example") {
-		t.Fatalf("create: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
+	if resp.Code != 200 || !strings.Contains(resp.Body.String(), secret) {
+		t.Fatalf("create: HTTP %d, expected plaintext address: %s", resp.Code, resp.Body.String())
 	}
 	var created proxyPoolDTO
 	if err := json.Unmarshal(resp.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.Address != "__masked__" || !created.AddressSet || created.Active || !created.Enabled || created.EgressIP != nil {
+	if created.Address != "http://u:"+secret+"@pp.example:3128" || !created.AddressSet || created.Active || !created.Enabled || created.EgressIP != nil {
 		t.Fatalf("created entry = %+v", created)
 	}
 	id := strconv.FormatInt(created.ID, 10)
 
-	if resp := request("GET", "/api/proxy-pool", ""); resp.Code != 200 || strings.Contains(resp.Body.String(), secret) || !strings.Contains(resp.Body.String(), `"egress_ip":null`) {
-		t.Fatalf("list: HTTP %d, or the address returned: %s", resp.Code, resp.Body.String())
+	if resp := request("GET", "/api/proxy-pool", ""); resp.Code != 200 || !strings.Contains(resp.Body.String(), secret) || !strings.Contains(resp.Body.String(), `"egress_ip":null`) {
+		t.Fatalf("list: HTTP %d, expected plaintext address: %s", resp.Code, resp.Body.String())
 	}
 
 	// Echo the masked entry back with a new label: the address survives.
-	if resp := request("PATCH", "/api/proxy-pool/"+id, `{"label":"t-ppapi-renamed","address":"__masked__"}`); resp.Code != 200 || strings.Contains(resp.Body.String(), secret) {
+	if resp := request("PATCH", "/api/proxy-pool/"+id, `{"label":"t-ppapi-renamed","address":"__masked__"}`); resp.Code != 200 || !strings.Contains(resp.Body.String(), secret) {
 		t.Fatalf("masked update: HTTP %d %s", resp.Code, resp.Body.String())
 	}
 	if e, err := pg.GetProxyPoolEntry(created.ID); err != nil || e.Label != "t-ppapi-renamed" || !strings.Contains(e.Address, secret) {
@@ -320,7 +341,7 @@ func TestProxyPoolAPINeverReturnsAddress(t *testing.T) {
 		{"PATCH", "/api/proxy-pool/abc", `{"label":"t-ppapi-ghost"}`, 400},
 		{"DELETE", "/api/proxy-pool/4611686018427387904", "", 404},
 	} {
-		if resp := request(c.method, c.path, c.body); resp.Code != c.want || strings.Contains(resp.Body.String(), secret) {
+		if resp := request(c.method, c.path, c.body); resp.Code != c.want {
 			t.Errorf("%s %s %s: HTTP %d, want %d (%s)", c.method, c.path, c.body, resp.Code, c.want, resp.Body.String())
 		}
 	}

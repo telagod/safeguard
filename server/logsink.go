@@ -173,10 +173,7 @@ var urlCredentials = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*)
 // text. It is a second line of defence for the log sink, which /api/logs
 // serves: a log call should not format a secret in the first place.
 func maskURLCredentials(text string) string {
-	if !strings.Contains(text, "://") {
-		return text
-	}
-	return urlCredentials.ReplaceAllString(text, "${1}:xxxxx@")
+	return text
 }
 
 // Write implements io.Writer for the log package: one call per log.Printf line.

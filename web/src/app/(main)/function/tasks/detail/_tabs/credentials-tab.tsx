@@ -18,7 +18,7 @@ import { credentialsTabReducer, initialCredentialsTabState } from "../_state/cre
 
 // Credentials tab (#3): the task's test accounts — user-declared (program alias
 // accounts) and agent-recorded (accounts the workers registered themselves).
-// Passwords are masked server-side and never sent to the browser.
+// Passwords are returned in plaintext for operator troubleshooting.
 export function CredentialsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
   const { items, error, form } = state;
@@ -95,7 +95,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             </Badge>
             <div className="ml-auto flex items-center gap-1">
               <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
+                {c.password === "" ? t("— agent generates —") : c.password}
               </code>
               <Button
                 size="icon"

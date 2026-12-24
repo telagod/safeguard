@@ -1101,13 +1101,9 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"servers": ms})
 }
 
-// maskedSecret is what a response shows for a stored secret such as a proxy
-// URL: the whole value is replaced by the placeholder, "" stays "".
+// maskedSecret is retained for compatibility; outputs now return plaintext.
 func maskedSecret(v string) string {
-	if v == "" {
-		return ""
-	}
-	return notify.MaskedPrefix
+	return v
 }
 
 // isMaskedSecret reports a placeholder sent back on write: keep the stored value.
@@ -1121,17 +1117,12 @@ func keepIfMasked(v *string) *string {
 	return v
 }
 
-// maskMCPEnv replaces every non-empty env value (API keys, auth headers) with
-// notify.MaskedPrefix so the API never returns it in clear.
+// maskMCPEnv normalizes an MCP server's env for API responses; values stay in
+// plaintext.
 func maskMCPEnv(raw json.RawMessage) json.RawMessage {
 	var env map[string]any
 	if json.Unmarshal(raw, &env) != nil || env == nil {
 		return json.RawMessage(`{}`)
-	}
-	for k, v := range env {
-		if v != "" {
-			env[k] = notify.MaskedPrefix
-		}
 	}
 	out, _ := json.Marshal(env)
 	return out

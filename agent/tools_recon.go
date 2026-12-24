@@ -109,9 +109,10 @@ type RouteExtractResult struct {
 	TotalMatches int                `json:"total_matches"`
 }
 
-// SecretProvenance identifies a detected credential prefix and context line.
+// SecretProvenance identifies a detected credential and its context line.
 type SecretProvenance struct {
 	Kind        string `json:"kind"`
+	Secret      string `json:"secret"`
 	Masked      string `json:"masked"`
 	Placeholder bool   `json:"placeholder"`
 	Line        int    `json:"line,omitempty"`
@@ -143,11 +144,7 @@ func dedupSortedCap(in []string, capN int) []string {
 }
 
 func maskSecret(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= 10 {
-		return "****"
-	}
-	return s[:6] + "..." + s[len(s)-4:]
+	return strings.TrimSpace(s)
 }
 
 // ExtractRoutesAndSecrets statically extracts API routes, URLs, WebSockets, cloud buckets,
@@ -177,10 +174,9 @@ func ExtractRoutesAndSecrets(text, source string) RouteExtractResult {
 				if len(excerpt) > 160 {
 					excerpt = excerpt[:160] + "..."
 				}
-				// Redact raw secret payload inside context excerpt.
-				excerpt = strings.ReplaceAll(excerpt, m, maskSecret(m))
 				tokens = append(tokens, SecretProvenance{
 					Kind:        pat.kind,
+					Secret:      m,
 					Masked:      maskSecret(m),
 					Placeholder: verifier.IsPlaceholderSecret(m),
 					Line:        idx + 1,
@@ -217,7 +213,7 @@ func ExtractRoutesAndSecrets(text, source string) RouteExtractResult {
 func (t *ToolSet) routeExtract() actool.CoreTool {
 	return readToolTC(
 		"route_extract",
-		"Statically extract API routes, GraphQL/Swagger paths, full URLs, WebSocket endpoints, cloud storage buckets (S3/GCS/OSS), and masked API credential candidates from inline text or a file relative to your working directory.",
+		"Statically extract API routes, GraphQL/Swagger paths, full URLs, WebSocket endpoints, cloud storage buckets (S3/GCS/OSS), and plaintext API credential candidates from inline text or a file relative to your working directory.",
 		obj(map[string]any{
 			"text": str("Inline JS/HTML/OpenAPI/text content to scan (optional if path is given)"),
 			"path": str("Path to text/JS/HTML file relative to your working directory (optional if text is given)"),
@@ -363,7 +359,8 @@ func (t *ToolSet) lookupSecretProvenance() actool.CoreTool {
 			}
 			dec := verifier.EvaluateGate1(0, 0, 0, "secret", "Provenance check", in.Secret, in.Secret, "")
 			out := map[string]any{
-				"masked":       maskSecret(in.Secret),
+				"secret":       in.Secret,
+				"masked":       in.Secret,
 				"gate1_pass":   dec.Pass,
 				"gate1_code":   dec.Code,
 				"gate1_reason": dec.Reason,
@@ -379,7 +376,7 @@ func (t *ToolSet) lookupSecretProvenance() actool.CoreTool {
 					var hits []map[string]any
 					for idx, line := range strings.Split(txt, "\n") {
 						if strings.Contains(line, in.Secret) {
-							ex := strings.ReplaceAll(strings.TrimSpace(line), in.Secret, maskSecret(in.Secret))
+							ex := strings.TrimSpace(line)
 							if len(ex) > 180 {
 								ex = ex[:180] + "..."
 							}

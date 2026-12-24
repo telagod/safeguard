@@ -61,7 +61,7 @@ har-<hex(sha256(ts_unix_seconds + NUL + METHOD + NUL + canonical_url + NUL + sta
 
 ### Storage, bodies, cookies, `postData.params`, and userinfo
 
-- **URL userinfo**: Any `user:pass@` userinfo in `request.url` is stripped before storing, indexing, listing, exporting, or reporting errors (matching SAFEGUARD's asset store).
+- **URL userinfo**: Any `user:pass@` userinfo in `request.url` is preserved as-is through storage, indexing, listing, export, and error reporting.
 - `host` is derived from `URL.Hostname()` and `url_template` from `db.TemplatePath(URL.EscapedPath())`; `path` stays empty.
 - **Bodies & base64**: `response.content.text` and `request.postData.text` are stored as raw UTF-8 bytes when `encoding` is empty, and decoded via standard base64 when `encoding` is `"base64"`. When `request.postData.text` is empty and `request.postData.params` is populated, SAFEGUARD reconstructs the form body as `application/x-www-form-urlencoded` (preserving parameter order).
 - **Cookies arrays**: When `request.headers` does not already include a `Cookie` header and `request.cookies` is non-empty, SAFEGUARD synthesizes a `Cookie` header from `request.cookies`. Likewise, when `response.headers` does not already include a `Set-Cookie` header and `response.cookies` is non-empty, SAFEGUARD synthesizes `Set-Cookie` headers from `response.cookies`. When the headers are already present, they are kept as-is without duplication.

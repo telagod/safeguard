@@ -126,17 +126,9 @@ export default function NotifyPage() {
     dispatch({ type: "formFieldChanged", patch });
   }
 
-  // buildConfig turns form state into the channel config.
-  //
-  // One rule, two kinds of values:
-  //   - masked values ("__masked__...") are sent back verbatim → the backend reads this as "field unchanged, keep the stored value"
-  //   - everything else is submitted as user input, where an empty string means "clear this field"
-  //
-  // Credential fields get no special treatment (no "skip when empty") because that would make it **impossible** to clear
-  // a mis-set key — no action in the UI could express "I want this gone". Under the current rule,
-  // emptying the input equals clearing the field: one unambiguous, user-controlled semantic.
-  // Masked values never appear in inputs (see ConfigField), so "text in the box" always means
-  // "the user typed it".
+  // buildConfig turns form state into the channel config. Values are plaintext, an empty
+  // string means "clear this field". Legacy masked placeholders ("__masked__...") are sent
+  // back verbatim so the backend keeps the stored value.
   function buildConfig(): Record<string, unknown> {
     const defs = CHANNEL_FIELDS[form.kind] ?? [];
     const out: Record<string, unknown> = {};

@@ -20,13 +20,13 @@ import (
 // whatever follows the global proxy follows the pool, and nothing else does.
 // Setting the global proxy by hand in Settings deactivates the pool.
 //
-// An address is never returned: reads give maskedSecret and address_set. On
-// update, an address that is absent or masked keeps the stored one.
+// Reads return the address in plaintext alongside address_set. On update, an
+// address that is absent or a masked placeholder keeps the stored one.
 
 type proxyPoolDTO struct {
 	ID             int64      `json:"id"`
 	Label          string     `json:"label"`
-	Address        string     `json:"address"` // maskedSecret, never the address
+	Address        string     `json:"address"` // plaintext, credentials included
 	AddressSet     bool       `json:"address_set"`
 	Enabled        bool       `json:"enabled"`
 	Active         bool       `json:"active"`

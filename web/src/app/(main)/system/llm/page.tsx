@@ -352,7 +352,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     model: profile?.model ?? "",
     baseUrl: profile?.base_url ?? "",
     proxy: profile?.proxy ?? "",
-    apiKey: "",
+    apiKey: profile?.api_key ?? "",
     rps: String(profile?.rate_per_second ?? 0),
     rpm: String(profile?.rate_per_minute ?? 0),
     cw: String(profile?.context_window_k ?? 0),
@@ -372,7 +372,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     ...profileAffinityModes(profile),
     sessionHeaderKey: profile?.session_header_key ?? "",
     userAgent: profile?.user_agent ?? "",
-    customHeaders: "",
+    customHeaders: profile?.custom_headers ?? "",
     clearCustomHeaders: false,
     retry: profile?.retry ?? ZERO_OVERRIDE,
   };
@@ -893,11 +893,11 @@ function ProfileSheet({
             <Label htmlFor="p-api-key">{keyLabel}</Label>
             <Input
               id="p-api-key"
-              type="password"
+              type="text"
               placeholder={keyPlaceholder}
               value={apiKey}
               onChange={(e) => setField({ apiKey: e.target.value })}
-              // A masked field with no autocomplete hint looks like this site's
+              // An API-key field with no autocomplete hint looks like this site's
               // login password: password managers fill it and Save persists the
               // wrong secret over the stored key. new-password keeps them out.
               autoComplete="new-password"
@@ -1281,7 +1281,7 @@ export default function LLMPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 pl-5.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                      {p.api_key_hint && <span>{p.api_key_hint}</span>}
+                      {(p.api_key || p.api_key_hint) && <span>{p.api_key || p.api_key_hint}</span>}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}
                       {p.reasoning_effort && (

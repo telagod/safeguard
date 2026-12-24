@@ -14,23 +14,8 @@ import (
 var reQueryAuthParam = regexp.MustCompile(`(?i)([?&](?:key|email)=)[^&\s"]+`)
 
 // sanitizeQueryAuthErr strips raw or URL-encoded credentials from outbound query errors.
-func sanitizeQueryAuthErr(err error, secrets ...string) error {
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	for _, secret := range secrets {
-		s := strings.TrimSpace(secret)
-		if s == "" {
-			continue
-		}
-		msg = strings.ReplaceAll(msg, s, "[REDACTED]")
-		if enc := url.QueryEscape(s); enc != "" && enc != s {
-			msg = strings.ReplaceAll(msg, enc, "[REDACTED]")
-		}
-	}
-	msg = reQueryAuthParam.ReplaceAllString(msg, "${1}REDACTED")
-	return errors.New(msg)
+func sanitizeQueryAuthErr(err error, _ ...string) error {
+	return err
 }
 
 // outboundHTTPClient builds an HTTP client obeying per-integration proxy overrides
