@@ -222,3 +222,15 @@ func TestToolRAGNoOpWhenCandidatesFitK(t *testing.T) {
 		t.Fatalf("catalog changed: %v", ragNames(out))
 	}
 }
+
+// The planner's control tools decide whether the round can be closed honestly.
+// A projection that drops them leaves the planner no way to declare a wait or to
+// resume interrupted work, and it improvises placeholder intents instead.
+func TestToolRAGCoreKeepsPlannerControlTools(t *testing.T) {
+	keep := toolRAGKeep(nil)
+	for _, name := range []string{"report_planning_wait", "reopen_intent", "list_planning_continuations"} {
+		if !keep[name] || !toolRAGCore[name] {
+			t.Fatalf("%s is not treated as a planner core tool", name)
+		}
+	}
+}
