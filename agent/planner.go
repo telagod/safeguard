@@ -855,7 +855,15 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// direction). Tell the planner explicitly and force it to add new directions
 		// this round, rather than spinning a round after only reviewing running intents.
 		if active, err := ts.HasRunnableOrRunningIntent(); err == nil && !active {
-			lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. Dispatch useful non-duplicate authorized work or call report_planning_wait with real prerequisites; prove_goal is reserved for goals actually met:"
+			// Nothing is runnable now: either exploration stalled, or a scheduled /
+			// paused direction is simply not due yet. Announcing "no direction is
+			// queued, exploration has stalled" while future work waits makes the
+			// planner dispatch placeholders on top of a planned wait.
+			if waiting, werr := ts.HasActiveIntent(); werr == nil && waiting {
+				lead = "This round is a **scheduled patrol (heartbeat)** wake-up: no intent is runnable right now, but scheduled or paused work is waiting (see the situation). Do not duplicate it; call report_planning_wait with those intent IDs, or add a genuinely independent direction:"
+			} else {
+				lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. Dispatch useful non-duplicate authorized work or call report_planning_wait with real prerequisites; prove_goal is reserved for goals actually met:"
+			}
 		}
 	}
 	input := plannerRoundInputWithClock(appendCompactPlannerLead(lead, compactView), situational, renderPlannerTodos(opts.Todos.List(), env), goal, constraints, tc)
