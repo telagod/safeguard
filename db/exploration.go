@@ -457,8 +457,13 @@ SELECT count(*) FROM reclaimed`
 // The worker resumes from its prior LLM transcript instead of restarting from scratch.
 // done/open/running are left untouched. Returns whether a row changed. Used by "rerun".
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
+	// An auto-generated handoff describes the interrupted attempt ("cut off by
+	// budget; reopen_intent to resume"). It must not outlive the reopen, or the
+	// finished run would still present that stale verdict to the planner.
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL
+SET state='open', completed_at=NULL, blocked_reason=NULL,
+    payload=CASE WHEN payload->'handoff'->>'auto_generated'='true' AND payload ? 'handoff'
+                 THEN payload - 'handoff' ELSE payload END
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
 	if err != nil {

@@ -448,6 +448,13 @@ func TestReopenIntentResumesInterruptedIntent(t *testing.T) {
 	if err := s.SetIntentState(ref, "exhausted"); err != nil {
 		t.Fatal(err)
 	}
+	// An auto-generated budget-cut handoff must not survive the reopen, or the
+	// finished run would still report the interrupted verdict to the planner.
+	if err := s.MergeNodePayload(ref, map[string]any{"handoff": map[string]any{
+		"outcome": "clean", "summary_1line": "cut off by its run budget", "auto_generated": true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	ts := NewToolSet(s, "planner")
 	steered := int64(0)
 	ts.reopenIntentSteer = func(id int64, msg string) error {
@@ -464,6 +471,9 @@ func TestReopenIntentResumesInterruptedIntent(t *testing.T) {
 	}
 	if steered != ref {
 		t.Fatalf("instruction was not queued for the resumed intent: %d", steered)
+	}
+	if p, _ := s.GetNode(ref); p == nil || string(p.Payload) == "" || strings.Contains(string(p.Payload), "auto_generated") {
+		t.Fatalf("stale auto handoff survived the reopen: %s", p.Payload)
 	}
 	// A completed intent cannot be reopened (its work is not unfinished).
 	doneRef, err := s.AddIntent(map[string]any{"summary": "finished direction"}, 0, nil, "planner")
