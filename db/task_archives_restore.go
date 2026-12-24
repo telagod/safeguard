@@ -492,6 +492,12 @@ var archiveDefaults = map[string]map[string]string{
 		"funnel_reason":        `""`,
 		"verifier_key":         `""`,
 		"value_tier":           `""`,
+		"result_kind":          `""`,
+		"result_key":           `""`,
+		"result_meta":          `{}`,
+		"result_note":          `""`,
+		"result_tags":          `[]`,
+		"result_marked_by":     `""`,
 	},
 }
 

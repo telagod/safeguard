@@ -1140,6 +1140,9 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/loot/sweep", perm.Authenticated, s.lootSweepHandler)
 	s.handle(mux, "GET /api/briefings/cards", perm.Authenticated, s.briefingCardsHandler)
 	s.handle(mux, "POST /api/briefings/curate", perm.Authenticated, s.briefingCurateHandler)
+	// Unified Results workbench: one result record is one findings row.
+	s.handle(mux, "GET /api/results", perm.Authenticated, s.listResultsHandler)
+	s.handle(mux, "PATCH /api/results/{id}", perm.Authenticated, s.patchResultHandler)
 	s.handle(mux, "GET /api/funnels/stats", perm.Authenticated, s.funnelStatsHandler)
 	s.handle(mux, "GET /api/funnels/runs", perm.Authenticated, s.funnelRunsHandler)
 	s.handle(mux, "POST /api/funnels/sweep", perm.Authenticated, s.funnelSweepHandler)

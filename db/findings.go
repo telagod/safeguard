@@ -132,16 +132,30 @@ func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary
 		nid = &nodeID
 	}
 	fcat := DeriveFindingCategory(vulnclass, name, summary)
+	kind := DeriveResultKind(vulnclass, fcat)
 	var id int64
-	err := d.QueryRow(
-		`INSERT INTO findings (task_id, node_id, vulnclass, finding_category, name, severity, summary, evidence, worker, asset_ids)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-		tid, nid, vulnclass, fcat, name, severity, summary, evidence, worker, string(aidsJSON),
-	).Scan(&id)
-	if err == nil {
-		d.InvalidateLootFunnelCache()
+	// Legacy paths have no agent-supplied dedup key; the row's own id is the
+	// stable fallback key, assigned right after insert in the same transaction.
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
 	}
-	return id, err
+	defer tx.Rollback()
+	if err = tx.QueryRow(
+		`INSERT INTO findings (task_id, node_id, vulnclass, finding_category, name, severity, summary, evidence, worker, asset_ids, result_kind, result_key)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, '') RETURNING id`,
+		tid, nid, vulnclass, fcat, name, severity, summary, evidence, worker, string(aidsJSON), kind,
+	).Scan(&id); err != nil {
+		return 0, err
+	}
+	if _, err = tx.Exec(`UPDATE findings SET result_key = 'finding:' || id WHERE id = $1`, id); err != nil {
+		return 0, err
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, err
+	}
+	d.InvalidateLootFunnelCache()
+	return id, nil
 }
 
 // findingSelectCols is the column list (with task_description join) every finding
