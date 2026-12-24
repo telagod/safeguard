@@ -441,6 +441,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		} else if fc > 0 || cc > 0 {
 			log.Printf("[taxonomy] sanitized %d finding(s) and %d coverage row(s) into built-in V3 taxonomy", fc, cc)
 		}
+		if _, rerr := m.pg.RestoreMaskedSecretsOnce(); rerr != nil {
+			log.Printf("[secrets] plaintext restore warning: %v", rerr)
+		}
 		s.initVerificationFunnel()
 		s.reorganizeLivingBriefingsOnce()
 	}
@@ -1929,7 +1932,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if isMaskedSecret(req.Proxy) { // getLLM returns the proxy masked: keep the current one
+	if isMaskedSecret(req.Proxy) { // a masked placeholder keeps the current proxy
 		s.cfgMu.Lock()
 		req.Proxy = s.llmCfg.Proxy
 		s.cfgMu.Unlock()
@@ -2040,7 +2043,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			stored = p
 		}
 	}
-	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: test with the stored one
+	if isMaskedSecret(req.Proxy) { // a masked placeholder tests with the stored proxy
 		req.Proxy = ""
 		if stored == nil {
 			s.cfgMu.Lock()

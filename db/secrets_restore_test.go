@@ -1,0 +1,166 @@
+package db
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRestoreMaskedSecretsOnceRewritesLegacyAbbreviations(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const flag = "secret_plaintext_restore_v1"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
+	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+
+	tk, err := d.CreateTaskWithOptions("secrets restore test", "restore masked secrets", TaskCreateOptions{
+		EngagementMode: ModeHunt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM capability_handles WHERE task_id=$1`, tk.ID)
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+	})
+
+	openaiKey := "sk-proj-TestRestoreOpenAIKey1234567890"
+	azureKey := "0123456a7819abcdef0123456789cdef"
+	fid, err := d.AddFinding(tk.ID, 0, "secret_leak", "Masked key", "high",
+		"OpenAI key sk-proj-…7890 and Azure key 0123456a…cdef", "evidence: "+openaiKey+" and "+azureKey, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := d.UpsertCapabilityHandle(CapabilityHandleInput{
+		TaskID:          &tk.ID,
+		SourceFindingID: &fid,
+		Kind:            "api_key",
+		Label:           "OpenAI key sk-proj-…7890",
+		SecretPlain:     openaiKey,
+		Capabilities:    map[string]any{"verify_cmd": `curl -H "Authorization: Bearer <sk-proj-…7890>"`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated, err := d.RestoreMaskedSecretsOnce()
+	if err != nil {
+		t.Fatalf("RestoreMaskedSecretsOnce: %v", err)
+	}
+	if updated == 0 {
+		t.Fatal("expected restored rows")
+	}
+
+	f, err := d.GetFinding(fid)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v", err)
+	}
+	if !strings.Contains(f.Summary, openaiKey) || !strings.Contains(f.Summary, azureKey) || strings.Contains(f.Summary, "…") {
+		t.Errorf("finding summary not restored: %q", f.Summary)
+	}
+	if !strings.Contains(f.Evidence, openaiKey) || !strings.Contains(f.Evidence, azureKey) {
+		t.Errorf("finding evidence lost plaintext: %q", f.Evidence)
+	}
+	got, err := d.ListCapabilityHandles(tk.ID, false)
+	if err != nil || len(got) == 0 {
+		t.Fatalf("ListCapabilityHandles: %v", err)
+	}
+	if got[0].ID != h.ID || strings.Contains(got[0].Label, "…") || !strings.Contains(got[0].Label, openaiKey) {
+		t.Errorf("handle label not restored: %q", got[0].Label)
+	}
+	if cmd, _ := got[0].Capabilities["verify_cmd"].(string); !strings.Contains(cmd, openaiKey) || strings.Contains(cmd, "…") {
+		t.Errorf("handle capabilities not restored: %q", cmd)
+	}
+
+	if again, err := d.RestoreMaskedSecretsOnce(); err != nil || again != 0 {
+		t.Errorf("second run = (%d, %v), want (0, nil)", again, err)
+	}
+	if v, _, _ := d.GetSetting(flag); v != "true" {
+		t.Errorf("flag = %q, want true", v)
+	}
+}
+
+func TestRestoreMaskedSecretsOnceRecoversFullKeyFromActivity(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const flag = "secret_plaintext_restore_v1"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
+	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+
+	tk, err := d.CreateTaskWithOptions("secrets restore logs", "restore logs", TaskCreateOptions{EngagementMode: ModeHunt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+	})
+	fullKey := "sk-proj-TestRestoreFromLogsKey1234567890"
+	fid, err := d.AddFinding(tk.ID, 0, "secret_leak", "From logs", "high",
+		"key sk-proj-TestRest…7890", "no full key here", "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logID int64
+	if err := d.QueryRow(`INSERT INTO server_logs(level, tag, text) VALUES ('info', 'test', $1) RETURNING id`, "[tool] output = "+fullKey).Scan(&logID); err != nil {
+		t.Fatalf("insert server_log: %v", err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM server_logs WHERE id=$1`, logID) })
+
+	if _, err := d.RestoreMaskedSecretsOnce(); err != nil {
+		t.Fatalf("RestoreMaskedSecretsOnce: %v", err)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v", err)
+	}
+	if !strings.Contains(f.Summary, fullKey) || strings.Contains(f.Summary, "…") {
+		t.Errorf("summary not restored from logs: %q", f.Summary)
+	}
+}
+
+func TestRestoreMaskedSecretsOnceStarsAndPrefixFallback(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const flag = "secret_plaintext_restore_v1"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
+	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+
+	tk, err := d.CreateTaskWithOptions("secrets restore stars", "restore stars", TaskCreateOptions{EngagementMode: ModeHunt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+	})
+
+	key := "sk-proj-TestRestoreStarsKey1234567890"
+	fid, err := d.AddFinding(tk.ID, 0, "secret_leak", "Stars", "high",
+		"stars sk-proj-****7890 and prefix sk-proj-TestRest…", "full: "+key, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreMaskedSecretsOnce(); err != nil {
+		t.Fatalf("RestoreMaskedSecretsOnce: %v", err)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v", err)
+	}
+	if strings.Contains(f.Summary, "…") || strings.Contains(f.Summary, "****") || strings.Count(f.Summary, key) != 2 {
+		t.Errorf("stars/prefix fallback summary = %q", f.Summary)
+	}
+}

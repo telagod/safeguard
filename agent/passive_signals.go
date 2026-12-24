@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -151,25 +150,6 @@ func cleanPassiveLine(s string, maxLen int) string {
 	return out.String()
 }
 
-var (
-	passiveRedactTokenRes = []*regexp.Regexp{
-		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`),
-		regexp.MustCompile(`\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z_-]{12,}\b|\bsk-[A-Za-z0-9_-]{16,}\b`),
-		regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`),
-		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
-		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
-		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`),
-		regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
-	}
-	passiveRedactKVRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
-)
-
-func redactPassiveText(s string) string {
-	return s
-}
-
 // RenderPassiveSignals formats high- and medium-severity passive traffic leads
 // inside a fresh untrusted data envelope, matching the planner prompt block.
 func RenderPassiveSignals(signals []PassiveSignalSummary) string {
@@ -223,7 +203,7 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		if sample != "" {
 			parts = append(parts, "exchange="+sample)
 		}
-		lines = append(lines, redactPassiveText("- "+strings.Join(parts, " | ")))
+		lines = append(lines, "- "+strings.Join(parts, " | "))
 	}
 	if len(lines) == 0 {
 		return ""

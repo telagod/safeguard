@@ -1694,7 +1694,9 @@ func applyKeyVerificationOverride(
 	if resp := strings.TrimSpace(kv.ActualResponse); resp != "" {
 		outResp = resp
 	}
-	if cmd := strings.TrimSpace(kv.VerifyCmd); cmd != "" {
+	// Legacy verifier runs stored a masked verify_cmd (<fe4893…fa09>); prefer
+	// the deterministic command built from the full plaintext secret.
+	if cmd := strings.TrimSpace(kv.VerifyCmd); cmd != "" && !LooksMaskedSecretText(cmd) {
 		outCmd = cmd
 	}
 	if ms := firstNonEmptyLootStr(kv.ModelsSummary, kv.BillingTier, kv.ActualConcurrency); ms != "" {
@@ -1706,6 +1708,18 @@ func applyKeyVerificationOverride(
 }
 
 var httpStatusCodeRe = regexp.MustCompile(`\bHTTP\s+(\d{3})\b`)
+
+// LooksMaskedSecretText reports whether s carries a legacy masked-credential
+// marker (an abbreviated secret such as "<fe4893…fa09>", "sk-proj-…EgQA",
+// "****", "__masked__" or "[REDACTED]").
+func LooksMaskedSecretText(s string) bool {
+	if strings.Contains(s, "****") || strings.Contains(s, "__masked__") || strings.Contains(s, "[REDACTED]") {
+		return true
+	}
+	return maskedAbbrevRe.MatchString(s)
+}
+
+var maskedAbbrevRe = regexp.MustCompile(`<[^<>\s]+(?:…|\.\.\.)[^<>\s]+>|\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[baprs]|AIza|ya29)[A-Za-z0-9_.-]*…[A-Za-z0-9_.-]+\b|\b[0-9a-fA-F]{6,}…[0-9a-fA-F]{2,}\b`)
 
 // RecordLootKeyVerification atomically persists per-key verification metadata
 // into findings.intel_meta["key_verifications"][rec.KeyID], reconciles overall

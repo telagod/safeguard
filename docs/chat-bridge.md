@@ -109,11 +109,11 @@ receive what agents write about the destination.
   removed from the user list.
 - **No inbound port.** The bot uses long polling (`getUpdates`) over outbound HTTPS.
 - **The token is a secret.** It is encrypted at rest with `keys/secret.key` like other stored
-  secrets, shown in plaintext in the UI and API, and never written to logs or error messages (errors keep
-  only the scheme and host of the API address). Changing the API address requires entering the
-  token again, so a stored token is never sent to a new host. The API address must use `https`:
-  the token travels in the URL path, and the replies are the updates the bot acts on. Plain `http`
-  is accepted only with `SAFEGUARD_NOTIFY_ALLOW_LOCAL=1`, for a local test server.
+  secrets and shown in plaintext in the UI and API. Transport errors include the request URL, so
+  the bot token may appear in the API error text and logs. Changing the API address requires the
+  token in the same request (an empty or masked token is refused). The API address must use
+  `https`: the token travels in the URL path, and the replies are the updates the bot acts on.
+  Plain `http` is accepted only with `SAFEGUARD_NOTIFY_ALLOW_LOCAL=1`, for a local test server.
 - **Same network guard as notifications.** Calls refuse loopback and link-local addresses (including
   cloud metadata) unless `SAFEGUARD_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect.
 - **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a

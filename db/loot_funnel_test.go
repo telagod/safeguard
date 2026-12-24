@@ -8,6 +8,30 @@ import (
 	"github.com/telagod/safeguard/verifier"
 )
 
+func TestLooksMaskedSecretText(t *testing.T) {
+	for _, s := range []string{
+		`curl -H "api-key: <fe4893…fa09>"`,
+		`curl -H "Authorization: Bearer sk-proj-…EgQA"`,
+		`curl -H "Authorization: Bearer sk-pro…EgQA"`,
+		`curl -H "Authorization: Bearer ****"`,
+		`curl -H "api-key: __masked__"`,
+		`curl -H "api-key: [REDACTED]"`,
+		`curl -H "api-key: feb92969…db05"`,
+	} {
+		if !LooksMaskedSecretText(s) {
+			t.Errorf("LooksMaskedSecretText(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{
+		`curl -sS https://api.openai.com/v1/models -H "Authorization: Bearer sk-proj-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"`,
+		`curl -sS https://api.openai.com/v1/chat/completions`,
+	} {
+		if LooksMaskedSecretText(s) {
+			t.Errorf("LooksMaskedSecretText(%q) = true, want false", s)
+		}
+	}
+}
+
 func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

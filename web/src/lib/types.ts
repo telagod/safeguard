@@ -2830,7 +2830,7 @@ export interface ChatBridge {
   kind: string;
   configured: boolean;
   enabled: boolean;
-  // Masked: credential fields come back as "__masked__…"; sending them back unchanged keeps the stored value.
+  // Plaintext credentials; sending a legacy "__masked__…" placeholder back unchanged keeps the stored value.
   config: Record<string, unknown>;
   allowed_chats: string[];
   allowed_users: string[];

@@ -57,8 +57,8 @@ type telegramTransport struct{}
 
 func (telegramTransport) Kind() string { return KindTelegram }
 
-// The bot token is the whole credential. base_url decides where it is sent, so
-// changing base_url requires entering the token again.
+// The bot token is the whole credential. base_url decides where it is sent, so a
+// base_url change must carry the token (the API refuses an empty or masked one).
 func (telegramTransport) SecretKeys() []string      { return []string{"bot_token"} }
 func (telegramTransport) DestinationKeys() []string { return []string{"base_url"} }
 
@@ -278,8 +278,8 @@ func (t telegramTransport) AnswerCallback(ctx context.Context, cfg map[string]an
 	return t.call(ctx, cfg, "answerCallbackQuery", body, nil)
 }
 
-// call performs one Bot API method. Every error it returns is safe to log and
-// to show in the UI: it never contains the request URL, and so never the token.
+// call performs one Bot API method. Errors include the transport error text
+// (which may name the request URL, including the token path) for troubleshooting.
 func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method string, payload, result any) error {
 	if err := t.Validate(cfg); err != nil {
 		return err

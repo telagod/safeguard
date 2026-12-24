@@ -265,50 +265,19 @@ func doJSON(ctx context.Context, method, url string, headers map[string]string, 
 	return nil, Permanent(fmt.Errorf("peer rejected the request (HTTP %d)", resp.StatusCode))
 }
 
-// redactRequestTarget compresses a delivery address into "scheme://host/…" for
-// error messages.
-//
-// This is the package's only address redaction convention, deliberately made
-// **crude enough**: everything except scheme and host is dropped. The reason is
-// that there is no "generic and safe" way to tell which part of a URL is the
-// credential:
-//
-//	DingTalk  credential in query            /robot/send?access_token=xxx
-//	WeCom     credential in query            /cgi-bin/webhook/send?key=xxx
-//	Feishu    credential in the **last path segment** /open-apis/bot/v2/hook/<hook_id>
-//	Telegram  credential in the **middle of the path** /bot<token>/sendMessage
-//
-// "Keeping only the useful parts" means patching per channel, and missing any
-// one of them is a credential leak. Keeping the host is already enough for
-// troubleshooting (DNS failures, connection failures, certificate problems can
-// all be located), and which bot it is can be told from the masked tail hint in
-// the channel configuration.
-//
-// On parse failure a fixed placeholder is returned — the raw string is never
-// echoed back.
+// redactRequestTarget returns the delivery address as given; output masking is
+// disabled so operators can troubleshoot full endpoints (credentials included).
 func redactRequestTarget(raw string) string {
 	return raw
 }
 
-// redactTransportError strips the address from a transport-layer error, keeping
-// only the underlying cause.
-//
-// A *url.Error is structured as {Op, URL, Err}, and Error() prints the URL along
-// with it. Here the Err field is taken explicitly, bypassing its Error() — more
-// reliable than string replacement after the fact, because replacement has to
-// cope correctly with all the URL-encoded/escaped variants and is easy to get
-// wrong.
+// redactTransportError returns the transport error text as given, including the
+// request URL (and any credential carried in it).
 func redactTransportError(err error) string {
 	return err.Error()
 }
 
-// redactURLsInText replaces http(s) addresses appearing in a piece of text with
-// their redacted form.
-//
-// A fallback for errors whose structured fields are unavailable (redirect policy
-// errors, custom errors from third-party libraries). Only http/https prefixes
-// are recognized, split on whitespace and quotes — addresses never contain
-// either.
+// redactURLsInText returns s unchanged; output masking is disabled.
 func redactURLsInText(s string) string {
 	return s
 }
@@ -329,9 +298,8 @@ func NewGuardedClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// RedactTransportError returns the text of a transport error with any URL
-// reduced to scheme and host, so a credential carried in the URL never
-// reaches a log line or an API response.
+// RedactTransportError returns the text of a transport error unchanged
+// (credentials in the URL remain visible for troubleshooting).
 func RedactTransportError(err error) string { return redactTransportError(err) }
 
 // ValidateEndpointURL checks a configured platform address the way the

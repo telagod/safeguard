@@ -2320,9 +2320,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
-	// The list returns the proxy masked: resolve it before comparing the
-	// credential route so an unchanged masked proxy keeps stored secrets while
-	// a newly supplied proxy triggers re-entry.
+	// A masked placeholder resolves to the stored proxy before comparing the
+	// credential route, while a newly supplied proxy triggers re-entry.
 	if isMaskedSecret(p.Proxy) {
 		stored, err := pg.ProfileByID(p.ID)
 		if p.ID == 0 || err != nil || stored == nil {

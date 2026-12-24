@@ -7,15 +7,12 @@ import (
 	"github.com/telagod/safeguard/notify"
 )
 
-// The masking convention is the one the notification channels use, so the UI
-// handles both forms the same way: a credential is echoed as
-// notify.MaskedPrefix plus its last characters, sending the masked value back
-// unchanged keeps the stored secret, and an empty string clears the field.
+// Config is returned in plaintext. A client that still echoes a masked value
+// (notify.MaskedPrefix) back unchanged keeps the stored secret, and an empty
+// string clears the field.
 
-// MaskConfig returns a copy of cfg with the transport's credential fields
-// masked. An unknown kind yields an empty map rather than the raw config.
-// MaskConfig returns a copy of cfg with credentials in plaintext. The name is
-// kept for compatibility with callers; output masking is disabled.
+// MaskConfig returns a copy of cfg with credentials in plaintext. An unknown
+// kind yields an empty map; the name is kept for compatibility.
 func MaskConfig(kind string, cfg map[string]any) map[string]any {
 	if _, ok := Get(kind); !ok {
 		return map[string]any{}

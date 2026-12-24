@@ -695,7 +695,7 @@ func mergeBriefingLootWithDeterministic(items []db.VerifiedLootItem, detLoot []d
 			if v := strings.TrimSpace(match.VerifyProof); v != "" {
 				it.VerifyProof = v
 			}
-			if v := strings.TrimSpace(match.VerifyCmd); v != "" && !strings.Contains(v, "****") {
+			if v := strings.TrimSpace(match.VerifyCmd); v != "" && !db.LooksMaskedSecretText(v) {
 				it.VerifyCmd = v
 			}
 		}

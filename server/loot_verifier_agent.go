@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -412,9 +411,35 @@ func (s *Server) upgradeLootVerifierPromptV2() error {
 	return s.m.pg.SetSetting(flag, "true")
 }
 
+// upgradeLootVerifierPromptPlaintextV3 replaces the previously seeded prompt
+// that asked for "NO raw Authorization/key echoes" with the plaintext version.
+func (s *Server) upgradeLootVerifierPromptPlaintextV3() error {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return nil
+	}
+	const flag = "loot_verifier_prompt_plaintext_v3"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return nil
+	}
+	ag, err := s.m.pg.GetAgentByKey(db.LootVerifierAgentKey)
+	if err != nil || ag == nil {
+		return err
+	}
+	cur, err := s.m.pg.CurrentPrompt(ag.ID)
+	if err == nil && strings.Contains(cur, "NO raw Authorization/key echoes") {
+		if _, err := s.m.pg.SavePrompt(ag.ID, agent.LootVerifierDefaultPrompt, "upgrade built-in loot verifier prompt to plaintext credentials", "system"); err != nil {
+			return err
+		}
+	}
+	return s.m.pg.SetSetting(flag, "true")
+}
+
 func (s *Server) seedLootVerifierAgent() error {
 	if err := s.upgradeLootVerifierPromptV2(); err != nil {
 		log.Printf("[loot-verifier] prompt upgrade warning: %v", err)
+	}
+	if err := s.upgradeLootVerifierPromptPlaintextV3(); err != nil {
+		log.Printf("[loot-verifier] plaintext prompt upgrade warning: %v", err)
 	}
 	for _, t := range s.lootVerifierTools() {
 		schema, _ := json.Marshal(t.InputSchema())
@@ -814,37 +839,6 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				}
 				wg.Wait()
 
-				// Redact secret header values (plus bare tokens without scheme prefixes) and
-				// sensitive query params if an error message or body echoed them.
-				var secretsToMask []string
-				for k, v := range a.Headers {
-					low := strings.ToLower(k)
-					if strings.Contains(low, "auth") || strings.Contains(low, "key") || strings.Contains(low, "token") {
-						trimmed := strings.TrimSpace(v)
-						if trimmed != "" {
-							secretsToMask = append(secretsToMask, trimmed)
-						}
-						lowVal := strings.ToLower(trimmed)
-						for _, prefix := range []string{"bearer ", "basic ", "token ", "apikey ", "key "} {
-							if strings.HasPrefix(lowVal, prefix) {
-								bare := strings.TrimSpace(trimmed[len(prefix):])
-								if len(bare) >= 8 {
-									secretsToMask = append(secretsToMask, bare)
-								}
-								break
-							}
-						}
-					}
-				}
-				if pu, perr := url.Parse(rawURL); perr == nil {
-					for qk, qvs := range pu.Query() {
-						low := strings.ToLower(qk)
-						if low == "key" || strings.Contains(low, "token") || strings.Contains(low, "secret") || strings.Contains(low, "sig") {
-							secretsToMask = append(secretsToMask, qvs...)
-						}
-					}
-				}
-
 				statusCounts := map[string]int{}
 				succeeded := 0
 				rateLimited := 0
@@ -861,7 +855,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					if sp.err != nil {
 						statusCounts["error"]++
 						if len(errMsgs) < 2 {
-							errMsgs = append(errMsgs, redactHeaderValues(sp.err.Error(), secretsToMask))
+							errMsgs = append(errMsgs, sp.err.Error())
 						}
 						continue
 					}
@@ -883,8 +877,8 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				}
 
 				avgDur := totalDur / int64(conc)
-				excerpt := redactHeaderValues(truncateLootProbeStr(chosenSample.body, 500), secretsToMask)
-				reqSummary := fmt.Sprintf("%s %s", method, sanitizeURLForSummary(rawURL))
+				excerpt := truncateLootProbeStr(chosenSample.body, 500)
+				reqSummary := fmt.Sprintf("%s %s", method, strings.TrimSpace(rawURL))
 				if chosenSample.status > 0 {
 					reqSummary = fmt.Sprintf("%s -> HTTP %d", reqSummary, chosenSample.status)
 				}
@@ -947,10 +941,6 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				if a.FindingID <= 0 {
 					return actool.Errorf("finding_id must be positive"), nil
 				}
-				var maskVals []string
-				if strings.TrimSpace(a.SecretPlain) != "" {
-					maskVals = append(maskVals, a.SecretPlain)
-				}
 				if strings.TrimSpace(a.SecretSHA16) == "" && strings.TrimSpace(a.SecretPlain) != "" {
 					a.SecretSHA16 = verifier.SecretSHA16(a.SecretPlain)
 				}
@@ -1001,12 +991,12 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					Origin:            origin,
 					Liveness:          strings.ToLower(strings.TrimSpace(a.Liveness)),
 					ValueTier:         strings.ToUpper(strings.TrimSpace(a.ValueTier)),
-					BillingTier:       redactHeaderValues(a.BillingTier, maskVals),
+					BillingTier:       a.BillingTier,
 					ActualConcurrency: a.ActualConcurrency,
-					ActualRequest:     sanitizeURLQuerySecrets(redactHeaderValues(a.ActualRequest, maskVals)),
-					ActualResponse:    redactHeaderValues(a.ActualResponse, maskVals),
+					ActualRequest:     a.ActualRequest,
+					ActualResponse:    a.ActualResponse,
 					VerifyCmd:         a.VerifyCmd,
-					ModelsSummary:     redactHeaderValues(a.ModelsSummary, maskVals),
+					ModelsSummary:     a.ModelsSummary,
 					VerifiedBy:        "agent",
 					ConversationID:    convID,
 				}
@@ -1136,16 +1126,4 @@ func truncateLootProbeStr(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[:maxRunes]) + "…"
-}
-
-func redactHeaderValues(s string, _ []string) string {
-	return s
-}
-
-func sanitizeURLForSummary(rawURL string) string {
-	return strings.TrimSpace(rawURL)
-}
-
-func sanitizeURLQuerySecrets(s string) string {
-	return s
 }

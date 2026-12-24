@@ -35,7 +35,7 @@ func TestReorganizeLivingBriefingsOnceFiltersStoredLoot(t *testing.T) {
 		_, _ = m.pg.Exec(`DELETE FROM verification_runs WHERE task_id=$1`, tid)
 		_, _ = m.pg.DeleteFindingsByTask(tid)
 		_ = m.pg.DeleteTask(tid)
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='living_briefings_reorg_v3'`)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='living_briefings_reorg_v4'`)
 	})
 
 	officialKey := "sk-proj-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"
@@ -74,7 +74,7 @@ func TestReorganizeLivingBriefingsOnceFiltersStoredLoot(t *testing.T) {
 	t.Cleanup(cancel)
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
 	// New() may have run the reorg before the fixture; force one deterministic run now.
-	_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='living_briefings_reorg_v3'`)
+	_, _ = m.pg.Exec(`DELETE FROM settings WHERE key='living_briefings_reorg_v4'`)
 	s.reorganizeLivingBriefingsOnce()
 
 	got, err := m.pg.GetActionReport(reportID)
@@ -90,7 +90,7 @@ func TestReorganizeLivingBriefingsOnceFiltersStoredLoot(t *testing.T) {
 	if strings.Contains(got.BodyMD, gatewayKey) || !(strings.Contains(got.BodyMD, "Usable Loot") || strings.Contains(got.BodyMD, "可用战利品")) {
 		t.Fatalf("briefing body not regenerated cleanly:\n%s", got.BodyMD)
 	}
-	if v, _, _ := m.pg.GetSetting("living_briefings_reorg_v3"); v != "true" {
+	if v, _, _ := m.pg.GetSetting("living_briefings_reorg_v4"); v != "true" {
 		t.Fatalf("reorg flag not set: %q", v)
 	}
 }

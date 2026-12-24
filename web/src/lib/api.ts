@@ -1400,7 +1400,7 @@ export const api = {
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
   testShodan: (patch: { shodan_api_key?: string; shodan_proxy?: string }) =>
     post<import("@/lib/types").ShodanTestResult>(`/settings/shodan/test`, patch),
-  // Fetch a public endpoint through the given (or, when masked, the saved) global proxy. Saves nothing.
+  // Fetch a public endpoint through the given (or, for a masked placeholder, the saved) global proxy. Saves nothing.
   testGlobalProxy: (global_proxy: string) =>
     post<{ ok: boolean; error?: string; latency_ms?: number; ip?: string }>(`/settings/global-proxy/test`, {
       global_proxy,
@@ -1432,7 +1432,7 @@ export const api = {
     filter?: NotificationFilter;
     rate_per_min?: number;
   }) => post<{ id: number }>(`/notify/channels`, payload),
-  // PATCH semantics: submit only the fields to change. Passing a masked config value back as-is means "keep the current value".
+  // PATCH semantics: submit only the fields to change. Config is returned in plaintext; a masked placeholder echoes "keep the current value".
   notifyUpdateChannel: (
     id: number,
     payload: {
@@ -1489,8 +1489,8 @@ export const api = {
   notifyRetryDelivery: (id: number) => post<{ ok: boolean }>(`/notify/deliveries/${id}/retry`),
 
   // ---- Inbound chat bridge ----
-  // One bridge per chat app kind. PUT semantics: omitted fields keep their stored value, and a masked
-  // config value sent back as-is keeps the stored secret.
+  // One bridge per chat app kind. PUT semantics: omitted fields keep their stored value; config is
+  // plaintext, and a legacy masked value sent back as-is keeps the stored secret.
   chatBridges: () => get<ChatBridge[]>(`/chat-bridges`).then(arr),
   chatBridgeSave: (
     kind: string,

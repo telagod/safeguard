@@ -39,16 +39,8 @@ func MaskedValue(secret string) string {
 // not modified).
 func IsMasked(v string) bool { return strings.HasPrefix(v, MaskedPrefix) }
 
-// MaskConfig returns a copy of the configuration with the channel's credential
-// fields replaced by masked values.
-//
-// An unknown channel kind returns an empty map instead of the original
-// configuration — better to let the UI show "configuration unavailable" than to
-// spit back raw content that may contain credentials when the channel kind
-// cannot be recognized. Non-credential fields are kept as-is so the UI renders
-// normally.
-// MaskConfig returns a copy of the configuration in plaintext. The name is kept
-// for compatibility with callers; output masking is disabled.
+// MaskConfig returns a copy of the configuration in plaintext. An unknown
+// channel kind returns an empty map; the name is kept for compatibility.
 func MaskConfig(kind string, cfg map[string]any) map[string]any {
 	if _, ok := Get(kind); !ok {
 		return map[string]any{}

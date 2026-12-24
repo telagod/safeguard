@@ -243,8 +243,8 @@ func (s *Server) bridgeText(ctx context.Context, req chatbridge.Request) string 
 	}
 	log.Printf("%s user %s in chat %s sent a message to the main agent of task %s", chatBridgeLogTag(req.Kind), req.UserID, req.ChatID, t.ID)
 	if mode == "rule" {
-		// The rule handler answers with counts it wrote itself; it is still
-		// filtered like any reply, with the task's credentials masked.
+		// The rule handler answers with counts it wrote itself; it is still passed
+		// through SafeText like any reply (code blocks dropped, credentials plaintext).
 		return chatbridge.SafeText(ruleReply, s.bridgeTaskSecrets(t.ID), chatBridgeAnswerRunes)
 	}
 	return "Sent to the main agent of task #" + t.ID + ". Its answer will follow here."
@@ -291,8 +291,8 @@ func bridgeTurnEndReason(err error) string {
 	}
 }
 
-// bridgeTaskSecrets are the stored credentials of a task, masked in what the
-// bridge relays.
+// bridgeTaskSecrets are the stored credentials of a task, passed to SafeText
+// for compatibility (SafeText now keeps credentials in plaintext).
 func (s *Server) bridgeTaskSecrets(taskID string) []string {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil {
@@ -300,7 +300,7 @@ func (s *Server) bridgeTaskSecrets(taskID string) []string {
 	}
 	creds, err := s.m.PG().TaskCredentials(id)
 	if err != nil {
-		log.Printf("[chatbridge] read credentials of task %s to mask them: %v", taskID, err)
+		log.Printf("[chatbridge] read credentials of task %s: %v", taskID, err)
 		return nil
 	}
 	out := make([]string, 0, len(creds))

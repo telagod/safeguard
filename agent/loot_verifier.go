@@ -33,8 +33,8 @@ Follow this disciplined protocol strictly:
 
 5. **Capture Actual Request & Reproducible Command**:
    - Record **actual_request**: the real HTTP method, full endpoint URL, and observed HTTP status (e.g. "POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent -> HTTP 200").
-   - Record **actual_response**: concise key response fields/headers proving liveness & billing tier (NO raw Authorization/key echoes).
-   - Record **verify_cmd**: a single deterministic curl command operators can run directly to reproduce the result.
+   - Record **actual_response**: response fields/headers proving liveness & billing tier; keep any echoed credentials verbatim (plaintext, never masked).
+   - Record **verify_cmd**: a single deterministic curl command operators can run directly to reproduce the result, with the full plaintext credential.
 
 6. **Persist & Finish**:
    - MUST call **record_loot_verification** with the exact finding_id and secret_sha16 provided in the prompt before ending.
