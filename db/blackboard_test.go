@@ -185,3 +185,53 @@ func TestRotateSecretKeyIncludesCapabilityHandles(t *testing.T) {
 		t.Fatalf("post-rotation capability handle = %+v err=%v", got, err)
 	}
 }
+
+// A lead dispatched by an intent that ended blocked/stopped never ran to
+// completion: releasing it puts the lead back in the open queue so it can be
+// scheduled again, while a done intent keeps its lead closed.
+func TestReleaseLeadsForIntentReturnsToOpenQueue(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	tk, err := d.CreateTask("lead release", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.DeleteTask(tk.ID) }()
+	lead, err := d.InsertExplorationLead(ExplorationLeadInput{
+		TaskID: tk.ID, TargetURL: "https://lead.test/api", VulnClass: "broken_access_control",
+		Hypothesis: "lead for a blocked intent", EVScore: 80,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := d.Exploration(tk.ExplorationID).AddIntent(map[string]any{"summary": "carry the lead"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.MarkLeadDispatched(lead.ID, intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ReleaseLeadsForIntent(intent); err != nil {
+		t.Fatal(err)
+	}
+	open, err := d.ListExplorationLeads(tk.ID, "open", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].ID != lead.ID {
+		t.Fatalf("lead not returned to the open queue: %+v", open)
+	}
+	// A done intent settles its lead as done and keeps it there.
+	if err := d.MarkLeadDispatched(lead.ID, intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SettleLeadsForIntent(intent, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ = d.ListExplorationLeads(tk.ID, "open", 10); len(open) != 0 {
+		t.Fatalf("settled lead reappeared in the open queue: %+v", open)
+	}
+}

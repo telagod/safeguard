@@ -2005,6 +2005,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			}
 		}
 	}
+	// A blocked/stopped intent will not resume on its own (the planner must
+	// re-dispatch), so return its leads to the open queue instead of parking
+	// them as dispatched on an intent that never ran to completion.
+	if (state == "blocked" || state == "stopped") && e.m != nil && e.m.pg != nil {
+		if rerr := e.m.pg.ReleaseLeadsForIntent(intent.ID); rerr != nil {
+			log.Printf("[worker %s] task %s intent #%d lead release failed: %v", name, t.ID, intent.ID, rerr)
+		}
+	}
 	// Budget-cut (exhausted) runs get a non-negative auto handoff when the worker
 	// wrote none: the direction was interrupted, not proven dead.
 	if state == "exhausted" {

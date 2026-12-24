@@ -448,12 +448,28 @@ func TestReopenIntentResumesInterruptedIntent(t *testing.T) {
 	if err := s.SetIntentState(ref, "exhausted"); err != nil {
 		t.Fatal(err)
 	}
-	// An auto-generated budget-cut handoff must not survive the reopen, or the
-	// finished run would still report the interrupted verdict to the planner.
-	if err := s.MergeNodePayload(ref, map[string]any{"handoff": map[string]any{
-		"outcome": "clean", "summary_1line": "cut off by its run budget", "auto_generated": true,
-	}}); err != nil {
-		t.Fatal(err)
+	// Any handoff describes the attempt that just ended: a reopened intent is
+	// running again, so a surviving verdict would still be read as its current
+	// result by the planner's graph view.
+	for _, h := range []map[string]any{
+		{"outcome": "clean", "summary_1line": "cut off by its run budget", "auto_generated": true},
+		{"outcome": "dead_end", "summary_1line": "worker wrote this before the cutoff"},
+	} {
+		if err := s.MergeNodePayload(ref, map[string]any{"handoff": h}); err != nil {
+			t.Fatal(err)
+		}
+		r, rerr := NewToolSet(s, "planner").reopenIntent().Call(t.Context(),
+			json.RawMessage(`{"intent_id":`+jsonNumber(ref)+`}`), nil)
+		if rerr != nil || r.IsError {
+			t.Fatalf("reopen failed: err=%v res=%s", rerr, r.Flatten())
+		}
+		p, _ := s.GetNode(ref)
+		if p == nil || p.State != "open" || strings.Contains(string(p.Payload), `"handoff"`) {
+			t.Fatalf("stale handoff survived the reopen: %+v", p)
+		}
+		if err := s.SetIntentState(ref, "exhausted"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ts := NewToolSet(s, "planner")
 	steered := int64(0)
@@ -471,9 +487,6 @@ func TestReopenIntentResumesInterruptedIntent(t *testing.T) {
 	}
 	if steered != ref {
 		t.Fatalf("instruction was not queued for the resumed intent: %d", steered)
-	}
-	if p, _ := s.GetNode(ref); p == nil || string(p.Payload) == "" || strings.Contains(string(p.Payload), "auto_generated") {
-		t.Fatalf("stale auto handoff survived the reopen: %s", p.Payload)
 	}
 	// A completed intent cannot be reopened (its work is not unfinished).
 	doneRef, err := s.AddIntent(map[string]any{"summary": "finished direction"}, 0, nil, "planner")

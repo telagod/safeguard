@@ -420,6 +420,20 @@ func (d *DB) SettleLeadsForIntent(intentID int64, finalState string) error {
 	return err
 }
 
+// ReleaseLeadsForIntent returns a lead to the open queue when the intent that
+// carried it ended without finishing (blocked/stopped): the work never ran to
+// completion, so the lead must stay schedulable instead of being parked as
+// dispatched on an intent that will not resume automatically.
+func (d *DB) ReleaseLeadsForIntent(intentID int64) error {
+	if d == nil || d.DB == nil || intentID <= 0 {
+		return nil
+	}
+	_, err := d.Exec(`UPDATE exploration_leads
+   SET state='open', dispatched_intent_id=NULL
+ WHERE dispatched_intent_id=$1 AND state='dispatched'`, intentID)
+	return err
+}
+
 func (d *DB) DismissLeadsForSurface(taskID int64, surfaceKey, vulnclass string) error {
 	if d == nil || d.DB == nil || taskID <= 0 || strings.TrimSpace(surfaceKey) == "" {
 		return nil
