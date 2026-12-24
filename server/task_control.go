@@ -232,8 +232,20 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		}
 		out.Queued = lifecycle.Queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
+	case "confirm_initialization":
+		// An interrupted startup left goals written but unconfirmed, which blocks
+		// resume until a human reviews them. Release the hold, then resume (which
+		// takes concMu itself — do not hold it across the recursive call).
+		id, err := strconv.ParseInt(t.ID, 10, 64)
+		if err != nil {
+			return out, err
+		}
+		if err := s.m.pg.ConfirmReviewedInitialization(id); err != nil {
+			return out, fmt.Errorf("task initialization cannot be confirmed yet: %w", err)
+		}
+		return s.applyTaskControlWithCause(t, "resume", pauseCause)
 	default:
-		return out, fmt.Errorf("action must be pause|resume|resume_planning")
+		return out, fmt.Errorf("action must be pause|resume|resume_planning|confirm_initialization")
 	}
 	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
 	return out, nil

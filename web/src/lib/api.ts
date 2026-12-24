@@ -581,7 +581,7 @@ export const api = {
       llm_rotate: llmRotate,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
-  controlTask: (id: string, action: "pause" | "resume" | "resume_planning" | "recover") =>
+  controlTask: (id: string, action: "pause" | "resume" | "resume_planning" | "recover" | "confirm_initialization") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string; stop_error?: string }>(
       `/tasks/${id}/control`,
       { action },

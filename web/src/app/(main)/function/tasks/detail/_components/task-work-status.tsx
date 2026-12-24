@@ -36,9 +36,11 @@ export function TaskWorkRevision({ revision }: { revision?: string }) {
 export function TaskReviewGuidance({
   task,
   onReview,
+  onConfirmInitialization,
 }: {
   task: Task;
   onReview: (tab: "overview" | "sessions") => void;
+  onConfirmInitialization?: () => void;
 }) {
   const initialization = initializationMessage(task);
   const settlement = task.settlement_requires_review === true;
@@ -66,6 +68,11 @@ export function TaskReviewGuidance({
           {(task.initialization_requires_review === true || paused) && (
             <Button variant="link" size="xs" className="px-0 underline" onClick={() => onReview("overview")}>
               {t("Review goals")}
+            </Button>
+          )}
+          {task.initialization_requires_review === true && onConfirmInitialization && (
+            <Button variant="link" size="xs" className="px-0 underline" onClick={onConfirmInitialization}>
+              {t("Confirm goals and resume")}
             </Button>
           )}
         </div>

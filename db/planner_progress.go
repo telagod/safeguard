@@ -144,8 +144,26 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 	}
 	return s.db.CommitTaskTransition(ctx, func(tx *sql.Tx) error {
 		failures, err := s.upsertPlanningProgress(ctx, tx, snapshot, state, reason, next)
-		if err != nil || state != "stalled" || failures < MaxPlanningFailures {
+		if err != nil {
 			return err
+		}
+		// A waiting task on unchanged input re-checks on a growing interval: the
+		// planner is woken to re-confirm the same wait, and re-checking every
+		// 10 minutes burns a round per interval indefinitely. Back off up to
+		// PlanningWaitMaxDelay, never later than the earliest real due time.
+		// A wait with no concrete due time (an operator-blocked fact, a paused
+		// intent) is rechecked on a growing interval instead of every 10 minutes
+		// forever: 30m, 1h, 3h, then 6h. A wait with a scheduled prerequisite keeps
+		// its due time so it wakes when the work is actually due.
+		if state == "waiting" && failures > 1 && next != nil && !next.After(time.Now().Add(PlanningWaitBase+time.Minute)) {
+			due := time.Now().Add(PlanningWaitDelay(failures))
+			next = &due
+			if _, err = tx.ExecContext(ctx, `UPDATE planner_progress SET next_check_at=$2 WHERE exploration_id=$1`, s.expID, due); err != nil {
+				return err
+			}
+		}
+		if state != "stalled" || failures < MaxPlanningFailures {
+			return nil
 		}
 		// Record the review barrier in the same epoch and transaction as
 		// the final failed cycle. A successor must never see just the count.
@@ -153,6 +171,43 @@ func (s *ExplorationStore) SavePlanningProgress(ctx context.Context, snapshot Pl
 		return err
 	})
 }
+
+// PlanningWaitBase is how soon a wait is rechecked when nothing concrete is
+// scheduled: the same interval repeated waits start from.
+const PlanningWaitBase = 10 * time.Minute
+
+// PlanningWaitNextCheck turns a wait's concrete due time (zero when the wait
+// has no scheduled work, e.g. an evidenced blocked fact) into the next recheck:
+// the due time when one is scheduled, the base interval otherwise, and never
+// later than PlanningWaitMaxDelay so a far-future schedule still gets a periodic
+// recheck instead of parking the task indefinitely.
+func PlanningWaitNextCheck(due, now time.Time) time.Time {
+	if due.IsZero() {
+		return now.Add(PlanningWaitBase)
+	}
+	if capAt := now.Add(PlanningWaitMaxDelay); due.After(capAt) {
+		return capAt
+	}
+	return due
+}
+
+// PlanningWaitDelay is the re-check interval for a repeated wait on unchanged
+// input: the first wait keeps its own due time, then 30m, 1h, 3h, capped at 6h.
+func PlanningWaitDelay(failures int) time.Duration {
+	if failures <= 1 {
+		return 0
+	}
+	i := failures - 2
+	if i >= len(planningWaitBackoff) {
+		i = len(planningWaitBackoff) - 1
+	}
+	return planningWaitBackoff[i]
+}
+
+var planningWaitBackoff = []time.Duration{30 * time.Minute, time.Hour, 3 * time.Hour, PlanningWaitMaxDelay}
+
+// PlanningWaitMaxDelay bounds the waiting re-check interval.
+const PlanningWaitMaxDelay = 6 * time.Hour
 
 // RecordPlanningRetry records a round that failed with a provider, storage or
 // timeout error at now. The next attempt waits PlanningRetryDelay of the
@@ -181,10 +236,15 @@ func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot Pla
 func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, tx *sql.Tx, snapshot PlanningSnapshot, state, reason string, next *time.Time) (int, error) {
 	var failures int
 	err := tx.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
-        VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
+        VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('waiting','stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
         ON CONFLICT(exploration_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
-        failures=CASE WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN
-           CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint THEN planner_progress.failures+1 ELSE 1 END ELSE 0 END,
+        failures=CASE
+           WHEN EXCLUDED.state='waiting' THEN
+             CASE WHEN planner_progress.state='waiting' AND planner_progress.fingerprint=EXCLUDED.fingerprint
+                  THEN planner_progress.failures+1 ELSE 1 END
+           WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN
+             CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint THEN planner_progress.failures+1 ELSE 1 END
+           ELSE 0 END,
         next_check_at=EXCLUDED.next_check_at,updated_at=now()
         RETURNING failures`, s.expID, state, reason, snapshot.Fingerprint, next).Scan(&failures)
 	return failures, err
@@ -236,7 +296,7 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 	if strings.TrimSpace(reason) == "" || len(ids) == 0 || len(ids) > 32 {
 		return time.Time{}, fmt.Errorf("waiting needs a reason and 1..32 prerequisite node IDs")
 	}
-	next := now.Add(10 * time.Minute)
+	var next time.Time
 	seen := map[int64]bool{}
 	for _, id := range ids {
 		if id <= 0 || seen[id] {
@@ -273,7 +333,7 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			if err != nil || e != nil || sec != expected || !time.Unix(sec, 0).After(now) {
 				return time.Time{}, fmt.Errorf("intent %d is not valid future work", id)
 			}
-			if d := time.Unix(sec, 0); d.Before(next) {
+			if d := time.Unix(sec, 0); next.IsZero() || d.Before(next) {
 				next = d
 			}
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
@@ -281,5 +341,5 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)
 		}
 	}
-	return next, nil
+	return PlanningWaitNextCheck(next, now), nil
 }

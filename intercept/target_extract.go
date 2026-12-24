@@ -27,7 +27,7 @@ var noTargetTools = strSet(
 	// destination: Compress summaries quote old hosts/IPs from the transcript
 	"Compress", "Skill",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
-	"report_planning_wait", "list_planning_continuations", "get_intent_context",
+	"report_planning_wait", "list_planning_continuations", "reopen_intent", "get_intent_context",
 	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",
 	"get_worker_output", "get_worker_trace", "search_all_worker_traces",
 	"add_hint", "add_intent", "upsert_hypothesis", "record_capability", "record_attack_edge", "list_attack_paths", "steer_work", "kill_work",

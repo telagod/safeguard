@@ -782,6 +782,19 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 	return nil
 }
 
+// QueueSteerForReopen records an instruction for an intent that is about to be
+// re-claimed after reopen_intent (no running work exists yet). It stays queued
+// until the resumed worker drains it before its next tool call.
+func (e *Engine) QueueSteerForReopen(intentID int64, msg string) error {
+	if strings.TrimSpace(msg) == "" {
+		return nil
+	}
+	e.steerMu.Lock()
+	e.steerBox[intentID] = append(e.steerBox[intentID], msg)
+	e.steerMu.Unlock()
+	return nil
+}
+
 // drainSteer pops the oldest queued steering message for intentID (FIFO), if any.
 func (e *Engine) drainSteer(intentID int64) (string, bool) {
 	e.steerMu.Lock()
@@ -1936,10 +1949,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
 	}
-	if (state == "done" || state == "exhausted" || state == "stopped") && e.m != nil && e.m.dir != "" {
+	// An exhausted intent was cut off mid-exploration (budget), not finished: keep
+	// its workspace (downloaded dumps, scripts, notes) so reopen_intent/resume
+	// continues from disk instead of re-downloading, and leave its leads
+	// dispatched (reopen_intent resumes the same intent, so the link stays valid).
+	if (state == "done" || state == "stopped") && e.m != nil && e.m.dir != "" {
 		cleanupIntentLargeArtifacts(e.m.dir, t.ID, intent.ID)
 	}
-	if state == "done" || state == "exhausted" {
+	if state == "done" {
 		if e.m != nil && e.m.pg != nil {
 			_ = e.m.pg.SettleLeadsForIntent(intent.ID, "done")
 		}
@@ -1986,6 +2003,28 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 					_, _ = e.m.pg.RecordDeadEndStrike(wTaskID, surface, vc, "zero_signal", fmt.Sprintf("intent #%d (%s)", intent.ID, state), "")
 				}
 			}
+		}
+	}
+	// Budget-cut (exhausted) runs get a non-negative auto handoff when the worker
+	// wrote none: the direction was interrupted, not proven dead.
+	if state == "exhausted" {
+		curNode, _ := t.Store.GetNode(intent.ID)
+		curPayload := intentPayloadMap(curNode)
+		if len(curPayload) == 0 {
+			curPayload = intentPayloadMap(intent)
+		}
+		if _, hasHandoff := curPayload["handoff"]; !hasHandoff {
+			outcome := "clean"
+			if wrote.Findings > 0 {
+				outcome = "breakthrough"
+			}
+			_ = t.Store.MergeNodePayload(intent.ID, map[string]any{
+				"handoff": map[string]any{
+					"outcome":        outcome,
+					"summary_1line":  fmt.Sprintf("Worker %s was cut off by its run budget before finishing (facts=%d findings=%d assets=%d); reopen_intent to resume from its workspace", name, wrote.Facts, wrote.Findings, wrote.Assets),
+					"auto_generated": true,
+				},
+			})
 		}
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)

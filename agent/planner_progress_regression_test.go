@@ -435,3 +435,95 @@ func TestPlannerRejectsWaitPlaceholderIntent(t *testing.T) {
 		t.Fatalf("progress=%+v err=%v", progress, err)
 	}
 }
+
+func TestReopenIntentResumesInterruptedIntent(t *testing.T) {
+	provider := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		return progressText("unused"), "end_turn", nil
+	}}
+	_, s, _ := progressFixture(t, provider)
+	ref, err := s.AddIntent(map[string]any{"summary": "interrupted direction"}, 0, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(ref, "exhausted"); err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(s, "planner")
+	steered := int64(0)
+	ts.reopenIntentSteer = func(id int64, msg string) error {
+		steered = id
+		return nil
+	}
+	res, err := ts.reopenIntent().Call(t.Context(), json.RawMessage(`{"intent_id":`+jsonNumber(ref)+`,"instruction":"continue the download"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("reopen_intent failed: err=%v res=%s", err, res.Flatten())
+	}
+	node, err := s.GetNode(ref)
+	if err != nil || node == nil || node.State != "open" {
+		t.Fatalf("intent not reopened: %+v err=%v", node, err)
+	}
+	if steered != ref {
+		t.Fatalf("instruction was not queued for the resumed intent: %d", steered)
+	}
+	// A completed intent cannot be reopened (its work is not unfinished).
+	doneRef, err := s.AddIntent(map[string]any{"summary": "finished direction"}, 0, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(doneRef, "done"); err != nil {
+		t.Fatal(err)
+	}
+	res, err = ts.reopenIntent().Call(t.Context(), json.RawMessage(`{"intent_id":`+jsonNumber(doneRef)+`}`), nil)
+	if err != nil || !res.IsError {
+		t.Fatalf("done intent was reopened: err=%v res=%s", err, res.Flatten())
+	}
+}
+
+func TestReportFindingRejectsPlaceholderAndDerivesName(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTask("placeholder findings", "fixture", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	exp := d.Exploration(task.ExplorationID)
+	ts := NewToolSet(nil, "")
+	ts.ts, ts.taskID = exp, task.ID
+
+	for _, body := range []string{
+		`{"vulnclass":"misconfiguration","severity":"low","summary":"本轮心跳复核：阻塞未变，无新增目标"}`,
+		`{"vulnclass":"misconfiguration","severity":"low","summary":"占位"}`,
+		`{"vulnclass":"misconfiguration","severity":"low","summary":"PLACEHOLDER-CHECK: no-op, do not run"}`,
+	} {
+		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
+		if err != nil || !res.IsError {
+			t.Fatalf("placeholder finding accepted: err=%v res=%s", err, res.Flatten())
+		}
+	}
+	// A real finding that omits name gets one derived from its summary instead
+	// of storing an empty title.
+	res, err := ts.addFinding().Call(t.Context(), json.RawMessage(
+		`{"vulnclass":"auth_bypass","severity":"high","summary":"Unauthenticated admin API reads customer orders","evidence":"curl -s https://api.example.test/admin/orders returned 200 with 12 rows"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("real finding rejected: err=%v res=%s", err, res.Flatten())
+	}
+	got := res.Flatten()
+	if !strings.Contains(got, "finding recorded: ") {
+		t.Fatalf("unexpected result: %s", got)
+	}
+	var recorded db.RecordedFinding
+	if err := json.Unmarshal([]byte(strings.SplitN(got, "\n", 2)[1]), &recorded); err != nil {
+		t.Fatalf("unmarshal recorded finding: %v (%s)", err, got)
+	}
+	stored, err := d.GetFinding(recorded.FindingID)
+	if err != nil || stored == nil {
+		t.Fatalf("stored finding missing: %v", err)
+	}
+	if stored.Name != "Unauthenticated admin API reads customer orders" {
+		t.Fatalf("finding name not derived from summary: %q", stored.Name)
+	}
+}

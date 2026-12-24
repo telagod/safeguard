@@ -849,6 +849,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.refreshRecordFactContract()     // record_fact publishes the current contract texts (one-time per flag)
 	s.refreshRecordFactCompact()      // record_fact uses the compact description/schema texts (one-time)
 	s.seedTaskScopeDescription()      // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
+	s.seedReopenIntentBinding()       // reopen_intent: resume an interrupted intent in place (one-time)
 	// Note: assessment's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
 	// assessment at fresh initialization (no old DBs exist in this project, so no migration).
@@ -928,6 +929,29 @@ WHERE key='add_task_scope' AND system AND description IN ($2,$3)`, seed.Desc, ol
 		if err != nil {
 			log.Printf("[tools] upgrade add_task_scope description: %v", err)
 		}
+		return
+	}
+}
+
+// seedReopenIntentBinding inserts the reopen_intent tool row on existing DBs and
+// binds it to the planner (one-time). SeedTool is first-insert only, so a new
+// built-in tool never reaches an old database without this.
+func (s *Server) seedReopenIntentBinding() {
+	const flag = "reopen_intent_binding_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	for _, seed := range agent.BuiltinToolSeeds() {
+		if seed.Key != "reopen_intent" {
+			continue
+		}
+		schema, _ := json.Marshal(seed.Schema)
+		agents, _ := json.Marshal(seed.Agents)
+		if err := s.m.pg.SeedTool(seed.Key, seed.Desc, schema, agents); err != nil {
+			log.Printf("[tools] seed %s failed: %v", seed.Key, err)
+			return
+		}
+		_ = s.m.pg.SetSetting(flag, "true")
 		return
 	}
 }

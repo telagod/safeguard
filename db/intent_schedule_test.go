@@ -114,3 +114,18 @@ func TestHasActiveIntentByState(t *testing.T) {
 		}
 	}
 }
+
+func TestIntentScheduleHorizonRejectsIndefiniteWait(t *testing.T) {
+	// A far-future schedule is indistinguishable from "waiting for the
+	// operator"; it must be rejected so indefinite waits go through
+	// report_planning_wait instead of pinning an open intent forever.
+	if _, err := normalizeIntentSchedule(map[string]any{
+		"not_before": time.Now().Add(MaxIntentScheduleHorizon + 24*time.Hour).Format(time.RFC3339),
+	}); err == nil {
+		t.Fatal("accepted a schedule beyond the horizon")
+	}
+	within := time.Now().Add(time.Hour).Format(time.RFC3339)
+	if _, err := normalizeIntentSchedule(map[string]any{"not_before": within}); err != nil {
+		t.Fatalf("rejected an in-horizon schedule: %v", err)
+	}
+}

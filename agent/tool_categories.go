@@ -82,6 +82,7 @@ var toolCategories = map[string]string{
 	"report_capability_gap":        "platform",
 	"report_finding":               "finding",
 	"report_planning_wait":         "graph",
+	"reopen_intent":                "graph",
 	"route_extract":                "recon",
 	"run_verifier":                 "analysis",
 	"save_task_credential":         "credential",

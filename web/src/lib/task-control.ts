@@ -31,8 +31,11 @@ export function workRevision(task?: WorkState) {
   return typeof revision === "string" && /^[0-9]+$/.test(revision) ? revision : undefined;
 }
 
-export function reviewBlocksControl(task: WorkState | undefined, action: "pause" | "resume" | "resume_planning") {
-  if (action === "pause") return false;
+export function reviewBlocksControl(
+  task: WorkState | undefined,
+  action: "pause" | "resume" | "resume_planning" | "confirm_initialization",
+) {
+  if (action === "pause" || action === "confirm_initialization") return false;
   return task?.initialization_requires_review === true || task?.settlement_requires_review === true;
 }
 

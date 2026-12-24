@@ -1714,8 +1714,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" && req.Action != "recover" {
-		writeErr(w, 400, "action must be pause|resume|resume_planning|recover")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" && req.Action != "recover" && req.Action != "confirm_initialization" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning|recover|confirm_initialization")
 		return
 	}
 	var result taskControlResult

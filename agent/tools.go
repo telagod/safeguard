@@ -192,6 +192,9 @@ type ToolSet struct {
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
 	steerWork func(intentID int64, msg string) error
+	// reopenIntentSteer delivers an optional instruction to an intent that is
+	// reopened in place (engine drains it as steering before the worker's next tool call).
+	reopenIntentSteer func(intentID int64, msg string) error
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
@@ -1510,6 +1513,12 @@ func isWaitPlaceholderIntent(it intentItem) bool {
 		"waiting for prerequisites", "blocked on prerequisites",
 		"登记阻塞等待", "仅登记阻塞", "blocker wait", "blocked wait", "register blocked wait",
 		"register a blocker", "register blocker",
+		// Explicit placeholders and heartbeat-check no-ops: the planner filed
+		// these as worker intents ("占位"/"placeholder-check"/"心跳复核"), so a
+		// worker ran an empty intent and the planner looped on the gap.
+		"占位", "placeholder", "placeholder-check", "no-op", "do not run",
+		"仅用于确认工具可用性", "模板调用检测", "不应被接受",
+		"心跳复核", "心跳检查", "heartbeat check", "scheduled sweep",
 	} {
 		if strings.Contains(summary, phrase) {
 			return true
@@ -1524,6 +1533,16 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	if isWaitPlaceholderIntent(it) {
 		return 0, fmt.Errorf("waiting/blocker placeholder is not an executable intent; call report_planning_wait with existing prerequisite IDs (paused/future intents or confirmed blocked facts with evidence and revisit_condition) instead")
+	}
+	// A placeholder that dodges the phrase test by carrying a schedule is still
+	// a placeholder: scheduling it only defers the empty worker run.
+	if strings.TrimSpace(it.NotBefore) != "" {
+		lower := strings.ToLower(strings.TrimSpace(it.Summary))
+		for _, phrase := range []string{"占位", "placeholder", "no-op", "do not run", "心跳复核", "模板调用检测"} {
+			if strings.Contains(lower, phrase) {
+				return 0, fmt.Errorf("placeholder intent cannot be scheduled: %q is not an executable direction; call report_planning_wait or drop the placeholder", firstLine(it.Summary, 120))
+			}
+		}
 	}
 	if err := t.checkClosedHypothesis(it); err != nil {
 		return 0, err
@@ -2002,6 +2021,47 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 
 // --- worker write tools ---
 
+// isPlaceholderFinding reports whether a report_finding payload is a heartbeat
+// note or an explicit placeholder instead of a confirmed weakness. The planner
+// used to file these (empty name, "占位"/"PLACEHOLDER-CHECK"/"本轮心跳复核…"),
+// which polluted the findings list and the funnel.
+func isPlaceholderFinding(name, summary string) bool {
+	hay := strings.ToLower(strings.TrimSpace(name + " " + summary))
+	if hay == "" {
+		return true
+	}
+	for _, marker := range []string{
+		"占位", "placeholder", "placeholder-check", "心跳复核", "心跳检查", "非安全缺陷",
+		"误提交", "非缺陷", "no-op", "do not run", "仅用于确认工具可用性", "作废条目",
+		"planner wait", "本轮不登记发现", "本轮无新增", "本轮心跳",
+	} {
+		if strings.Contains(hay, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// deriveFindingName makes a displayable title from a summary when the caller
+// omitted name: first sentence/line, trimmed to a readable length.
+func deriveFindingName(summary string) string {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return "Finding"
+	}
+	if i := strings.IndexAny(s, "\n\r。"); i > 0 {
+		s = s[:i]
+	}
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > 120 {
+		s = string(r[:120])
+	}
+	if s == "" {
+		return "Finding"
+	}
+	return s
+}
+
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "Record one confirmed result with verifiable proof (command output/logs; pass current intent_id in a task). Classify at report time: choose kind (credential|access|data|vulnerability) and pass only that kind's fields — credential: provider + secret (or the exact secret in evidence), origin if known; access: resource + privilege; data: resource + data_type + scope; vulnerability: vulnclass + severity + reproducible PoC. Call report_finding ONCE per kind + root cause: a duplicate report returns the existing finding_id/finding_node_id instead of creating a second row. Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
 		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
@@ -2038,6 +2098,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
+		}
+		if isPlaceholderFinding(a.Name, a.Summary) {
+			return actool.Errorf(fmt.Sprintf("report_finding got a placeholder/heartbeat note rather than a confirmed weakness: %q. Record a real finding (name + evidence) or use report_planning_wait to declare the task is waiting; do not register placeholder findings.", firstLine(a.Name+" "+a.Summary, 160))), nil
+		}
+		// A finding must carry a title the findings list can show. Models often
+		// omit name and put everything in summary; derive one instead of storing "".
+		if strings.TrimSpace(a.Name) == "" {
+			a.Name = deriveFindingName(a.Summary)
 		}
 		var canonVC, findingCat string
 		if strings.TrimSpace(a.VulnClass) == "" && strings.TrimSpace(a.Name+a.Summary) != "" &&
@@ -3188,7 +3256,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.networkAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.recordAttackEdge(), t.listAttackPaths(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.recordAttackEdge(), t.listAttackPaths(), t.addIntent(), t.reopenIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).

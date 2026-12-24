@@ -25,6 +25,13 @@ func normalizeIntentSchedule(payload map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not_before must be an RFC3339 timestamp with timezone: %w", err)
 	}
+	// A schedule so distant it cannot be distinguished from "waiting for the
+	// operator" is a placeholder, not deferred work: it would pin the task in an
+	// un-runnable state forever. Bound the horizon so indefinite waits go through
+	// report_planning_wait instead.
+	if maxDue := time.Now().Add(MaxIntentScheduleHorizon); due.After(maxDue) {
+		return nil, fmt.Errorf("not_before is more than %d days out (%s); use report_planning_wait for an indefinite wait, or schedule the intent within the horizon", int(MaxIntentScheduleHorizon.Hours()/24), due.UTC().Format(time.RFC3339))
+	}
 	// Round up: fractional timestamps must never become eligible early.
 	sec := due.Unix()
 	if due.Nanosecond() != 0 {
@@ -34,6 +41,10 @@ func normalizeIntentSchedule(payload map[string]any) (map[string]any, error) {
 	out["not_before_unix"] = sec
 	return out, nil
 }
+
+// MaxIntentScheduleHorizon bounds how far ahead an intent may be scheduled.
+// Indefinite waits belong in report_planning_wait, not a far-future intent.
+const MaxIntentScheduleHorizon = 90 * 24 * time.Hour
 
 // JSONB comparisons avoid unsafe casts on imported/malformed metadata. An
 // incomplete or invalid schedule remains unclaimable rather than running early.

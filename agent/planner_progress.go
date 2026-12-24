@@ -93,6 +93,50 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 	})
 }
 
+// reopenIntent lets the planner resume an interrupted intent instead of
+// dispatching a fresh near-duplicate. A reopened intent keeps its claim graph,
+// its per-intent transcript and its /workspace, so the worker continues from
+// where it stopped rather than re-downloading and re-running the same work.
+func (t *ToolSet) reopenIntent() actool.CoreTool {
+	return t.writeExpTool("reopen_intent", "Resume an interrupted intent (blocked/exhausted/stopped) in place instead of calling add_intent with a near-duplicate direction. The intent re-enters the frontier as open and its worker continues from the prior transcript and /workspace; graph writes already produced stay.", obj(map[string]any{
+		"intent_id": intp("the interrupted intent id to resume (state blocked/exhausted/stopped)"),
+		"instruction": str("optional: what to do differently or next; delivered to the worker as a steering message when it resumes"),
+	}, "intent_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+		var a struct {
+			IntentID    json.RawMessage `json:"intent_id"`
+			Instruction string          `json:"instruction"`
+		}
+		if err := json.Unmarshal(in, &a); err != nil {
+			return actool.Errorf("invalid input"), nil
+		}
+		id := pid(a.IntentID)
+		if id <= 0 {
+			return actool.Errorf("intent_id is required"), nil
+		}
+		node, err := t.ts.GetNode(id)
+		if err != nil || node == nil || node.Kind != db.KindIntent {
+			return actool.Errorf("intent_id must be an intent of this task"), nil
+		}
+		switch node.State {
+		case "blocked", "exhausted", "stopped":
+		default:
+			return actool.Errorf(fmt.Sprintf("intent #%d is %s; only blocked, exhausted or stopped intents can be reopened", id, node.State)), nil
+		}
+		reopened, err := t.ts.ReopenIntent(id)
+		if err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
+		if !reopened {
+			return actool.Errorf(fmt.Sprintf("intent #%d could not be reopened (state changed concurrently)", id)), nil
+		}
+		msg := strings.TrimSpace(a.Instruction)
+		if msg != "" && t.reopenIntentSteer != nil {
+			_ = t.reopenIntentSteer(id, msg)
+		}
+		return actool.Text(fmt.Sprintf("intent #%d reopened as open; it will be re-claimed by a worker and resume from its transcript and workspace", id)), nil
+	})
+}
+
 // Plan validates the resulting queue, not the model's final text. One immediate
 // recovery is allowed. Engine scheduling supplies later bounded recovery cycles.
 func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (bool, string, error) {
@@ -277,4 +321,6 @@ Large-graph planning contract:
 - Waiting is not an intent: an intent must be an executable action for a worker. Never call add_intent with a summary that only waits for the operator, registers a blocker, or asks for prerequisites; such placeholders are rejected. If the only remaining step is to wait for operator input, a paused/future intent, or a confirmed blocked fact with evidence and revisit_condition, call report_planning_wait citing those IDs.
 - If all remaining steps depend on a real prerequisite, explain why no independent step is available. Waiting never proves completion. Do not mark an unmet goal done to end a round.
 - Record incomplete work with checkpoint, and externally blocked work with evidence and revisit_condition. Budget exhaustion is incomplete work, not a negative result. The planner dispatches remaining execution through add_intent.
+- Interrupted work resumes in place: for an exhausted/blocked/stopped intent whose direction you want to continue, call reopen_intent(intent_id) instead of add_intent with a near-duplicate summary. A reopened intent keeps its transcript and /workspace, so the worker continues from where it stopped. Add a new intent only for a genuinely different direction.
+- Heartbeat rounds never file findings: report_finding is only for confirmed weaknesses or results. Never register placeholder/heartbeat notes (e.g. "本轮心跳复核…", "占位", "非缺陷") as findings; use report_planning_wait to record that the task is waiting.
 `

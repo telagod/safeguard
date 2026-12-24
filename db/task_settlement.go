@@ -84,6 +84,29 @@ func (d *DB) ConfirmTaskInitialization(id, attempt int64, submitted int) error {
 	return nil
 }
 
+// ConfirmReviewedInitialization is the operator's recovery path out of an
+// interrupted startup whose goals were written but never confirmed: it releases
+// the initialization hold when at least one open goal exists, so the task can be
+// resumed. It never rewrites goals or the work revision.
+func (d *DB) ConfirmReviewedInitialization(id int64) error {
+	if id <= 0 {
+		return ErrTaskInitializationPending
+	}
+	res, err := d.execDispatch(`UPDATE tasks t SET initialization_pending=false, initialization_attempt=NULL
+ WHERE id=$1 AND deleted_at IS NULL AND status NOT IN ('done','failed','timeout')
+ AND (initialization_pending OR initialization_attempt IS NOT NULL)
+ AND EXISTS(SELECT 1 FROM exploration_nodes n WHERE n.exploration_id=t.exploration_id AND n.kind='goal' AND n.state='open')
+ AND NOT EXISTS (SELECT 1 FROM sandbox_policy_leases WHERE task_id=t.id AND revoked_at IS NOT NULL AND confirmed_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM sandbox_teardowns WHERE task_id=t.id)`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrTaskInitializationPending
+	}
+	return nil
+}
+
 func (d *DB) TaskWorkRevision(taskID int64) (int64, error) {
 	var rev int64
 	err := d.QueryRow(`SELECT COALESCE(work_revision,0) FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&rev)

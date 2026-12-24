@@ -42,6 +42,10 @@ var toolRAGCore = map[string]bool{
 	"get_finding_traffic": true, "traffic_search": true, "traffic_get": true,
 	"network_access": true, "add_hint": true, "set_goals": true, "set_constraints": true,
 	"kill_work": true, "expand_digest": true,
+	// Planning control tools: the planner must always be able to declare a wait,
+	// resume an interrupted intent in place, or look up old continuations — a
+	// projection that drops them makes the planner improvise placeholders.
+	"report_planning_wait": true, "reopen_intent": true, "list_planning_continuations": true,
 	// Auto orchestrator core surface:
 	"spawn_task": true, "list_tasks": true, "get_task_graph": true,
 	"list_task_findings": true, "add_task_hint": true, "pause_task": true,

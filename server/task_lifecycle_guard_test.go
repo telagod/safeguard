@@ -289,3 +289,44 @@ func TestAdmissionRefusesStaleManagerAndDatabaseSnapshots(t *testing.T) {
 		t.Fatalf("admission overwrote a later transition: %s paused=%v", status, paused)
 	}
 }
+
+// An interrupted startup writes some goals and then stops: initialization stays
+// pending and resume is blocked until a human reviews them. confirm_initialization
+// releases that hold so the task can run again instead of being wedged forever.
+func TestConfirmInitializationReleasesInterruptedStartup(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{RequireInitialization: true})
+	id, err := g.m.pg.BeginTaskInitialization(taskRef(t, task).TaskID)
+	if err != nil || id < 1 {
+		t.Fatalf("begin initialization: %d %v", id, err)
+	}
+	if _, err := task.Store.AddGoal(map[string]any{"text": "reviewed goal"}, "system"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Resume is refused while the hold stands.
+	if _, err := g.s.applyTaskControl(task, "resume"); !errors.Is(err, db.ErrTaskInitializationPending) {
+		t.Fatalf("resume with pending initialization: %v", err)
+	}
+	if _, err := g.s.applyTaskControl(task, "confirm_initialization"); err != nil {
+		t.Fatalf("confirm_initialization: %v", err)
+	}
+	pending, hasGoals, err := g.m.pg.InitializationState(taskRef(t, task).TaskID)
+	if err != nil || pending || !hasGoals {
+		t.Fatalf("hold not released: pending=%v goals=%v err=%v", pending, hasGoals, err)
+	}
+	if mode, err := g.s.resumeAdmissionMode(task); err != nil || mode != "resume" {
+		t.Fatalf("admission after confirm: %s %v", mode, err)
+	}
+	// A task with no open goal has nothing to review; the confirm must fail
+	// rather than admit a task whose goals were never written.
+	empty := g.newTask(t, db.TaskCreateOptions{RequireInitialization: true})
+	if _, err := g.m.pg.BeginTaskInitialization(taskRef(t, empty).TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.applyTaskControl(empty, "confirm_initialization"); !errors.Is(err, db.ErrTaskInitializationPending) {
+		t.Fatalf("confirmed a task with no goals: %v", err)
+	}
+}

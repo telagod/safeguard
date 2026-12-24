@@ -361,12 +361,12 @@ function TaskDetailInner({ id }: { id: string }) {
       .catch(() => dispatch({ type: "profilesLoaded", profiles: [] }));
   }, []);
 
-  async function control(action: "pause" | "resume" | "resume_planning" | "recover") {
+  async function control(action: "pause" | "resume" | "resume_planning" | "recover" | "confirm_initialization") {
     if (
       !task ||
       unavailable ||
-      (unconfirmed && action !== "pause" && action !== "recover") ||
-      (action !== "recover" && reviewBlocksControl(task, action)) ||
+      (unconfirmed && action !== "pause" && action !== "recover" && action !== "confirm_initialization") ||
+      (action !== "recover" && action !== "confirm_initialization" && reviewBlocksControl(task, action)) ||
       ["done", "failed", "timeout"].includes(task.status)
     )
       return;
@@ -681,7 +681,11 @@ function TaskDetailInner({ id }: { id: string }) {
             )}
           </div>
         )}
-        <TaskReviewGuidance task={task} onReview={(next) => openPanel(next, next === "overview")} />
+        <TaskReviewGuidance
+          task={task}
+          onReview={(next) => openPanel(next, next === "overview")}
+          onConfirmInitialization={() => void control("confirm_initialization")}
+        />
         {receipt && (
           <p role="status" className="text-xs [overflow-wrap:anywhere]">
             {receiptHeading(receipt, revision)} · {receipt.text}
