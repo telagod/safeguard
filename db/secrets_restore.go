@@ -8,20 +8,39 @@ import (
 	"strings"
 )
 
+// restoreMaskedSecretsFlag guards the one-time startup pass. The version is
+// bumped when the abbreviation patterns gain coverage.
+const restoreMaskedSecretsFlag = "secret_plaintext_restore_v2"
+
 // RestoreMaskedSecretsOnce rewrites legacy masked credential abbreviations
 // ("<fe4893…fa09>", "sk-proj-…EgQA", "sk-proj-****…ilYA", "fe48932c...")
 // back to the full plaintext values present elsewhere in the database. Output
 // masking was disabled, so historical reports and findings should read as
-// plaintext too. It runs once, guarded by a settings flag.
+// plaintext too. It runs once per flag version.
 func (d *DB) RestoreMaskedSecretsOnce() (int, error) {
 	if d == nil || d.DB == nil {
 		return 0, nil
 	}
-	const flag = "secret_plaintext_restore_v1"
-	if v, _, _ := d.GetSetting(flag); v == "true" {
+	if v, _, _ := d.GetSetting(restoreMaskedSecretsFlag); v == "true" {
 		return 0, nil
 	}
+	updated, err := d.RestoreMaskedSecrets()
+	if err != nil {
+		return updated, err
+	}
+	if err := d.SetSetting(restoreMaskedSecretsFlag, "true"); err != nil {
+		return updated, err
+	}
+	return updated, nil
+}
 
+// RestoreMaskedSecrets rewrites masked credential abbreviations across the
+// display tables without a one-time flag. New findings keep arriving with
+// abbreviated keys, so the maintenance loop runs this periodically.
+func (d *DB) RestoreMaskedSecrets() (int, error) {
+	if d == nil || d.DB == nil {
+		return 0, nil
+	}
 	rows, err := d.loadRestoreRows()
 	if err != nil {
 		return 0, err
@@ -62,11 +81,8 @@ func (d *DB) RestoreMaskedSecretsOnce() (int, error) {
 		}
 		updated++
 	}
-	if err := d.SetSetting(flag, "true"); err != nil {
-		return updated, err
-	}
 	if updated > 0 {
-		log.Printf("[secrets] restored plaintext credentials in %d legacy row(s)", updated)
+		log.Printf("[secrets] restored plaintext credentials in %d row(s)", updated)
 	}
 	return updated, nil
 }
@@ -188,13 +204,15 @@ func newMaskResolver() *maskResolver {
 }
 
 var (
-	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_\-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|[0-9a-f]{64}|[0-9a-f]{32})`)
 	restoreAngleRe      = regexp.MustCompile(`<([A-Za-z0-9_.-]+)…([A-Za-z0-9_.-]+)>`)
 	restoreEllipsisRe   = regexp.MustCompile(`([A-Za-z0-9_.-]+)…([A-Za-z0-9_.-]+)`)
-	restoreStarsRe      = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)\*{3,}([A-Za-z0-9]{2,})`)
+	restoreMaskedGapRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)(?:\*{2,}|\.{3,}|…|[（(][^）)]{0,8}[）)])+([A-Za-z0-9]{2,})`)
 	restoreDotsRe       = regexp.MustCompile(`([A-Za-z0-9_-]+)\.\.\.([A-Za-z0-9_-]+)`)
 	restoreTailDotsRe   = regexp.MustCompile(`([A-Za-z0-9_-]{8,})\.\.\.`)
 	restoreTailEllipRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)…`)
+	restoreHexTailRe    = regexp.MustCompile(`([0-9a-fA-F]{6,})…`)
+	restoreBrokenHashRe = regexp.MustCompile(`([0-9a-fA-F]{16})[\x{FFFD}]+`)
+	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_\-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})`)
 )
 
 func (r *maskResolver) addPoolText(s string) {
@@ -240,7 +258,11 @@ func (r *maskResolver) resolve(prefix, suffix string) string {
 }
 
 func (r *maskResolver) resolvePrefix(prefix string) string {
-	if len(prefix) < 8 {
+	minLen := 8
+	if !isSecretPrefix(prefix) && isSecretLikePrefix(prefix) {
+		minLen = 6
+	}
+	if len(prefix) < minLen {
 		return ""
 	}
 	best, bestN, bestL, tie := "", 0, 0, false
@@ -265,11 +287,22 @@ func (r *maskResolver) resolvePrefix(prefix string) string {
 }
 
 func (r *maskResolver) restore(s string) string {
-	if s == "" || (!strings.Contains(s, "…") && !strings.Contains(s, "...") && !strings.Contains(s, "***")) {
+	if s == "" || (!strings.Contains(s, "…") && !strings.Contains(s, "...") && !strings.Contains(s, "***") && !strings.Contains(s, "\uFFFD")) {
 		return s
 	}
+	s = restoreBrokenHashRe.ReplaceAllString(s, "$1")
 	s = restoreAngleRe.ReplaceAllStringFunc(s, func(tok string) string {
 		m := restoreAngleRe.FindStringSubmatch(tok)
+		if full := r.resolve(m[1], m[2]); full != "" {
+			return full
+		}
+		if full := r.resolvePrefix(m[1]); full != "" && isSecretPrefix(m[1]) {
+			return full
+		}
+		return tok
+	})
+	s = restoreMaskedGapRe.ReplaceAllStringFunc(s, func(tok string) string {
+		m := restoreMaskedGapRe.FindStringSubmatch(tok)
 		if full := r.resolve(m[1], m[2]); full != "" {
 			return full
 		}
@@ -293,13 +326,6 @@ func (r *maskResolver) restore(s string) string {
 			if full := r.resolvePrefix(m[1]); full != "" {
 				return full
 			}
-		}
-		return tok
-	})
-	s = restoreStarsRe.ReplaceAllStringFunc(s, func(tok string) string {
-		m := restoreStarsRe.FindStringSubmatch(tok)
-		if full := r.resolve(m[1], m[2]); full != "" {
-			return full
 		}
 		return tok
 	})
@@ -330,6 +356,16 @@ func (r *maskResolver) restore(s string) string {
 		}
 		return tok
 	})
+	s = restoreHexTailRe.ReplaceAllStringFunc(s, func(tok string) string {
+		m := restoreHexTailRe.FindStringSubmatch(tok)
+		if !isSecretLikePrefix(m[1]) {
+			return tok
+		}
+		if full := r.resolvePrefix(m[1]); full != "" {
+			return full
+		}
+		return tok
+	})
 	return s
 }
 
@@ -339,8 +375,13 @@ func (r *maskResolver) unresolvedPrefixes(texts []string) []string {
 	seen := map[string]bool{}
 	add := func(prefix, suffix string) {
 		// Bare vendor prefixes like "sk-proj-" match every key in the logs;
-		// only specific prefixes are worth a log scan.
-		if len(prefix) < 10 || !isSecretLikePrefix(prefix) || seen[prefix] {
+		// only specific prefixes are worth a log scan. Short hex prefixes
+		// (e.g. an MD5 prefix) are specific enough when nothing else matched.
+		minLen := 10
+		if !isSecretPrefix(prefix) && isSecretLikePrefix(prefix) {
+			minLen = 6
+		}
+		if len(prefix) < minLen || !isSecretLikePrefix(prefix) || seen[prefix] {
 			return
 		}
 		if r.resolve(prefix, suffix) == "" && r.resolvePrefix(prefix) == "" {
@@ -354,8 +395,14 @@ func (r *maskResolver) unresolvedPrefixes(texts []string) []string {
 		for _, m := range restoreEllipsisRe.FindAllStringSubmatch(t, -1) {
 			add(m[1], m[2])
 		}
-		for _, m := range restoreStarsRe.FindAllStringSubmatch(t, -1) {
+		for _, m := range restoreMaskedGapRe.FindAllStringSubmatch(t, -1) {
 			add(m[1], m[2])
+		}
+		for _, m := range restoreTailEllipRe.FindAllStringSubmatch(t, -1) {
+			add(m[1], "")
+		}
+		for _, m := range restoreHexTailRe.FindAllStringSubmatch(t, -1) {
+			add(m[1], "")
 		}
 	}
 	out := make([]string, 0, len(seen))

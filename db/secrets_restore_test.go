@@ -12,7 +12,7 @@ func TestRestoreMaskedSecretsOnceRewritesLegacyAbbreviations(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	const flag = "secret_plaintext_restore_v1"
+	flag := restoreMaskedSecretsFlag
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
 	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
 
@@ -91,7 +91,7 @@ func TestRestoreMaskedSecretsOnceRecoversFullKeyFromActivity(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	const flag = "secret_plaintext_restore_v1"
+	flag := restoreMaskedSecretsFlag
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
 	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
 
@@ -134,7 +134,7 @@ func TestRestoreMaskedSecretsOnceStarsAndPrefixFallback(t *testing.T) {
 	}
 	t.Cleanup(func() { d.Close() })
 
-	const flag = "secret_plaintext_restore_v1"
+	flag := restoreMaskedSecretsFlag
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
 	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
 
@@ -162,5 +162,51 @@ func TestRestoreMaskedSecretsOnceStarsAndPrefixFallback(t *testing.T) {
 	}
 	if strings.Contains(f.Summary, "…") || strings.Contains(f.Summary, "****") || strings.Count(f.Summary, key) != 2 {
 		t.Errorf("stars/prefix fallback summary = %q", f.Summary)
+	}
+}
+
+func TestRestoreMaskedSecretsNewFormats(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	flag := restoreMaskedSecretsFlag
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag) })
+	_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, flag)
+
+	tk, err := d.CreateTaskWithOptions("secrets restore new formats", "restore", TaskCreateOptions{EngagementMode: ModeHunt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+	})
+
+	const key = "sk-proj-TestRestoreNewFormatsKey1234567890"
+	const azure = "255a9247855a2ad9e337e7cf4951bf4d"
+	const sha = "431b8d710eff6adb"
+	fid, err := d.AddFinding(tk.ID, 0, "secret_leak", "Formats", "high",
+		"key sk-proj-****(掩码)****7890, azure 255a9247…, hash "+sha+"\uFFFD\uFFFD", "full: "+key+" "+azure, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreMaskedSecrets(); err != nil {
+		t.Fatalf("RestoreMaskedSecrets: %v", err)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v", err)
+	}
+	if !strings.Contains(f.Summary, key) || strings.Contains(f.Summary, "****") || strings.Contains(f.Summary, "…") {
+		t.Errorf("summary not restored: %q", f.Summary)
+	}
+	if !strings.Contains(f.Summary, azure) {
+		t.Errorf("azure key not restored: %q", f.Summary)
+	}
+	if !strings.Contains(f.Summary, "hash "+sha) || strings.Contains(f.Summary, "\uFFFD") {
+		t.Errorf("broken hash not repaired: %q", f.Summary)
 	}
 }

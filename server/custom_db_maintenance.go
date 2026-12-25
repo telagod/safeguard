@@ -15,6 +15,7 @@ const (
 	defaultDBRetentionDays    = 7
 	dbMaintenanceInitialDelay = 2 * time.Minute
 	dbMaintenanceInterval     = 6 * time.Hour
+	secretRestoreInterval     = time.Hour
 )
 
 func resolveDBRetentionDuration() time.Duration {
@@ -60,16 +61,13 @@ func (s *Server) startCustomDBMaintenance() {
 		return
 	}
 	retention := resolveDBRetentionDuration()
-	if retention <= 0 {
-		return
-	}
 	ctx := s.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	pg := s.m.pg
 
-	runOnce := func() {
+	pruneOnce := func() {
 		qctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		n, err := pruneSettledInterceptPending(qctx, pg, retention)
@@ -83,25 +81,34 @@ func (s *Server) startCustomDBMaintenance() {
 			log.Printf("[db-maint] pruned %d settled intercept_pending rows (retention=%v)", n, retention)
 		}
 	}
+	// New findings keep arriving with abbreviated keys in agent prose; restore
+	// them periodically so the display tables stay plaintext.
+	restoreOnce := func() {
+		if _, err := pg.RestoreMaskedSecrets(); err != nil && ctx.Err() == nil {
+			log.Printf("[db-maint] restore masked secrets failed: %v", err)
+		}
+	}
 
 	go func() {
-		delay := time.NewTimer(dbMaintenanceInitialDelay)
-		defer delay.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-delay.C:
-			runOnce()
+		restoreTimer := time.NewTimer(dbMaintenanceInitialDelay)
+		defer restoreTimer.Stop()
+		var pruneTimer *time.Timer
+		var pruneC <-chan time.Time
+		if retention > 0 {
+			pruneTimer = time.NewTimer(dbMaintenanceInitialDelay)
+			defer pruneTimer.Stop()
+			pruneC = pruneTimer.C
 		}
-
-		ticker := time.NewTicker(dbMaintenanceInterval)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				runOnce()
+			case <-restoreTimer.C:
+				restoreOnce()
+				restoreTimer.Reset(secretRestoreInterval)
+			case <-pruneC:
+				pruneOnce()
+				pruneTimer.Reset(dbMaintenanceInterval)
 			}
 		}
 	}()
