@@ -10,7 +10,7 @@ import (
 
 // restoreMaskedSecretsFlag guards the one-time startup pass. The version is
 // bumped when the abbreviation patterns gain coverage.
-const restoreMaskedSecretsFlag = "secret_plaintext_restore_v2"
+const restoreMaskedSecretsFlag = "secret_plaintext_restore_v3"
 
 // RestoreMaskedSecretsOnce rewrites legacy masked credential abbreviations
 // ("<fe4893…fa09>", "sk-proj-…EgQA", "sk-proj-****…ilYA", "fe48932c...")
@@ -209,10 +209,10 @@ var (
 	restoreMaskedGapRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)(?:\*{2,}|\.{3,}|…|[（(][^）)]{0,8}[）)])+([A-Za-z0-9]{2,})`)
 	restoreDotsRe       = regexp.MustCompile(`([A-Za-z0-9_-]+)\.\.\.([A-Za-z0-9_-]+)`)
 	restoreTailDotsRe   = regexp.MustCompile(`([A-Za-z0-9_-]{8,})\.\.\.`)
-	restoreTailEllipRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)…`)
+	restoreTailEllipRe  = regexp.MustCompile(`((?:sk-|ya29\.|SG\.|EAA)[A-Za-z0-9_.-]+|[A-Za-z0-9_-]{8,})…`)
 	restoreHexTailRe    = regexp.MustCompile(`([0-9a-fA-F]{6,})…`)
 	restoreBrokenHashRe = regexp.MustCompile(`([0-9a-fA-F]{16})[\x{FFFD}]+`)
-	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_\-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})`)
+	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_\-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ya29\.[A-Za-z0-9_.\-]{20,}|SG\.[A-Za-z0-9_.\-]{20,}|EAA[A-Za-z0-9]{30,}|[A-Za-z0-9_-]{32,}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})`)
 )
 
 func (r *maskResolver) addPoolText(s string) {
