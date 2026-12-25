@@ -210,3 +210,50 @@ func TestRestoreMaskedSecretsNewFormats(t *testing.T) {
 		t.Errorf("broken hash not repaired: %q", f.Summary)
 	}
 }
+
+func TestRestoreMaskedSecretsPrefersRowKeyAndSkipsBareVendorPrefix(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	tk, err := d.CreateTaskWithOptions("secrets restore scope", "restore scope", TaskCreateOptions{EngagementMode: ModeHunt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.DeleteFindingsByTask(tk.ID)
+		_ = d.DeleteTask(tk.ID)
+	})
+
+	common := "sk-proj-CommonKeyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEndAA"
+	own := "sk-proj-OwnRowKeyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBEndBB"
+	// Seed the pool with a more frequent unrelated key.
+	for i := 0; i < 3; i++ {
+		if _, err := d.AddFinding(tk.ID, 0, "secret_leak", "Seed", "high", "seed "+common, "full "+common, "w-test", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fid, err := d.AddFinding(tk.ID, 0, "secret_leak", "Own", "high",
+		"格式 `sk-proj-…` 与 `sk-proj-…yEndBB`", "full: "+own+" 以及 `sk-proj-…`", "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreMaskedSecrets(); err != nil {
+		t.Fatalf("RestoreMaskedSecrets: %v", err)
+	}
+	f, err := d.GetFinding(fid)
+	if err != nil || f == nil {
+		t.Fatalf("GetFinding: %v", err)
+	}
+	if strings.Contains(f.Summary, common) {
+		t.Errorf("bare vendor prefix resolved to unrelated global key: %q", f.Summary)
+	}
+	if strings.Contains(f.Summary, "…") {
+		t.Errorf("row-specific format mention was not restored: %q", f.Summary)
+	}
+	if !strings.Contains(f.Summary, own) {
+		t.Errorf("row-specific key not restored: %q", f.Summary)
+	}
+}

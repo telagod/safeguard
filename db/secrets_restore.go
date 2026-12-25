@@ -10,7 +10,7 @@ import (
 
 // restoreMaskedSecretsFlag guards the one-time startup pass. The version is
 // bumped when the abbreviation patterns gain coverage.
-const restoreMaskedSecretsFlag = "secret_plaintext_restore_v3"
+const restoreMaskedSecretsFlag = "secret_plaintext_restore_v4"
 
 // RestoreMaskedSecretsOnce rewrites legacy masked credential abbreviations
 // ("<fe4893…fa09>", "sk-proj-…EgQA", "sk-proj-****…ilYA", "fe48932c...")
@@ -53,6 +53,7 @@ func (d *DB) RestoreMaskedSecrets() (int, error) {
 			res.addPoolText(c.val)
 		}
 	}
+	prunePoolFragments(res.pool)
 	// Keys that only ever reached the database through agent logs need their
 	// full form recovered before the display tables can be restored.
 	if prefixes := res.unresolvedPrefixes(texts); len(prefixes) > 0 {
@@ -64,10 +65,11 @@ func (d *DB) RestoreMaskedSecrets() (int, error) {
 		if r.poolOnly {
 			continue
 		}
+		rowRes := res.forRow(r.cols)
 		changed := false
 		for i := range r.cols {
 			c := &r.cols[i]
-			next := res.restore(c.val)
+			next := rowRes.restore(c.val)
 			if next != c.val {
 				c.val = next
 				changed = true
@@ -76,10 +78,13 @@ func (d *DB) RestoreMaskedSecrets() (int, error) {
 		if !changed {
 			continue
 		}
-		if err := d.updateRestoreRow(r); err != nil {
+		changed, err := d.updateRestoreRow(r)
+		if err != nil {
 			return updated, err
 		}
-		updated++
+		if changed {
+			updated++
+		}
 	}
 	if updated > 0 {
 		log.Printf("[secrets] restored plaintext credentials in %d row(s)", updated)
@@ -89,6 +94,7 @@ func (d *DB) RestoreMaskedSecrets() (int, error) {
 
 type restoreCol struct {
 	name string
+	orig string
 	val  string
 	json bool
 }
@@ -118,6 +124,9 @@ func (d *DB) loadRestoreRows() ([]restoreRow, error) {
 			}
 			if err := rs.Scan(dest...); err != nil {
 				return err
+			}
+			for i := range row.cols {
+				row.cols[i].orig = row.cols[i].val
 			}
 			out = append(out, row)
 		}
@@ -172,35 +181,73 @@ FROM finding_traffic_bindings`, []restoreCol{{name: "note"}}); err != nil {
 	return out, rs.Err()
 }
 
-func (d *DB) updateRestoreRow(r restoreRow) error {
+// updateRestoreRow writes only changed columns, guarded by compare-and-swap on
+// the original value of each column so a concurrent agent write during the
+// pass is never clobbered by a stale snapshot. It reports whether the row was
+// written.
+func (d *DB) updateRestoreRow(r restoreRow) (bool, error) {
 	if len(r.cols) == 0 {
-		return nil
+		return false, nil
 	}
 	// poolOnly rows are never written back.
 	sets := make([]string, 0, len(r.cols))
-	args := make([]any, 0, len(r.cols)+1)
+	guards := make([]string, 0, len(r.cols))
+	args := make([]any, 0, len(r.cols)*2+1)
 	args = append(args, r.id)
 	for _, c := range r.cols {
+		if c.val == c.orig {
+			continue
+		}
 		args = append(args, c.val)
 		expr := fmt.Sprintf("$%d", len(args))
 		if c.json {
 			expr += "::jsonb"
 		}
 		sets = append(sets, fmt.Sprintf("%s=%s", c.name, expr))
+		args = append(args, c.orig)
+		guard := fmt.Sprintf("%s IS NOT DISTINCT FROM $%d", c.name, len(args))
+		if c.json {
+			guard = fmt.Sprintf("%s IS NOT DISTINCT FROM $%d::jsonb", c.name, len(args))
+		}
+		guards = append(guards, guard)
 	}
 	if len(sets) == 0 {
-		return nil
+		return false, nil
 	}
-	_, err := d.Exec(`UPDATE `+r.table+` SET `+strings.Join(sets, ", ")+` WHERE id=$1`, args...)
-	return err
+	query := `UPDATE ` + r.table + ` SET ` + strings.Join(sets, ", ") + ` WHERE id=$1 AND ` + strings.Join(guards, " AND ")
+	res, err := d.Exec(query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 type maskResolver struct {
 	pool map[string]int
+	row  map[string]int
 }
 
 func newMaskResolver() *maskResolver {
 	return &maskResolver{pool: map[string]int{}}
+}
+
+// forRow returns a resolver that prefers full tokens present in the same row.
+// Prose mentions like "sk-proj-…T3BlbkFJ…" are ambiguous across the global
+// pool; the key quoted in that very finding is the right answer.
+func (r *maskResolver) forRow(cols []restoreCol) *maskResolver {
+	row := &maskResolver{pool: r.pool, row: map[string]int{}}
+	for _, c := range cols {
+		for _, m := range restoreFullSecretRe.FindAllString(c.val, -1) {
+			if isPlausiblePoolToken(m) {
+				row.row[m]++
+			}
+		}
+	}
+	return row
 }
 
 var (
@@ -208,7 +255,7 @@ var (
 	restoreEllipsisRe   = regexp.MustCompile(`([A-Za-z0-9_.-]+)…([A-Za-z0-9_.-]+)`)
 	restoreMaskedGapRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)(?:\*{2,}|\.{3,}|…|[（(][^）)]{0,8}[）)])+([A-Za-z0-9]{2,})`)
 	restoreDotsRe       = regexp.MustCompile(`([A-Za-z0-9_-]+)\.\.\.([A-Za-z0-9_-]+)`)
-	restoreTailDotsRe   = regexp.MustCompile(`([A-Za-z0-9_-]{8,})\.\.\.`)
+	restoreTailDotsRe   = regexp.MustCompile(`([A-Za-z0-9_-]{8,})\.\.\.([^A-Za-z0-9_-]|$)`)
 	restoreTailEllipRe  = regexp.MustCompile(`((?:sk-|ya29\.|SG\.|EAA)[A-Za-z0-9_.-]+|[A-Za-z0-9_-]{8,})…`)
 	restoreHexTailRe    = regexp.MustCompile(`([0-9a-fA-F]{6,})…`)
 	restoreBrokenHashRe = regexp.MustCompile(`([0-9a-fA-F]{16})[\x{FFFD}]+`)
@@ -217,13 +264,75 @@ var (
 
 func (r *maskResolver) addPoolText(s string) {
 	for _, m := range restoreFullSecretRe.FindAllString(s, -1) {
+		if !isPlausiblePoolToken(m) {
+			continue
+		}
 		r.pool[m]++
 	}
 }
 
-// better reports whether candidate (n, length) beats the current best.
-func better(n, l, bestN, bestL int) bool {
-	return n > bestN || (n == bestN && l > bestL)
+// prunePoolFragments drops pool tokens that are substrings of a longer pool
+// token, such as the header/payload/signature pieces of a JWT matched apart
+// from the whole token. Those fragments otherwise match prose ellipses and
+// splice half a token into another token's mention.
+func prunePoolFragments(pool map[string]int) {
+	keys := make([]string, 0, len(pool))
+	for k := range pool {
+		keys = append(keys, k)
+	}
+	for _, small := range keys {
+		if len(small) < 16 {
+			continue
+		}
+		for _, big := range keys {
+			if len(big) > len(small) && strings.Contains(big, small) {
+				delete(pool, small)
+				break
+			}
+		}
+	}
+}
+
+// isPlausiblePoolToken drops generic 32+ character matches that are really
+// lowercase hostnames or identifiers (for example the egress proxy container
+// name) rather than credentials. Vendor-prefixed keys and hex digests pass.
+func isPlausiblePoolToken(tok string) bool {
+	if isSecretPrefix(tok) || strings.HasPrefix(tok, "sk-") {
+		return true
+	}
+	// A bare "eyJ..." base64 chunk without dots is a JWT header (or a
+	// deliberately truncated token), not a complete token; using it to
+	// expand "eyJ...…" prose would splice the header onto the ellipsis.
+	if strings.HasPrefix(tok, "eyJ") && !strings.Contains(tok, ".") {
+		return false
+	}
+	if isHexToken(tok) {
+		return true
+	}
+	hasUpper, hasLower := false, false
+	for _, c := range tok {
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		} else if c >= 'a' && c <= 'z' {
+			hasLower = true
+		}
+	}
+	if !hasUpper && !hasLower {
+		return true
+	}
+	return hasUpper && hasLower
+}
+
+func isHexToken(tok string) bool {
+	if len(tok) < 32 {
+		return false
+	}
+	for _, c := range tok {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // resolve finds the full secret matching prefix and suffix, preferring the
@@ -233,28 +342,66 @@ func (r *maskResolver) resolve(prefix, suffix string) string {
 	if len(prefix) < 4 || len(suffix) < 3 {
 		return ""
 	}
-	best, bestN, bestL, tie := "", 0, 0, false
-	for full, n := range r.pool {
+	if full := uniqueMatch(r.row, prefix, suffix); full != "" {
+		return full
+	}
+	// A format mention like "sk-proj-…T3BlbkFJ…" or a JWT header shared by
+	// many tokens does not identify one secret: with several candidates a
+	// frequency pick would splice in an unrelated key, so leave it alone.
+	if r.countMatches(prefix, suffix) != 1 {
+		return ""
+	}
+	return uniqueMatch(r.pool, prefix, suffix)
+}
+
+// countMatches counts distinct pool tokens matching prefix and suffix.
+func (r *maskResolver) countMatches(prefix, suffix string) int {
+	n := 0
+	for full := range r.pool {
+		if len(full) <= len(prefix)+len(suffix) {
+			continue
+		}
+		if strings.HasPrefix(full, prefix) && strings.HasSuffix(full, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+// uniqueMatch returns the only token in pool matching prefix and suffix.
+func uniqueMatch(pool map[string]int, prefix, suffix string) string {
+	found := ""
+	for full := range pool {
 		if len(full) <= len(prefix)+len(suffix) {
 			continue
 		}
 		if !strings.HasPrefix(full, prefix) || !strings.HasSuffix(full, suffix) {
 			continue
 		}
-		if full == best {
+		if full == found {
 			continue
 		}
-		switch {
-		case n == bestN && len(full) == bestL:
-			tie = true
-		case better(n, len(full), bestN, bestL):
-			best, bestN, bestL, tie = full, n, len(full), false
+		if found != "" {
+			return ""
+		}
+		found = full
+	}
+	return found
+}
+
+var vendorSecretPrefixes = []string{"sk-ant-", "sk-proj-", "sk-svcacct-", "sk-", "sk_", "gsk_", "glpat-", "AIza", "xox", "ghp_", "gho_", "ghs_", "github_pat_", "AKIA", "ya29.", "SG.", "EAA"}
+
+// isBareVendorPrefix reports whether prefix names only the vendor format with
+// no key-specific characters, e.g. "sk-proj-". Resolving such a prefix by
+// frequency would pick whichever key is most common, which is wrong for a
+// prose mention of the key format.
+func isBareVendorPrefix(prefix string) bool {
+	for _, pre := range vendorSecretPrefixes {
+		if strings.HasPrefix(prefix, pre) && len(prefix)-len(pre) < 4 {
+			return true
 		}
 	}
-	if best != "" && !tie {
-		return best
-	}
-	return ""
+	return false
 }
 
 func (r *maskResolver) resolvePrefix(prefix string) string {
@@ -265,29 +412,20 @@ func (r *maskResolver) resolvePrefix(prefix string) string {
 	if len(prefix) < minLen {
 		return ""
 	}
-	best, bestN, bestL, tie := "", 0, 0, false
-	for full, n := range r.pool {
-		if !strings.HasPrefix(full, prefix) {
-			continue
-		}
-		if full == best {
-			continue
-		}
-		switch {
-		case n == bestN && len(full) == bestL:
-			tie = true
-		case better(n, len(full), bestN, bestL):
-			best, bestN, bestL, tie = full, n, len(full), false
-		}
+	if full := uniqueMatch(r.row, prefix, ""); full != "" {
+		return full
 	}
-	if best != "" && !tie {
-		return best
+	// Ambiguous prefixes (a shared JWT header, a bare vendor prefix) must not
+	// be guessed from the global pool; restoring them can splice an unrelated
+	// token. Only a unique match is safe to substitute.
+	if r.countMatches(prefix, "") != 1 {
+		return ""
 	}
-	return ""
+	return uniqueMatch(r.pool, prefix, "")
 }
 
 func (r *maskResolver) restore(s string) string {
-	if s == "" || (!strings.Contains(s, "…") && !strings.Contains(s, "...") && !strings.Contains(s, "***") && !strings.Contains(s, "\uFFFD")) {
+	if s == "" || (!strings.Contains(s, "…") && !strings.Contains(s, "...") && !strings.Contains(s, "***") && !strings.Contains(s, "**") && !strings.Contains(s, "掩码") && !strings.Contains(s, "\uFFFD")) {
 		return s
 	}
 	s = restoreBrokenHashRe.ReplaceAllString(s, "$1")
@@ -345,7 +483,7 @@ func (r *maskResolver) restore(s string) string {
 			return tok
 		}
 		if full := r.resolvePrefix(m[1]); full != "" {
-			return full
+			return full + m[2]
 		}
 		return tok
 	})
@@ -381,7 +519,7 @@ func (r *maskResolver) unresolvedPrefixes(texts []string) []string {
 		if !isSecretPrefix(prefix) && isSecretLikePrefix(prefix) {
 			minLen = 6
 		}
-		if len(prefix) < minLen || !isSecretLikePrefix(prefix) || seen[prefix] {
+		if isBareVendorPrefix(prefix) || len(prefix) < minLen || !isSecretLikePrefix(prefix) || seen[prefix] {
 			return
 		}
 		if r.resolve(prefix, suffix) == "" && r.resolvePrefix(prefix) == "" {
@@ -450,7 +588,7 @@ func (d *DB) lookupLogSecrets(r *maskResolver, prefixes []string) {
 }
 
 func isSecretPrefix(p string) bool {
-	for _, pre := range []string{"sk-", "sk_", "gsk_", "glpat-", "AIza", "xox", "ghp_", "gho_", "github_pat_", "AKIA"} {
+	for _, pre := range vendorSecretPrefixes {
 		if strings.HasPrefix(p, pre) {
 			return true
 		}
