@@ -89,7 +89,8 @@ var (
 	// ErrPolicyFenced marks a request rejected by the runner's policy fence
 	// (stale revision, pending revocation, expired ticket). It is not a runner
 	// or Docker outage and must never pause a task as sandbox_unavailable.
-	ErrPolicyFenced = errors.New("sandbox policy fenced")
+	ErrPolicyFenced   = errors.New("sandbox policy fenced")
+	errRunDirRejected = errors.New("sandbox run directory verification failed")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be
@@ -213,7 +214,8 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	}, nil
 }
 
-// IsUnavailable reports whether err indicates the sandbox runner or Docker cannot be reached.
+// IsUnavailable reports runner, Docker or workspace isolation failures that
+// require pausing the task.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable)
+	return errors.Is(err, ErrRunnerUnavailable) || errors.Is(err, ErrDockerUnavailable) || errors.Is(err, errRunDirRejected)
 }

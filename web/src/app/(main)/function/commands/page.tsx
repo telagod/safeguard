@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { reportsCurlCAError } from "@/lib/bash-exit-status";
 import { formatShortDateTime } from "@/lib/format";
 import type { CommandRecord } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -43,6 +44,31 @@ function truncate(s: string, maxLen: number): string {
 
 const PAGE_SIZES = [25, 50, 100];
 const CMD_MAX_LEN = 80;
+
+function CommandStatus({ command }: { command: CommandRecord }) {
+  if (reportsCurlCAError(command.tool, command.output)) {
+    return (
+      <Badge
+        variant={command.is_error ? "destructive" : "outline"}
+        className={cn("text-xs", !command.is_error && "text-amber-700 dark:text-amber-400")}
+      >
+        {command.is_error && `${t("Failed")} · `}
+        {t("curl CA error (77)")}
+      </Badge>
+    );
+  }
+  if (command.is_error)
+    return (
+      <Badge variant="destructive" className="text-xs">
+        {t("Failed")}
+      </Badge>
+    );
+  return (
+    <Badge variant="secondary" className="text-emerald-600 text-xs">
+      {t("Success")}
+    </Badge>
+  );
+}
 
 export default function CommandsPage() {
   const [state, dispatch] = React.useReducer(commandsPageReducer, initialCommandsPageState);
@@ -155,15 +181,7 @@ export default function CommandsPage() {
           <code className="block truncate font-mono text-xs">{truncate(toolInput(cmd.command), CMD_MAX_LEN)}</code>
         </TableCell>
         <TableCell>
-          {cmd.is_error ? (
-            <Badge variant="destructive" className="text-xs">
-              {t("Failed")}
-            </Badge>
-          ) : (
-            <Badge variant="secondary" className="text-emerald-600 text-xs">
-              {t("Success")}
-            </Badge>
-          )}
+          <CommandStatus command={cmd} />
         </TableCell>
       </TableRow>
     ));
@@ -360,15 +378,7 @@ export default function CommandsPage() {
                   <Badge variant="secondary" className="font-mono text-xs">
                     {selected.tool || "-"}
                   </Badge>
-                  {selected.is_error ? (
-                    <Badge variant="destructive" className="text-xs">
-                      {t("Failed")}
-                    </Badge>
-                  ) : (
-                    <Badge variant="secondary" className="text-emerald-600 text-xs">
-                      {t("Success")}
-                    </Badge>
-                  )}
+                  <CommandStatus command={selected} />
                 </div>
               </SheetHeader>
               <div className="grid min-h-0 flex-1 grid-rows-2 divide-y">

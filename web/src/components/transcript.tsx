@@ -33,7 +33,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { isCurrentRequest } from "@/lib/approval-state";
-import { reportsBashExit127 } from "@/lib/bash-exit-status";
+import { reportsBashExit127, reportsCurlCAError } from "@/lib/bash-exit-status";
 import { selectedMentions } from "@/lib/chat-mentions";
 import { formatBytes } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
@@ -412,7 +412,7 @@ const ToolBlock = React.memo(function ToolBlock({
 }) {
   const [open, setOpen] = React.useState(focused);
   const targetRef = React.useRef<HTMLElement>(null);
-  const [detail, setDetail] = React.useState<{ text: string; bashExit127: boolean } | null>(null);
+  const [detail, setDetail] = React.useState<{ text: string; bashExit127: boolean; caError: boolean } | null>(null);
   // what we last loaded, keyed by the underlying step seqs. When the tool result
   // arrives after we expanded mid-run (command only), this key changes and the
   // effect below re-fetches — so the output shows up instead of being cached out.
@@ -425,6 +425,7 @@ const ToolBlock = React.memo(function ToolBlock({
   const ok = !!result && !result.is_error;
   function toolStatusTone() {
     if (running) return "text-muted-foreground";
+    if (ok && detail?.caError) return "text-amber-700 dark:text-amber-400";
     return ok ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400";
   }
   const statusTone = toolStatusTone();
@@ -435,6 +436,7 @@ const ToolBlock = React.memo(function ToolBlock({
   // status only — the full result lives behind the expand ([Output]), not previewed inline
   function toolStatusText() {
     if (running) return t("Running…");
+    if (ok && detail?.caError) return t("curl CA error (77)");
     return ok ? "✓" : t("✕ Failed");
   }
   const statusText = toolStatusText();
@@ -444,9 +446,7 @@ const ToolBlock = React.memo(function ToolBlock({
   React.useEffect(() => {
     if (!open || loadedKey.current === detailKey) return;
     let live = true;
-    const segs: { label: string; seq: number; command: boolean }[] = [];
-    if (use) segs.push({ label: t("Command"), seq: use.seq, command: true });
-    if (result) segs.push({ label: t("Output") + (result.is_error ? " ✕" : " ✓"), seq: result.seq, command: false });
+    const segs = [use, result].filter((step) => step !== undefined);
     void Promise.all(
       segs.map((x) =>
         getDetail(x.seq)
@@ -456,9 +456,17 @@ const ToolBlock = React.memo(function ToolBlock({
     ).then((parts) => {
       if (!live) return;
       const resultText = result ? parts[parts.length - 1] : undefined;
+      const caError = reportsCurlCAError(toolName, resultText ?? "");
+      let outputMark = result?.is_error ? " ✕" : " ✓";
+      if (caError && !result?.is_error) outputMark = " ⚠";
       setDetail({
+        caError,
         text: segs
-          .map((x, i) => `[${x.label}]\n${x.command ? toolInputText(toolName, parts[i]) : parts[i]}`)
+          .map((step, i) =>
+            step === use
+              ? `[${t("Command")}]\n${toolInputText(toolName, parts[i])}`
+              : `[${t("Output")}${outputMark}]\n${parts[i]}`,
+          )
           .join("\n\n"),
         bashExit127:
           toolName === "Bash" &&
@@ -534,6 +542,11 @@ const ToolBlock = React.memo(function ToolBlock({
         {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
         <span className={`ml-auto shrink-0 font-medium ${statusTone}`}>{statusText}</span>
       </button>
+      {open && detail?.caError && (
+        <p className="mb-1 ml-3 text-amber-700 sm:ml-7 dark:text-amber-400" role="status">
+          {t("The output contains curl error 77. curl could not read its CA certificate file.")}
+        </p>
+      )}
       {open && detail?.bashExit127 && (
         <p className="mb-1 ml-3 text-muted-foreground sm:ml-7" role="status">
           {t("Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.")}

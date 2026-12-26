@@ -1600,28 +1600,33 @@ function TaskEgressCard({ taskId, scope }: { taskId: string; scope: TaskScopeSta
                   {t("decisions from egress.jsonl")}
                 </span>
               ) : (
-                <span>{t("The per-task audit file is not being written yet.")}</span>
+                <span>{t("The task's egress audit file is unavailable.")}</span>
               )}
             </div>
 
-            {recent.length > 0 ? (
+            {recent.length > 0 && (
               <div className="flex flex-col gap-1">
+                <p className="text-muted-foreground text-xs">
+                  {t("An allowed connection does not confirm that the HTTP request and response were recorded.")}
+                </p>
                 {recent.map((entry, i) => (
                   <div
                     key={egressEntryKey(i, entry)}
-                    className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                    className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs"
                   >
-                    <span className="min-w-0 flex-1 truncate font-mono">
+                    <span className="min-w-0 flex-1 basis-36 truncate font-mono">
                       {entry.host}:{entry.port}
                     </span>
+                    <span className="max-w-full truncate font-mono">{entry.protocol}</span>
                     <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
                     <span className="truncate font-mono text-muted-foreground">{entry.resolved_ip}</span>
                     <span className="shrink-0 text-muted-foreground">{formatShortDateTime(entry.ts)}</span>
                   </div>
                 ))}
               </div>
-            ) : (
-              <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+            )}
+            {recent.length === 0 && view.audit_written && (
+              <p className="text-muted-foreground text-xs">{t("No decisions to display.")}</p>
             )}
             {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
           </>

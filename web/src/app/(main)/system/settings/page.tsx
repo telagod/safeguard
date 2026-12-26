@@ -751,22 +751,16 @@ export default function SystemSettingsPage() {
                   </CardTitle>
                   <CardDescription>
                     {t(
-                      "When enabled, every agent's HTTP traffic is stored in full through the recording proxy, and agents are injected with the traffic_search / traffic_get tools and proxy configuration (the prompt includes proxy notes).",
+                      "The recording proxy saves HTTP exchanges it can read. Sandbox HTTPS tunnels can appear in the egress audit without a saved request or response.",
                     )}
                     <br />
-                    {rich(
-                      t(
-                        "When off (default) no traffic is recorded: the agent does <b>not</b> receive proxy configuration or traffic tools, and the prompt contains <b>no</b> proxy-related content. Agents are rebuilt immediately after switching.",
-                      ),
-                    )}
+                    {t("Capture is off by default. Changing it leaves the sandbox egress policy in place.")}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-2.5">
                   <div className="flex items-center justify-between gap-4">
                     <Label htmlFor="traffic-capture" className="font-normal text-muted-foreground text-sm">
-                      {trafficCapture
-                        ? t("On · recording traffic and injecting proxy")
-                        : t("Off · no recording, no proxy injection")}
+                      {trafficCapture ? t("Capture enabled") : t("Capture disabled")}
                     </Label>
                     <Switch
                       id="traffic-capture"

@@ -102,7 +102,14 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 				return errWorkerRetiring
 			case "policy_fenced":
 				return fmt.Errorf("%w: %s", ErrPolicyFenced, code)
-			case "lease_invalid", "admission_rejected", "untrusted_run", "bad_request":
+			case "lease_invalid", "admission_rejected", "bad_request":
+				return fmt.Errorf("%w: %s", ErrBadRequest, code)
+			case "untrusted_run":
+				// A run directory that fails isolation is persistent, not a
+				// request defect: Exec surfaces it as unavailable so the task pauses.
+				if _, exec := reqBody.(ExecRequest); exec {
+					return errRunDirRejected
+				}
 				return fmt.Errorf("%w: %s", ErrBadRequest, code)
 			case "docker_unavailable":
 				return fmt.Errorf("%w: %s", ErrDockerUnavailable, code)
@@ -130,6 +137,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		case http.StatusNotFound:
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
+			var failure struct {
+				Error string `json:"error"`
+			}
+			if _, exec := reqBody.(ExecRequest); exec && decodeRunnerResponse(respRaw, &failure) && failure.Error == errUntrustedRun.Error() {
+				return errRunDirRejected
+			}
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 		case http.StatusBadGateway:
 			return fmt.Errorf("%w: %s", ErrProxyBlocked, msg)

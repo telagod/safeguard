@@ -218,6 +218,13 @@ export function FindingTrafficPanel({
               </AlertDescription>
             </Alert>
           ) : null}
+          {data && data.bindings.length > 0 && data.bindings.every((binding) => binding.role === "baseline") && (
+            <Alert>
+              <AlertDescription>
+                {t("Only baseline traffic is linked. No proof request or response is attached.")}
+              </AlertDescription>
+            </Alert>
+          )}
           {renderBindings()}
         </CardContent>
       </Card>
