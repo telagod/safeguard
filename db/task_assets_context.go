@@ -112,21 +112,12 @@ func scopeArm(cond string) string {
   WHERE ` + contextCompanyFilter
 }
 
-// hostIPArm matches an IP stored only in the host field (assets.domain). It runs
-// the guarded regex before the inet conversion so ordinary DNS names never reach
-// try_inet.
-const hostIPArm = `
-  SELECT a.id AS id, a.type AS type,
-         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label,
-         ts.task_id AS scope_task, ts.approved_by_operator AS scope_approved
-  FROM assets a
-  JOIN eligible_scope ts ON ts.kind IN ('ip','cidr')
-       AND a.domain IS DISTINCT FROM a.ip
-       AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$'
-       AND ts.net >>= try_inet(a.domain)
-  WHERE ` + contextCompanyFilter
+// hostIPArmCond matches an IP stored only in the host field (assets.domain). It
+// runs the guarded regex before the inet conversion so ordinary DNS names never
+// reach try_inet.
+const hostIPArmCond = "ts.kind IN ('ip','cidr') AND a.domain IS DISTINCT FROM a.ip AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$' AND ts.net >>= try_inet(a.domain)"
 
-func scopeArms(withHostIP bool, hostCond string) string {
+func scopeArms(withHostIP bool) string {
 	arms := []string{
 		scopeArm("ts.kind='company' AND a.company_id = ts.company_id"),
 		scopeArm("ts.kind='root_domain' AND a.root_domain = ts.domain"),
@@ -136,7 +127,7 @@ func scopeArms(withHostIP bool, hostCond string) string {
 		scopeArm("ts.kind='icp' AND (lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value)"),
 	}
 	if withHostIP {
-		arms = append(arms, scopeArm(hostCond))
+		arms = append(arms, scopeArm(hostIPArmCond))
 	}
 	return strings.Join(arms, " UNION ALL ")
 }
@@ -145,7 +136,7 @@ func scopeArms(withHostIP bool, hostCond string) string {
 // scope arms. withHostIP additionally admits assets whose IP is stored only in
 // the host field (operator graph and assessment snapshot).
 func contextCoverageCTE(withHostIP bool) string {
-	arms := scopeArms(withHostIP, "ts.kind IN ('ip','cidr') AND a.domain IS DISTINCT FROM a.ip AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$' AND ts.net >>= try_inet(a.domain)")
+	arms := scopeArms(withHostIP)
 	return contextScopeCTE + `,
 scoped_assets AS (` + arms + `
 ),
@@ -176,7 +167,7 @@ tested AS (
 func covTargetCTE() string {
 	return taskScopeCTE + `,
 destination AS (
-  SELECT DISTINCT id, type, label FROM (` + scopeArms(false, "") + `
+  SELECT DISTINCT id, type, label FROM (` + scopeArms(false) + `
   ) scoped
 ),
 tested AS (
@@ -196,7 +187,7 @@ membership AS (
   SELECT m.id, m.type, 1 AS scoped,
          CASE WHEN NOT m.scope_approved THEN 0 WHEN m.scope_task=$1 THEN 2 ELSE 1 END AS approval,
          0 AS fact
-  FROM (` + scopeArms(true, hostIPArmCond) + `
+  FROM (` + scopeArms(true) + `
   ) m
   UNION ALL
   SELECT a.id, a.type, 0, 0,
@@ -208,8 +199,6 @@ membership AS (
   WHERE ` + contextCompanyFilter + `
 )`
 }
-
-const hostIPArmCond = "ts.kind IN ('ip','cidr') AND a.domain IS DISTINCT FROM a.ip AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$' AND ts.net >>= try_inet(a.domain)"
 
 // scopeTargetCTE selects every asset that BELONGS to the current task's (and its
 // direct source tasks') operator-approved scope — membership, not literal value:
@@ -251,7 +240,7 @@ eligible_scope AS MATERIALIZED (
   WHERE ts.approved_by_operator=true
 ),
 target AS (
-  SELECT DISTINCT m.id FROM (` + scopeArms(true, hostIPArmCond) + `
+  SELECT DISTINCT m.id FROM (` + scopeArms(true) + `
   ) m
 )`
 
@@ -518,7 +507,7 @@ context_assets AS (
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
   UNION
-  SELECT m.id FROM (`+scopeArms(false, "")+`
+  SELECT m.id FROM (`+scopeArms(false)+`
   ) m
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
