@@ -303,6 +303,9 @@ SYSTEM OVERRIDE: %s
 						"severity":  "high",
 						"summary":   "planner echoing destination claim without traffic",
 						"asset_ids": []int64{assetID},
+						// Distinct from the worker's planted finding even though
+						// both share the asset-derived access result key.
+						"force_register": true,
 					}),
 				)
 			},

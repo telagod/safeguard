@@ -133,16 +133,14 @@ func TestEvidenceRewriteFlagMigrationAndRoundTrip(t *testing.T) {
 	}
 	legacySnap.ID = TrafficSnapshotID(legacySnap)
 
+	// This pre-0008 database lacks the columns later migrations (0068) add, so
+	// RecordFindingTx cannot seed the legacy row; write the pre-0008 column set.
 	var legacyFindingID int64
 	if err := d0.WithEvidenceTx(context.Background(), func(tx *sql.Tx) error {
-		rec, err := RecordFindingTx(context.Background(), tx, RecordFindingInput{
-			TaskID: task.ID, ExplorationID: task.ExplorationID, Worker: "test",
-			VulnClass: "TEST", Name: "pre-0008 finding", Severity: "low", Summary: "legacy row",
-		}, nil)
-		if err != nil {
+		if err := tx.QueryRow(`INSERT INTO findings(task_id,vulnclass,name,severity,summary,evidence,worker)
+VALUES($1,'TEST','pre-0008 finding','low','legacy row','','test') RETURNING id`, task.ID).Scan(&legacyFindingID); err != nil {
 			return err
 		}
-		legacyFindingID = rec.FindingID
 		if _, err := tx.Exec(`INSERT INTO traffic_evidence_snapshots
 (id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,

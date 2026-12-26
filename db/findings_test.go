@@ -336,7 +336,9 @@ func TestFindingsPageAndStats(t *testing.T) {
 	}
 
 	// Stats: whole-table, so assert our contribution is reflected (>=) and the
-	// marker vulnclass is present.
+	// marker vulnclass is present. The default cards hide noise (resolved,
+	// ignored, duplicate, false_positive), so only the 2 pending rows of the
+	// seed count: 1 critical and 1 high.
 	st, err := d.FindingStats()
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +346,7 @@ func TestFindingsPageAndStats(t *testing.T) {
 	if st.Critical < 1 {
 		t.Fatalf("stats critical undercount: %+v", st)
 	}
-	if st.Total < 6 || st.High < 3 || st.Low < 2 || st.Pending < 2 {
+	if st.Total < 2 || st.High < 1 || st.Pending < 2 {
 		t.Fatalf("stats undercount: %+v", st)
 	}
 	if !slices.Contains(st.VulnClasses, vc) {

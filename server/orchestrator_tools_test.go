@@ -119,7 +119,9 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 		t.Fatal(err)
 	}
 	autoTools := autoProv.set()
-	for _, want := range []string{"spawn_task", "add_task_hint", "set_goals", "set_constraints", "list_tasks", "get_task_graph", "list_task_findings", "list_assets"} {
+	// list_assets is trimmed from auto's default bindings (toolcatalog.go), so it
+	// is not part of the default surface here.
+	for _, want := range []string{"spawn_task", "add_task_hint", "set_goals", "set_constraints", "list_tasks", "get_task_graph", "list_task_findings"} {
 		if !autoTools[want] {
 			t.Errorf("auto missing %q", want)
 		}
