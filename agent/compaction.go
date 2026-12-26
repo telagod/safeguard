@@ -516,9 +516,13 @@ func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g
 	// An already-stale block (empty stamp) keeps its empty ExpectedStamp: the
 	// whole batch is rejected at commit (or earlier by replaceBatch's hot
 	// check), rather than aborting a concurrent batch mid-compression.
-	stamp, err := ts.DigestInputStamp(ctx, b.Members, b.Anchors)
-	if err != nil {
-		return db.PreparedDigest{}, &compactionBlockFailure{err: err}
+	var stamp string
+	if ts != nil {
+		var err error
+		stamp, err = ts.DigestInputStamp(ctx, b.Members, b.Anchors)
+		if err != nil {
+			return db.PreparedDigest{}, &compactionBlockFailure{err: err}
+		}
 	}
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
