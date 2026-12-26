@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - **Conversation inbox and lifecycle.** Migration `0066_conversation_inbox.sql` adds pagination/search/lifecycle/triage/cost columns, a message-level `conversation_search` index, activity-driven stats triggers, and per-conversation LLM cost attribution. `GET /api/conversations` now supports cursor pagination, views (`active`, `archived`, `trash`, `pinned`, `unread`, `needs_attention`), agent/outcome/tag/linked filters, and facet counts; `GET /api/conversations/changes` + `/running` replace full-list polling. Conversations can be archived, moved to Trash (30-day retention with restore/purge), pinned, tagged, snoozed, exported, and branched from any message (`POST /api/conversations/{id}/fork`, `GET /api/conversations/{id}/branches`). The chat page gained a server-paged rail, search, message search, cross-conversation Ask AI with citations, a Continue queue with AI recaps, and an AI Tidy-up proposal sheet with reversible apply.
@@ -1474,7 +1476,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/telagod/safeguard/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/telagod/safeguard/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/telagod/safeguard/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/telagod/safeguard/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/telagod/safeguard/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/telagod/safeguard/compare/v0.5.1...v0.6.0
