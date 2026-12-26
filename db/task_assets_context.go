@@ -23,28 +23,10 @@ context_tasks AS (
   WHERE relation.task_id=$1
 )`
 
-// Shared membership predicate for the legacy listing and operator assessment.
-// Keep the latter's denominator identical without projecting labels or bodies.
-const coverageScopeJoin = `
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
-`
-
 // Cross-company scope is opt-in. A task with approved company rows
 // may also see unassigned assets, but never those owned by a different company.
 const contextCompanyCTE = directTaskContextCTE + `,
-task_companies AS (
+task_companies AS MATERIALIZED (
   SELECT DISTINCT ts.company_id
   FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
@@ -54,13 +36,112 @@ task_companies AS (
 const contextCompanyFilter = `(NOT EXISTS (SELECT 1 FROM task_companies)
     OR a.company_id IS NULL OR a.company_id IN (SELECT company_id FROM task_companies))`
 
-const contextCoverageCTE = contextCompanyCTE + `,
-target AS (
-  SELECT DISTINCT a.id, a.type,
-         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-` + coverageScopeJoin + `
+// declaredScopeFilter keeps a task_scope row ts in the coverage match only when it is
+// declared (source<>'auto') or when it is an auto row under a domain or IP root the same
+// task declared: the same or a deeper domain of a declared root_domain/subdomain, or a
+// net inside a declared ip/cidr. A declared company, icp or keyword row is not a root
+// here. Auto rows come from destination-derived content (insert_assets, intent
+// asset_ids), so anything else stays out of the coverage denominator.
+//
+// The scope CTEs below materialize this decision once per query into
+// eligible_scope; it used to be a correlated EXISTS re-run for every asset row,
+// scanning task_scope tens of thousands of times per request.
+const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
+    SELECT 1 FROM declared_roots d
+    WHERE d.task_id = ts.task_id AND (
+         (d.domain IS NOT NULL AND ts.domain IS NOT NULL
+          AND (ts.domain = d.domain OR right(ts.domain, length(d.domain)+1) = '.' || d.domain))
+      OR (d.net IS NOT NULL AND ts.net IS NOT NULL AND ts.net <<= d.net)
+    )
+  ))`
+
+const declaredRootsCTE = `,
+declared_roots AS MATERIALIZED (
+  SELECT ts.task_id,
+         CASE WHEN ts.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL THEN ts.domain END AS domain,
+         CASE WHEN ts.kind IN ('ip','cidr') AND ts.net IS NOT NULL THEN ts.net END AS net
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.source <> 'auto'
+)`
+
+// contextScopeCTE resolves the scope rows that count toward coverage for the
+// current task and its direct source tasks.
+const contextScopeCTE = contextCompanyCTE + declaredRootsCTE + `,
+eligible_scope AS MATERIALIZED (
+  SELECT ts.task_id, ts.kind, ts.company_id, ts.collection_id, ts.domain, ts.net, ts.value, ts.approved_by_operator
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
-    AND ` + contextCompanyFilter + `
+)`
+
+// taskScopeCTE is the single-task counterpart of contextScopeCTE for the legacy
+// per-task readers (TaskCoverage / ListUntestedAssets), which read one task's
+// own scope rows and ignore direct source tasks. $1=taskID.
+const taskScopeCTE = `
+task_companies AS MATERIALIZED (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  WHERE ts.task_id=$1 AND ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
+),
+declared_roots AS MATERIALIZED (
+  SELECT ts.task_id,
+         CASE WHEN ts.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL THEN ts.domain END AS domain,
+         CASE WHEN ts.kind IN ('ip','cidr') AND ts.net IS NOT NULL THEN ts.net END AS net
+  FROM task_scope ts
+  WHERE ts.task_id=$1 AND ts.source <> 'auto'
+),
+eligible_scope AS MATERIALIZED (
+  SELECT ts.task_id, ts.kind, ts.company_id, ts.collection_id, ts.domain, ts.net, ts.value, ts.approved_by_operator
+  FROM task_scope ts
+  WHERE ts.task_id=$1 AND ` + declaredScopeFilter + `
+)`
+
+// scopeArm renders one "asset matches an eligible_scope row" branch. The former
+// single OR-joined predicate could only be planned as a BitmapOr per asset row;
+// one branch per kind lets each arm use the asset index for its column (domain /
+// root_domain / company / ip). It projects the matched scope row's task and
+// approval so callers can attribute the match without re-joining task_scope.
+func scopeArm(cond string) string {
+	return `
+  SELECT a.id AS id, a.type AS type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label,
+         ts.task_id AS scope_task, ts.approved_by_operator AS scope_approved
+  FROM assets a
+  JOIN eligible_scope ts ON ` + cond + `
+  WHERE ` + contextCompanyFilter
+}
+
+// hostIPArmCond matches an IP stored only in the host field (assets.domain). It
+// runs the guarded regex before the inet conversion so ordinary DNS names never
+// reach try_inet.
+const hostIPArmCond = "ts.kind IN ('ip','cidr') AND a.domain IS DISTINCT FROM a.ip AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$' AND ts.net >>= try_inet(a.domain)"
+
+func scopeArms(withHostIP bool) string {
+	arms := []string{
+		scopeArm("ts.kind='company' AND a.company_id = ts.company_id"),
+		scopeArm("ts.kind='root_domain' AND a.root_domain = ts.domain"),
+		scopeArm("ts.kind='subdomain' AND a.domain = ts.domain"),
+		scopeArm("ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip)"),
+		scopeArm("ts.kind='collection' AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id)"),
+		scopeArm("ts.kind='icp' AND (lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value)"),
+	}
+	if withHostIP {
+		arms = append(arms, scopeArm(hostIPArmCond))
+	}
+	return strings.Join(arms, " UNION ALL ")
+}
+
+// contextCoverageCTE builds the coverage target/tested CTEs over the shared
+// scope arms. withHostIP additionally admits assets whose IP is stored only in
+// the host field (operator graph and assessment snapshot).
+func contextCoverageCTE(withHostIP bool) string {
+	arms := scopeArms(withHostIP)
+	return contextScopeCTE + `,
+scoped_assets AS (` + arms + `
+),
+target AS (
+  SELECT DISTINCT id, type, label FROM scoped_assets
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -79,6 +160,45 @@ tested AS (
   WHERE ` + contextCompanyFilter + `
   GROUP BY ea.asset_id
 )`
+}
+
+// covTargetCTE is the single-task coverage denominator (no direct sources) used
+// by TaskCoverage and ListUntestedAssets. $1=taskID, $2=explorationID.
+func covTargetCTE() string {
+	return taskScopeCTE + `,
+destination AS (
+  SELECT DISTINCT id, type, label FROM (` + scopeArms(false) + `
+  ) scoped
+),
+tested AS (
+  SELECT DISTINCT ea.asset_id
+  FROM exploration_anchors ea
+  JOIN exploration_nodes en ON en.id = ea.node_id
+  WHERE en.exploration_id = $2 AND en.kind = 'fact'
+)`
+}
+
+// coverageMembershipCTE is the operator assessment's membership set: every
+// asset matched by a coverage scope row (including the host-field IP arm) plus
+// fact-anchored assets, each tagged with its scope task and approval.
+func coverageMembershipCTE() string {
+	return contextScopeCTE + `,
+membership AS (
+  SELECT m.id, m.type, 1 AS scoped,
+         CASE WHEN NOT m.scope_approved THEN 0 WHEN m.scope_task=$1 THEN 2 ELSE 1 END AS approval,
+         0 AS fact
+  FROM (` + scopeArms(true) + `
+  ) m
+  UNION ALL
+  SELECT a.id, a.type, 0, 0,
+         CASE WHEN ctx.task_id<>$1 THEN 1 WHEN n.state='confirmed' THEN 3 ELSE 2 END
+  FROM context_tasks ctx
+  JOIN exploration_nodes n ON n.exploration_id=ctx.exploration_id AND n.kind='fact'
+  JOIN exploration_anchors ea ON ea.node_id=n.id
+  JOIN assets a ON a.id=ea.asset_id
+  WHERE ` + contextCompanyFilter + `
+)`
+}
 
 // scopeTargetCTE selects every asset that BELONGS to the current task's (and its
 // direct source tasks') operator-approved scope — membership, not literal value:
@@ -96,7 +216,7 @@ tested AS (
 // assets are global and a reused IP:port may still be owned by another company
 // from an earlier run, so an ip/cidr/domain rule alone must never surface
 // another company's assets in this task's asset library.
-const scopeTargetCTE = `
+var scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
   FROM tasks t
@@ -107,28 +227,37 @@ context_tasks AS (
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
 ),
-task_companies AS (
+task_companies AS MATERIALIZED (
   SELECT DISTINCT ts.company_id
   FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
-target AS (
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON ts.approved_by_operator=true AND (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND (ts.net >>= try_inet(a.ip) OR ts.net >>= try_inet(a.domain)))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
+eligible_scope AS MATERIALIZED (
+  SELECT ts.task_id, ts.kind, ts.company_id, ts.collection_id, ts.domain, ts.net, ts.value, ts.approved_by_operator
+  FROM task_scope ts
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
-  WHERE ` + contextCompanyFilter + `
+  WHERE ts.approved_by_operator=true
+),
+target AS (
+  SELECT DISTINCT m.id FROM (` + scopeArms(true) + `
+  ) m
+)`
+
+// hostScopeCTE exposes every scope row (coverage-only or approved) of the
+// current task and its direct sources, for HostsByTaskWithSources which follows
+// scope membership regardless of source and without the declared-root rule.
+const hostScopeCTE = directTaskContextCTE + `,
+task_companies AS MATERIALIZED (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
+),
+eligible_scope AS MATERIALIZED (
+  SELECT ts.task_id, ts.kind, ts.company_id, ts.collection_id, ts.domain, ts.net, ts.value, ts.approved_by_operator
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
@@ -180,7 +309,7 @@ func (s *AssetStore) TaskCoverageWithSources(taskID int64) (*Coverage, error) {
 SELECT count(*) FROM task_scope ts JOIN context_tasks ctx ON ctx.task_id=ts.task_id`, taskID).Scan(&cov.ScopeRows); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE(false)+`
 SELECT target.type, count(*) AS total,
        count(tested.asset_id) AS tested,
        count(*) FILTER (WHERE tested.local_fact)
@@ -227,14 +356,14 @@ func (s *AssetStore) ListUntestedAssetsWithSources(taskID int64, typ string, lim
 		args = append(args, typ)
 	}
 	var total int
-	if err := s.db.QueryRow(`WITH `+contextCoverageCTE+`
+	if err := s.db.QueryRow(`WITH `+contextCoverageCTE(false)+`
 SELECT count(*) FROM target WHERE target.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limitPosition := strconv.Itoa(len(args) + 1)
 	offsetPosition := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE(false)+`
 SELECT target.id, target.type, target.label,
        COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
        COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
@@ -272,7 +401,7 @@ func (s *AssetStore) TaskAttackSurfaceSummary(taskID int64, topLimit int) (map[s
 	if topLimit <= 0 {
 		topLimit = 10
 	}
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE(false)+`
 SELECT target.id, target.type, target.label,
        COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
        COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
@@ -367,7 +496,7 @@ LIMIT 500`, taskID)
 // used for destructive task cleanup; HostsByTask intentionally retains that
 // narrower, task-owned behavior.
 func (s *AssetStore) HostsByTaskWithSources(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`WITH `+directTaskContextCTE+`,
+	rows, err := s.db.Query(`WITH `+hostScopeCTE+`,
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
@@ -378,34 +507,12 @@ context_assets AS (
   JOIN exploration_nodes en ON en.id=ea.node_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
   UNION
-  SELECT DISTINCT a.id
-  FROM assets a
-  JOIN task_scope ts ON (
-       (ts.kind='company'     AND a.company_id=ts.company_id)
-    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
-    OR (ts.kind='root_domain' AND a.root_domain=ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain=ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  )
-  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  SELECT m.id FROM (`+scopeArms(false)+`
+  ) m
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
 FROM assets a JOIN context_assets ctx ON ctx.id=a.id
-WHERE NOT EXISTS (
-        SELECT 1 FROM task_scope tc
-        JOIN context_tasks tctx ON tctx.task_id=tc.task_id
-        WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
-      )
-   OR a.company_id IS NULL
-   OR a.company_id IN (
-        SELECT tc.company_id FROM task_scope tc
-        JOIN context_tasks tctx ON tctx.task_id=tc.task_id
-        WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
-      )`, taskID)
+WHERE `+contextCompanyFilter, taskID)
 	if err != nil {
 		return nil, err
 	}

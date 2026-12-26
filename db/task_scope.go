@@ -563,58 +563,12 @@ func (s *AssetStore) CoverageEnabled(taskID int64) (bool, error) {
 	return enabled, nil
 }
 
-// declaredScopeFilter keeps a task_scope row ts in the coverage match only when it is
-// declared (source<>'auto': goal endpoints registered through add_task_scope, or manual
-// scope) or when it is an auto row under a domain or IP root the same task declared:
-// the same or a deeper domain of a declared root_domain/subdomain, or a net inside a
-// declared ip/cidr. A declared company, icp or keyword row is not a root here. Auto
-// rows come from destination-derived content (insert_assets, intent asset_ids), so
-// anything else stays out of the coverage denominator and list_untested_assets.
-const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
-    SELECT 1 FROM task_scope d
-    WHERE d.task_id = ts.task_id AND d.source <> 'auto' AND (
-         (d.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL
-          AND (ts.domain = d.domain OR right(ts.domain, length(d.domain)+1) = '.' || d.domain))
-      OR (d.kind IN ('ip','cidr') AND ts.net IS NOT NULL AND ts.net <<= d.net)
-    )
-  ))`
-
-// task_scope→assets match predicate, reused by the count / by-type / untested queries. $1=taskID.
-const covTargetCTE = `
-destination AS (
-  SELECT DISTINCT a.id, a.type,
-         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM assets a
-  JOIN task_scope ts ON ts.task_id = $1 AND (
-       (ts.kind='company'     AND a.company_id = ts.company_id)
-    OR (ts.kind='collection'  AND EXISTS (SELECT 1 FROM asset_collection_members m WHERE m.collection_id = ts.collection_id AND m.asset_id = a.id))
-    OR (ts.kind='root_domain' AND a.root_domain = ts.domain)
-    OR (ts.kind='subdomain'   AND a.domain = ts.domain)
-    OR (ts.kind IN ('ip','cidr') AND ts.net >>= try_inet(a.ip))
-    OR (ts.kind='icp' AND (
-         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       ))
-  ) AND ` + declaredScopeFilter + `
-    AND (NOT EXISTS (SELECT 1 FROM task_scope tc
-                     WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true)
-         OR a.company_id IS NULL
-         OR a.company_id IN (SELECT tc.company_id FROM task_scope tc
-                             WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true))
-),
-tested AS (
-  SELECT DISTINCT ea.asset_id
-  FROM exploration_anchors ea
-  JOIN exploration_nodes en ON en.id = ea.node_id
-  WHERE en.exploration_id = $2 AND en.kind = 'fact'
-)`
-
 // TaskCoverage computes rough per-type coverage for a task. taskID indexes
 // task_scope + assets; expID indexes the fact anchors. Reference figure only.
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	rows, err := s.db.Query(`WITH `+covTargetCTE()+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
 FROM destination t GROUP BY t.type ORDER BY t.type`, taskID, expID)
@@ -715,23 +669,13 @@ func (s *AssetStore) BuildCoverageGraph(taskID, _ int64) (*CoverageGraphData, er
 	// This operator-only view follows readAssetBasis for an IP stored
 	// solely in the host field. Do not change the shared task query.
 	// UNION by asset ID also handles facts and overlapping source scopes.
-	rows, err := s.db.Query(`WITH `+contextCoverageCTE+`,
-operator_target AS (
-  SELECT id FROM target
-  UNION
-  SELECT a.id
-  FROM context_tasks ctx JOIN task_scope ts ON ts.task_id=ctx.task_id
-  JOIN assets a ON a.domain IS DISTINCT FROM a.ip
-                AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$'
-                AND ts.net >>= try_inet(a.domain)
-  WHERE ts.kind IN ('ip','cidr') AND `+declaredScopeFilter+` AND `+contextCompanyFilter+`
-)
+	rows, err := s.db.Query(`WITH `+contextCoverageCTE(true)+`
 SELECT a.id, a.type, COALESCE(a.company_id,0),
        COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''),
        COALESCE(a.url,''), COALESCE(a.port,0), COALESCE(a.service_type,''),
        COALESCE(a.app_name,''), COALESCE(a.page_title,''), COALESCE(a.status_code,0),
        (a.id IN (SELECT asset_id FROM tested)) AS tested
-FROM assets a JOIN operator_target t ON t.id = a.id
+FROM assets a JOIN target t ON t.id = a.id
 ORDER BY a.id`, taskID)
 	if err != nil {
 		return nil, err
@@ -963,12 +907,12 @@ func (s *AssetStore) ListUntestedAssets(taskID, expID int64, typ string, limit, 
 		args = append(args, typ)
 	}
 	var total int
-	_ = s.db.QueryRow(`WITH `+covTargetCTE+`
+	_ = s.db.QueryRow(`WITH `+covTargetCTE()+`
 SELECT count(*) FROM destination t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter, args...).Scan(&total)
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	rows, err := s.db.Query(`WITH `+covTargetCTE()+`
 SELECT t.id, t.type, t.label,
        COALESCE(a.triage_category,''), COALESCE(a.triage_score,0), a.status_code,
        COALESCE(a.page_title,''), COALESCE(array_to_json(a.technologies)::text,'[]'),
