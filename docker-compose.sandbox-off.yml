@@ -3,13 +3,16 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.sandbox-off.yml up -d --build
 #
-# The base compose still declares the runner as a required dependency and
-# requires SAFEGUARD_RUNNER_TOKEN, so this overlay closes both: the runner and
-# egress-router are profile-gated off, the depends_on becomes optional, and the
-# panel image defaults to the full Dockerfile (which carries the agent toolchain:
-# nmap, sqlmap, nuclei + templates, ffuf + wordlists, bbot, Playwright).
-# Override the image with SAFEGUARD_SANDBOX_OFF_DOCKERFILE when you keep tools
-# on the host instead.
+# The base compose makes the runner a required dependency and starts it; this
+# overlay profile-gates the runner and egress-router off, makes the runner
+# dependency optional, and builds the panel from the full Dockerfile (which
+# carries the agent toolchain: nmap, sqlmap, nuclei + templates, ffuf +
+# wordlists, bbot, Playwright). Override the image with
+# SAFEGUARD_SANDBOX_OFF_DOCKERFILE when you keep tools on the host instead.
+#
+# No SAFEGUARD_RUNNER_TOKEN is needed here: the base file leaves it optional so
+# this overlay renders without one, and the runner binary itself refuses to
+# start on an empty token.
 services:
   safeguard:
     build:
@@ -20,17 +23,12 @@ services:
         required: false
     environment:
       SAFEGUARD_SANDBOX: off
-      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:-}
 
   safeguard-runner:
     profiles: ["sandbox-required"]
-    environment:
-      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:-}
 
   safeguard-egress-router:
     profiles: ["sandbox-required"]
-    environment:
-      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:-}
 
 # The base file marks egress-net external because the runner creates it; with
 # the runner gone compose must own the network instead.

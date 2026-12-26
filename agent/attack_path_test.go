@@ -61,10 +61,27 @@ func TestPocRunValidatesInputAndRunsLocallyWhenSandboxOff(t *testing.T) {
 		t.Fatalf("off-mode poc_run failed: %v %s", err, res.Flatten())
 	}
 	var out struct {
-		OK     bool   `json:"ok"`
-		Stdout string `json:"stdout"`
+		OK       bool   `json:"ok"`
+		ExitCode int    `json:"exit_code"`
+		Stdout   string `json:"stdout"`
+		Stderr   string `json:"stderr"`
 	}
-	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil || !out.OK || strings.TrimSpace(out.Stdout) != "4" {
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil || !out.OK || out.ExitCode != 0 || strings.TrimSpace(out.Stdout) != "4" {
 		t.Fatalf("off-mode poc_run output = %s", res.Flatten())
+	}
+	// A failing script must keep the real exit code and separate streams.
+	in, _ = json.Marshal(map[string]any{"script": "import sys; sys.stderr.write('boom\\n'); sys.exit(3)"})
+	res, err = tsx.pocRun().Call(t.Context(), in, &actool.ToolContext{WorkingDir: t.TempDir()})
+	if err != nil || res.IsError {
+		t.Fatalf("off-mode failing poc_run: %v %s", err, res.Flatten())
+	}
+	out = struct {
+		OK       bool   `json:"ok"`
+		ExitCode int    `json:"exit_code"`
+		Stdout   string `json:"stdout"`
+		Stderr   string `json:"stderr"`
+	}{}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil || out.OK || out.ExitCode != 3 || !strings.Contains(out.Stderr, "boom") || strings.Contains(out.Stdout, "boom") {
+		t.Fatalf("off-mode failing poc_run output = %s", res.Flatten())
 	}
 }

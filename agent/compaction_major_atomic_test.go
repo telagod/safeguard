@@ -575,7 +575,11 @@ func TestMajorCompactionRevivalDuringBatch(t *testing.T) {
 	}
 	// No write landed, but a revived member invalidates the old digest's input
 	// stamp, so ActiveDigests stops serving it and only the independent pair
-	// remains covered.
+	// remains covered. Its covers edges must stay intact (the rejected batch
+	// neither superseded the digest nor deleted its members).
+	if members, err := s.DigestMembers(old); err != nil || len(members) != 33 {
+		t.Fatalf("rejected batch mutated the old digest's covers: %d %v", len(members), err)
+	}
 	covered, err := s.CoveredMembers()
 	if err != nil || len(covered) != 2 || covered[pair[0]] != before[pair[0]] || covered[ids[0]] != 0 {
 		t.Fatalf("failed batch changed coverage: %v", err)

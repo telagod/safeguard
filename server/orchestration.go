@@ -1379,7 +1379,8 @@ func (s *Server) upgradePromptsForDeepPenetration() {
 // are never touched. Runs once per flag so DBs seeded or restored by an older
 // image don't stay stale across restarts.
 func (s *Server) refreshBuiltinDefaultPrompts() {
-	const flag = "builtin_prompt_refresh_v6"
+	// v7: planner prompt lost its dangling "hard floor at the top" reference.
+	const flag = "builtin_prompt_refresh_v7"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}

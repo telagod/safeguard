@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -16,41 +20,77 @@ import (
 var pocRunNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$`)
 
 // runLocalPoc runs a PoC command without a worker container (SAFEGUARD_SANDBOX=off).
-// It reuses the agent Bash tool so the script gets the same working directory, proxy/CA
-// env, timeout handling and executor identity as an ordinary shell command.
+// It spawns the same `bash -c` the agent Bash tool uses (so the installed exec
+// shim, the working directory and the task env apply), keeps stdout and stderr
+// apart and reports the real exit code, like the worker path.
 func runLocalPoc(ctx context.Context, cmd, workDir string, timeoutS int, env []string) (sandbox.ExecResponse, error) {
-	bash := &sandboxBashTool{CoreTool: actool.NewBash()}
-	input, err := json.Marshal(map[string]any{"command": cmd, "timeout_ms": timeoutS * 1000})
-	if err != nil {
+	if err := CheckProxyIsolation(ctx); err != nil {
 		return sandbox.ExecResponse{}, err
+	}
+	if workDir == "" {
+		// Never drop the generated PoC script into the panel's own cwd.
+		workDir = os.TempDir()
 	}
 	cctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
 	started := time.Now()
-	res, err := bash.Call(cctx, input, &actool.ToolContext{WorkingDir: workDir, Env: env})
-	if err != nil {
-		return sandbox.ExecResponse{}, err
-	}
-	out := res.Flatten()
-	timedOut := cctx.Err() == context.DeadlineExceeded
-	code := 0
-	if timedOut || res.IsError {
-		code = 1
-	}
-	return sandbox.ExecResponse{
-		ExitCode:   code,
-		Stdout:     out,
-		TimedOut:   timedOut,
-		Truncated:  len(out) > sandbox.MaxOutputBytes,
+	c := exec.CommandContext(cctx, "bash", "-c", cmd)
+	c.Dir = workDir
+	c.Env = mergeEnv(os.Environ(), env)
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	err := c.Run()
+	resp := sandbox.ExecResponse{
+		Stdout:     stdout.String(),
+		Stderr:     stderr.String(),
+		TimedOut:   cctx.Err() == context.DeadlineExceeded,
 		DurationMS: time.Since(started).Milliseconds(),
-	}, nil
+	}
+	switch {
+	case resp.TimedOut:
+		resp.ExitCode = 124
+	case err != nil:
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			resp.ExitCode = ee.ExitCode()
+		} else {
+			return sandbox.ExecResponse{}, err
+		}
+	}
+	if len(resp.Stdout) > sandbox.MaxOutputBytes {
+		resp.Stdout, resp.Truncated = resp.Stdout[:sandbox.MaxOutputBytes], true
+	}
+	if len(resp.Stderr) > sandbox.MaxOutputBytes {
+		resp.Stderr, resp.Truncated = resp.Stderr[:sandbox.MaxOutputBytes], true
+	}
+	return resp, nil
+}
+
+// mergeEnv layers extra KEY=VALUE overrides over the process environment,
+// dropping earlier entries for the same key (last-wins for child processes).
+func mergeEnv(base, extra []string) []string {
+	override := make(map[string]bool, len(extra))
+	for _, kv := range extra {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			override[kv[:i]] = true
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if i := strings.IndexByte(kv, '='); i > 0 && override[kv[:i]] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
 }
 
 // pocRun executes a small Python or Bash PoC inside the task's isolated worker
 // sandbox, saves the script in the intent work directory, and returns structured
 // output. It is a deterministic execution wrapper around Bash/Python: the
 // script still runs under the worker's egress proxy, scope gate, and recording
-// proxy, and the tool never falls back to local execution.
+// proxy. With SAFEGUARD_SANDBOX=off there is no worker, so it runs locally in
+// the panel process (same bash, cwd and env as the agent Bash tool).
 func (t *ToolSet) pocRun() actool.CoreTool {
 	schema := obj(map[string]any{
 		"language":    map[string]any{"type": "string", "enum": []string{"python", "python3", "bash", "sh"}, "description": "script language (default python)"},
@@ -60,7 +100,7 @@ func (t *ToolSet) pocRun() actool.CoreTool {
 		"description": str("optional one-line description of what this PoC proves"),
 	}, "script")
 	return sandboxShellTool("poc_run",
-		"Run a small Python or Bash PoC script inside the task's isolated worker sandbox and return structured output (exit_code, stdout, stderr, timed_out, duration_ms, saved script path). Use it to turn a lead into a deterministic, replayable proof; the script runs through the worker's egress/recording proxy and scope gate. It does not fall back to local execution. Write the script to the work directory; do not use it for destructive or high-volume actions.",
+		"Run a small Python or Bash PoC script inside the task's isolated worker sandbox and return structured output (exit_code, stdout, stderr, timed_out, duration_ms, saved script path). Use it to turn a lead into a deterministic, replayable proof; the script runs through the worker's egress/recording proxy and scope gate (with SAFEGUARD_SANDBOX=off it runs in the panel process's own container). Write the script to the work directory; do not use it for destructive or high-volume actions.",
 		schema, false, func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Language    string `json:"language"`
