@@ -47,6 +47,7 @@ type Planner struct {
 	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
 	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
 	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
 
 	// passiveSignals reports deterministic passive leads from recorded traffic
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
@@ -69,6 +70,11 @@ func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, 
 func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
+
+// SetCompactor wires the cold-node compactor (cold-digest §7). Called each
+// planner wake-up to advance the round counter, maintain cold stamps, and
+// (off the hot path) fold cold nodes into digests. nil = feature disabled.
+func (p *Planner) SetCompactor(c *Compactor) { p.compactor = c }
 
 // SetNonStreaming wires a resolver deciding whether runs use the non-streaming
 // model path (true = non-streaming). nil/unset = streaming (default).
@@ -582,7 +588,7 @@ Task goal: {{.Goal}}
      · **done (ran to completion)**: covered → don't re-dispatch as-is; whether it's a dead end depends on the fact conclusions it yielded, not the state; re-dispatch only on [material new mechanics] (new facts/assets/parameters/clearly different play), with the summary stating what's different from last time; rephrasing or "maybe one more try" doesn't count — no retries.
      · **exhausted (budget ran out mid-exploration, cut off halfway, only partially written back) / blocked (model or network failure, barely explored)**: both ended badly mid-way with incomplete information — first use get_worker_trace / get_worker_output to see how far it actually got and where it stuck, then choose from: cut off by budget near a breakthrough → dispatch "continue from last progress"; pure external failure that never ran (blocked often is) → re-dispatch the same direction directly; stuck at the same spot every time → change tactics/direction. The basis is always the real progress in the trace, not the state itself.
    - A brand-new direction with zero coverage by any intent → generate.
-   - All known directions covered by still open/running intents → don't generate, finish directly (there is running/queued work; wait for it to advance); but if only recent_done covers them, no open/running remains, and the goal is unmet → per the hard floor at the top you must open a new one or re-dispatch.
+   - All known directions covered by still open/running intents → don't generate, finish directly (there is running/queued work; wait for it to advance); but if only recent_done covers them, no open/running remains, and the goal is unmet → per the round acceptance rule above you must open a new one or re-dispatch.
    - **Depth over coverage**: coverage is a floor/acceptance item, not the exploration goal itself; after finding a high-value entry point (possibly leading to RCE/privilege escalation/data exfiltration), prioritize intents that [drive that route deep], rather than spreading wide to flatten coverage by shallow-testing asset by asset.
    - **Keep routes diverse; don't converge too early**: while the goal is unmet, if existing intents all crowd onto one route/entry point and there is a [fundamentally different] uncovered direction (another entry surface / another asset class / another probe chain), prioritize adding the divergent direction rather than piling synonymous intents onto the same line (judge substantive difference, not wording); if that divergent direction is already covered by an existing intent, still don't generate. The ideal is 2–3 routes with different mechanisms in parallel (e.g. "in via the upload chain" vs. "in via an auth bypass"), concentrating resources only after one produces evidence of [closing in on the goal]. **But diversity always yields to the [operation constraints] at the top**: for entry surfaces/ports/hosts/operations excluded by the constraints, never generate an intent, however fundamentally different they are.
 
@@ -705,8 +711,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
-	tsx.killWork = p.killWork           // enable kill_work tool (nil = unavailable)
-	tsx.steerWork = p.steerWork         // enable steer_work tool (nil = unavailable)
+	tsx.killWork = p.killWork                   // enable kill_work tool (nil = unavailable)
+	tsx.steerWork = p.steerWork                 // enable steer_work tool (nil = unavailable)
 	tsx.reopenIntentSteer = p.reopenIntentSteer // an instruction queued for a reopened intent
 	origin, _ := ts.OriginFactID()
 	if origin > 0 {

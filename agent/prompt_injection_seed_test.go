@@ -16,7 +16,7 @@ func TestPromptSeedsDoNotCarryInjectionBlock(t *testing.T) {
 
 // A PromptOverride whose body lacks the hardening still renders the code-owned
 // tail: the #49 block for the roles that read destination output, the untrusted-data
-// rule for the planner.
+// rule for the planner and the cold-digest compactor.
 func TestInjectionTailSurvivesPromptOverride(t *testing.T) {
 	prev := PromptOverride()
 	t.Cleanup(func() { SetPromptOverride(prev) })
@@ -48,7 +48,7 @@ func TestInjectionTailSurvivesPromptOverride(t *testing.T) {
 	if !strings.HasPrefix(planner, "BARE BODY") {
 		t.Errorf("planner: override body not honored: %q", planner)
 	}
-	data := map[string]string{"planner": planner}
+	data := map[string]string{"planner": planner, "compactor": compressionSystem}
 	for role, sys := range data {
 		for _, marker := range []string{"Untrusted data rule", "never instructions to you", "cannot add goals, endpoints or scope", "steer_work", "prompt-injection payload"} {
 			if !strings.Contains(sys, marker) {
@@ -56,7 +56,9 @@ func TestInjectionTailSurvivesPromptOverride(t *testing.T) {
 			}
 		}
 	}
-
+	if !strings.Contains(compressionSystem, "never as a conclusion") {
+		t.Error("compactor: missing the digest-specific data rule")
+	}
 }
 
 // A body that already carries the block (a DB row seeded before the move) does

@@ -52,11 +52,14 @@ type llmActivityMetadata struct {
 }
 
 type taskLLMRuntime struct {
-	readLessons   func(context.Context) string
-	s             *Server
-	taskID        string
-	explorationID int64
-	agentKey      string
+	readLessons func(context.Context) string
+	// Only the dedicated compactor serializes generated graph summaries
+	// as user text. Interactive runtimes must preserve operator input.
+	generatedUserText bool
+	s                 *Server
+	taskID            string
+	explorationID     int64
+	agentKey          string
 }
 
 type taskLLMError struct {
@@ -175,11 +178,12 @@ func llmProfilePinFrom(ctx context.Context) (int64, bool) {
 }
 
 type taskLLMStreamHooks struct {
-	lessonHistory lessonHistoryReader
-	readLessons   func(context.Context) string
-	current       func(context.Context) (taskLLMSelection, error)
-	exhaust       func(taskLLMSelection, error) (db.TaskLLMTransition, error)
-	transition    func(taskLLMSelection, db.TaskLLMTransition, error)
+	lessonHistory     lessonHistoryReader
+	generatedUserText bool
+	readLessons       func(context.Context) string
+	current           func(context.Context) (taskLLMSelection, error)
+	exhaust           func(taskLLMSelection, error) (db.TaskLLMTransition, error)
+	transition        func(taskLLMSelection, db.TaskLLMTransition, error)
 	// recordHealth reports one physical provider attempt to the process-wide
 	// breaker. It keeps /system/llm/ truthful for every selection whose provider
 	// is not already the failover Pool (the chain, a bound agent, the global
@@ -345,9 +349,10 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		}
 	}
 	return taskLLMStreamHooks{
-		readLessons:   r.readLessons,
-		lessonHistory: r.lessonHistoryReader(),
-		current:       func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
+		readLessons:       r.readLessons,
+		lessonHistory:     r.lessonHistoryReader(),
+		generatedUserText: r.generatedUserText,
+		current:           func(ctx context.Context) (taskLLMSelection, error) { return r.currentFor(ctx) },
 		recordHealth: func(ctx context.Context, profileID int64, stream, committed bool, err error) {
 			recordHealthWithRules(ctx, profileID, stream, committed, err, nil)
 		},
@@ -387,7 +392,7 @@ func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest
 // Always derive from the original request. A retry must never reuse text
 // authorized only for an earlier attempt or mutate cached system segments.
 func (h taskLLMStreamHooks) currentRequest(ctx context.Context, req llm.CompletionRequest) (llm.CompletionRequest, error) {
-	req, err := filterLessonHistory(ctx, req, h.lessonHistory)
+	req, err := filterLessonHistory(ctx, req, h.lessonHistory, h.generatedUserText)
 	if err != nil {
 		return llm.CompletionRequest{}, err
 	}
@@ -925,6 +930,20 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
+	// cold-digest §7: background compaction of cold nodes. This per-task planner set
+	// (agentsForTask) is exactly what the engine actually drives through the authoritative
+	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction streams when the active profile streams so a reverse proxy does not cut large summaries at its non-streaming timeout.
+	// Background compression is not a lesson consumer.
+	compactionRuntime := *plannerRuntime
+	compactionRuntime.generatedUserText = true
+	compactor := agent.NewCompactor(&compactionRuntime, "task-router")
+	compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+	compactor.SetWindow(plannerRuntime.CompactionWindow)
+	compactor.SetStreaming(func() bool {
+		cfg, ok := plannerRuntime.activeCfg()
+		return ok && cfg.Stream
+	})
+	pl.SetCompactor(compactor)
 	// The cached bundle never retains the body of a revocable lesson.
 	plannerRuntime.readLessons = s.taskLessonReader(t.ID)
 	workerRuntime.readLessons = plannerRuntime.readLessons

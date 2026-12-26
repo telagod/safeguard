@@ -54,6 +54,22 @@ func TestCompactNodeProvenance(t *testing.T) {
 	}
 }
 
+// The digest compressor input carries confidence, source and origin per member.
+func TestCompressionInputProvenance(t *testing.T) {
+	nodes := map[int64]*db.Node{
+		1: {ID: 1, Kind: db.KindFact, State: "confirmed", Origin: "worker-1", Payload: json.RawMessage(`{"summary":"banner says admin","confidence":"observed","source":"target_response"}`)},
+		2: {ID: 2, Kind: db.KindFact, State: "confirmed", Payload: json.RawMessage(`{"summary":"legacy fact"}`)},
+	}
+	g := newColdGraph([]cgNode{{ID: 1, Kind: db.KindFact, State: "confirmed"}, {ID: 2, Kind: db.KindFact, State: "confirmed"}}, nil)
+	in := buildCompressionInput(g, block{Members: []int64{1, 2}}, nodes)
+	if !strings.Contains(in, "- #1 [fact/confirmed] banner says admin (confidence=observed, source=target_response, origin=worker-1)\n") {
+		t.Fatalf("member 1 provenance missing: %q", in)
+	}
+	if !strings.Contains(in, "- #2 [fact/confirmed] legacy fact\n") {
+		t.Fatalf("legacy member changed: %q", in)
+	}
+}
+
 // The worker, assessment and planner seeds tell the model to declare a fact's
 // source, and the planner treats target_response as non-authoritative.
 func TestPromptSeedsCarryFactSource(t *testing.T) {
@@ -174,6 +190,14 @@ func TestFactProvenanceSurfaced(t *testing.T) {
 
 	want("digest member", planner.digestMemberEntry(s, id))
 
+	g, nodeByID, err := loadColdGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := buildCompressionInput(g, block{Members: []int64{id}}, nodeByID)
+	if !strings.Contains(in, "(confidence=inferred, source=inference, origin=worker-5)") {
+		t.Fatalf("digest input: %q", in)
+	}
 }
 
 // prove_goal (PG) refuses an observed fact whose source is target_response and

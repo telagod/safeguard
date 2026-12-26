@@ -951,19 +951,3 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
 }
-
-func nodeSummary(n *db.Node) string {
-	if n == nil {
-		return ""
-	}
-	var p map[string]any
-	if json.Unmarshal(n.Payload, &p) == nil {
-		if s, ok := p["summary"].(string); ok {
-			return s
-		}
-		if t, ok := p["text"].(string); ok {
-			return t
-		}
-	}
-	return ""
-}

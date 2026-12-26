@@ -99,7 +99,7 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 // where it stopped rather than re-downloading and re-running the same work.
 func (t *ToolSet) reopenIntent() actool.CoreTool {
 	return t.writeExpTool("reopen_intent", "Resume an interrupted intent (blocked/exhausted/stopped) in place instead of calling add_intent with a near-duplicate direction. The intent re-enters the frontier as open and its worker continues from the prior transcript and /workspace; graph writes already produced stay.", obj(map[string]any{
-		"intent_id": intp("the interrupted intent id to resume (state blocked/exhausted/stopped)"),
+		"intent_id":   intp("the interrupted intent id to resume (state blocked/exhausted/stopped)"),
 		"instruction": str("optional: what to do differently or next; delivered to the worker as a steering message when it resumes"),
 	}, "intent_id"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
@@ -151,6 +151,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		defer budgetRound.Meter.Finish()
 	}
 	finalRound := taskClockFrom(ctx).Final || budgetRound.WrapUp
+	// Compaction runs in a detached goroutine; a dedicated final allowance
+	// must not fund it.
+	if !finalRound || budgetRound.Meter == nil {
+		p.compactor.OnPlannerRound(ctx, ts)
+	}
 	if finalRound {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}

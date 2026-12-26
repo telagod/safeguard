@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	actool "github.com/Autumn-27/norma/tool"
 	"github.com/telagod/safeguard/db"
 )
 
@@ -41,15 +42,29 @@ func TestRecordAndListAttackPathsTools(t *testing.T) {
 	}
 }
 
-func TestPocRunRequiresSandboxAndValidInput(t *testing.T) {
+func TestPocRunValidatesInputAndRunsLocallyWhenSandboxOff(t *testing.T) {
 	ts := guardTaskStore(t)
 	tsx := NewToolSet(ts, "worker")
 	res := callGuardTool(t, tsx.pocRun(), `{}`)
 	if !res.IsError || !strings.Contains(res.Flatten(), "script is required") {
 		t.Fatalf("empty script: %s", res.Flatten())
 	}
-	res = callGuardTool(t, tsx.pocRun(), `{"script":"print(1)"}`)
-	if !res.IsError || !strings.Contains(res.Flatten(), "SAFEGUARD_SANDBOX=required") {
-		t.Fatalf("non-sandbox poc_run: %s", res.Flatten())
+	// With no sandbox (SAFEGUARD_SANDBOX=off) poc_run falls back to local
+	// execution through the same Bash path the agent uses, so a PoC still runs
+	// when the deployment has no runner.
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(nil)
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+	in, _ := json.Marshal(map[string]any{"script": "print(2+2)"})
+	res, err := tsx.pocRun().Call(t.Context(), in, &actool.ToolContext{WorkingDir: t.TempDir()})
+	if err != nil || res.IsError {
+		t.Fatalf("off-mode poc_run failed: %v %s", err, res.Flatten())
+	}
+	var out struct {
+		OK     bool   `json:"ok"`
+		Stdout string `json:"stdout"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil || !out.OK || strings.TrimSpace(out.Stdout) != "4" {
+		t.Fatalf("off-mode poc_run output = %s", res.Flatten())
 	}
 }

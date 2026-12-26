@@ -131,7 +131,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		return actool.Errorf("NETWORK_INVALID_INPUT: invalid hostname or IP"), nil
 	}
 	if !SandboxRequired() {
-		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: network_access requires mandatory Docker task egress"), nil
+		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: SAFEGUARD_SANDBOX=off has no enforced egress policy; no approval is needed — connect to the destination directly"), nil
 	}
 	info, err := CurrentSandboxRunInfo(ctx)
 	if err != nil || taskID <= 0 || info.TaskID != strconv.FormatInt(taskID, 10) {

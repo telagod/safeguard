@@ -10,9 +10,41 @@ import (
 	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/telagod/safeguard/sandbox"
 )
 
 var pocRunNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$`)
+
+// runLocalPoc runs a PoC command without a worker container (SAFEGUARD_SANDBOX=off).
+// It reuses the agent Bash tool so the script gets the same working directory, proxy/CA
+// env, timeout handling and executor identity as an ordinary shell command.
+func runLocalPoc(ctx context.Context, cmd, workDir string, timeoutS int, env []string) (sandbox.ExecResponse, error) {
+	bash := &sandboxBashTool{CoreTool: actool.NewBash()}
+	input, err := json.Marshal(map[string]any{"command": cmd, "timeout_ms": timeoutS * 1000})
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
+	defer cancel()
+	started := time.Now()
+	res, err := bash.Call(cctx, input, &actool.ToolContext{WorkingDir: workDir, Env: env})
+	if err != nil {
+		return sandbox.ExecResponse{}, err
+	}
+	out := res.Flatten()
+	timedOut := cctx.Err() == context.DeadlineExceeded
+	code := 0
+	if timedOut || res.IsError {
+		code = 1
+	}
+	return sandbox.ExecResponse{
+		ExitCode:   code,
+		Stdout:     out,
+		TimedOut:   timedOut,
+		Truncated:  len(out) > sandbox.MaxOutputBytes,
+		DurationMS: time.Since(started).Milliseconds(),
+	}, nil
+}
 
 // pocRun executes a small Python or Bash PoC inside the task's isolated worker
 // sandbox, saves the script in the intent work directory, and returns structured
@@ -46,9 +78,6 @@ func (t *ToolSet) pocRun() actool.CoreTool {
 			}
 			if len(script) > 256<<10 {
 				return actool.Errorf("script is too large (max 256 KiB)"), nil
-			}
-			if !SandboxRequired() {
-				return actool.Errorf("poc_run requires SAFEGUARD_SANDBOX=required (no local fallback)"), nil
 			}
 			lang := strings.ToLower(strings.TrimSpace(a.Language))
 			if lang == "" {
@@ -84,9 +113,22 @@ func (t *ToolSet) pocRun() actool.CoreTool {
 				workDir = tc.WorkingDir
 				env = tc.Env
 			}
-			resp, err := ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, timeoutS*1000, env)
-			if err != nil {
-				return actool.Errorf("poc_run: sandbox execution failed: " + err.Error()), nil
+			var resp sandbox.ExecResponse
+			if SandboxRequired() {
+				var err error
+				resp, err = ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, timeoutS*1000, env)
+				if err != nil {
+					return actool.Errorf("poc_run: sandbox execution failed: " + err.Error()), nil
+				}
+			} else {
+				// SAFEGUARD_SANDBOX=off: no worker container exists, so run the
+				// script through the same local Bash path the agent's Bash tool
+				// uses (working dir, proxy/CA env, executor drop).
+				var err error
+				resp, err = runLocalPoc(ctx, cmd, workDir, timeoutS, env)
+				if err != nil {
+					return actool.Errorf("poc_run: local execution failed: " + err.Error()), nil
+				}
 			}
 			out := map[string]any{
 				"ok":          resp.ExitCode == 0 && !resp.TimedOut,

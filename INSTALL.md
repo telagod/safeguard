@@ -84,9 +84,19 @@ docker compose logs safeguard | grep "Setup token"
 ```
 
 The template leaves `SAFEGUARD_RUNNER_TOKEN` empty so each installation can use a
-different secret. Compose stops when this setting is missing. Use a password
-manager to generate 32 random bytes as 64 hexadecimal characters and save them
-in the empty field. Keep the file private. Preserve an existing value on upgrade.
+different secret. In the default mode the runner refuses to start until this
+setting is present, so generate 32 random bytes as 64 hexadecimal characters
+with a password manager and save them in the empty field. Keep the file private.
+Preserve an existing value on upgrade. A `SAFEGUARD_SANDBOX=off` deployment has
+no runner and needs no token:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.sandbox-off.yml up -d --build
+```
+
+That overlay gates the runner and egress router off, makes the runner dependency
+optional, and builds the panel from the full `Dockerfile` (attack toolchain)
+instead of `Dockerfile.slim`.
 
 In PowerShell these commands copy a missing template and fill only an empty
 runner token. Set `POSTGRES_PASSWORD` before starting Compose.

@@ -792,10 +792,10 @@ Chat, goal decomposition, and side questions are stored on the same task and are
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
 
-Graph summaries no longer launch a separate background LLM call from planner rounds.
-Agents use the existing conversation context compression and bounded graph views, with
-details available through graph tools. Previously stored graph digests remain readable
-and expandable alongside their source evidence.
+Planner rounds run background cold-node compaction: once enough cold, inactive nodes
+accumulate (or active digests reach the merge threshold), the compactor folds them into
+graph digests with a separate LLM call (per-task cooldown 60s). Digests are shown in
+`graph_overview` and remain expandable alongside their source evidence through graph tools.
 
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).
@@ -1303,7 +1303,21 @@ using this project means you have read, understood and agreed to all of the abov
 The panel defaults to `SAFEGUARD_SANDBOX=required`. Task commands go through
 the runner. Missing or incompatible runner service blocks task admission and
 command failures can pause a task. There is no automatic local fallback.
-`SAFEGUARD_SANDBOX=off` explicitly selects degraded local execution.
+`SAFEGUARD_SANDBOX=off` explicitly selects degraded local execution: Bash, the
+interactive shell, `poc_run` and script tools then run in the panel process's
+own image (no worker container), and `network_access` reports that there is no
+enforced egress policy to approve. Deploy without the runner with the overlay:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.sandbox-off.yml up -d --build
+```
+
+That overlay gates `safeguard-runner` and `safeguard-egress-router` off, makes
+the runner dependency optional, and builds the panel from the full `Dockerfile`
+(nmap, sqlmap, nuclei + templates, ffuf + wordlists, bbot, Playwright) instead
+of `Dockerfile.slim`, so an off-mode container still has the agent toolchain.
+Set `SAFEGUARD_SANDBOX_OFF_DOCKERFILE` to choose another image, or use
+`SAFEGUARD_DOCKERFILE` in the default mode.
 
 Both the panel and runner default to `SAFEGUARD_RUN_ISOLATION=required`.
 Direct worker commands need a prepared run directory and Linux Landlock ABI 3
