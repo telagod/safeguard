@@ -111,35 +111,8 @@ func readAssetBasis(ctx context.Context, tx *sql.Tx, taskID int64, cov *Coverage
  WHERE r.task_id=$1`, taskID).Scan(&cov.ScopeRows, &b.MissingExploration, &b.DirectSources, &b.UnavailableSources); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `WITH `+contextCompanyCTE+`,
- membership AS (
-   SELECT a.id,a.type,1 AS scoped,
-          CASE WHEN NOT ts.approved_by_operator THEN 0 WHEN ts.task_id=$1 THEN 2 ELSE 1 END AS approval,
-          0 AS fact
-   `+coverageScopeJoin+`
-   WHERE `+declaredScopeFilter+` AND `+contextCompanyFilter+`
-   UNION ALL
-   -- The registered asset list also matches an IP literal stored only
-   -- in the host field. Keep this extension local to the audit snapshot.
-   -- The grouping below counts assets matching both fields just once.
-   SELECT a.id,a.type,1,
-          CASE WHEN NOT ts.approved_by_operator THEN 0 WHEN ts.task_id=$1 THEN 2 ELSE 1 END,
-          0
-   FROM context_tasks ctx JOIN task_scope ts ON ts.task_id=ctx.task_id
-   -- Skip ordinary DNS names before attempting an inet conversion.
-   JOIN assets a ON a.domain IS DISTINCT FROM a.ip
-                 AND a.domain ~ '^[[:xdigit:]:./[:space:]]+$'
-                 AND ts.net >>= try_inet(a.domain)
-   WHERE ts.kind IN ('ip','cidr') AND `+declaredScopeFilter+` AND `+contextCompanyFilter+`
-   UNION ALL
-   SELECT a.id,a.type,0,0,
-          CASE WHEN ctx.task_id<>$1 THEN 1 WHEN n.state='confirmed' THEN 3 ELSE 2 END
-   FROM context_tasks ctx
-   JOIN exploration_nodes n ON n.exploration_id=ctx.exploration_id AND n.kind='fact'
-   JOIN exploration_anchors ea ON ea.node_id=n.id
-   JOIN assets a ON a.id=ea.asset_id
-   WHERE `+contextCompanyFilter+`
- ), registered AS (
+	rows, err := tx.QueryContext(ctx, `WITH `+coverageMembershipCTE()+`,
+ registered AS (
    SELECT id,type,max(scoped) AS scoped,max(approval) AS approval,max(fact) AS fact
    FROM membership GROUP BY id,type
  ), tracked AS (
