@@ -164,3 +164,66 @@ func TestRetryProviderRetries429Not4xxOrContextExceeded(t *testing.T) {
 		t.Fatalf("attempts=%d text=%q err=%v", attempts, msg.Text(), err)
 	}
 }
+
+func TestOpenAIUsageChunkAfterFinishReason(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":33,\"completion_tokens\":7}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	p, _ := NewProvider(ProviderConfig{Format: FormatOpenAI, BaseURL: srv.URL, APIKey: "k", Model: "m"})
+	for ev, err := range p.Stream(context.Background(), Request{Messages: []Message{NewTextMessage(RoleUser, "hi")}}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == EventStop {
+			if ev.Usage == nil || ev.Usage.InputTokens != 33 || ev.Usage.OutputTokens != 7 {
+				t.Fatalf("usage after finish_reason was dropped: %+v", ev.Usage)
+			}
+			return
+		}
+	}
+	t.Fatal("no EventStop")
+}
+
+func TestAnthropicMultipleThinkingBlocksPreserveSignatures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		evs := []string{
+			`{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first thought"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_A"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"second thought"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig_B"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_x","name":"bash"}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+			`{"type":"content_block_stop","index":2}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+			`{"type":"message_stop"}`,
+		}
+		for _, e := range evs {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+		}
+	}))
+	defer srv.Close()
+	p, _ := NewProvider(ProviderConfig{Format: FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude"})
+	msg, _, err := collect(t, p, Request{Messages: []Message{NewTextMessage(RoleUser, "hi")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ths []Block
+	for _, b := range msg.Content {
+		if b.Type == BlockThinking {
+			ths = append(ths, b)
+		}
+	}
+	if len(ths) != 2 || ths[0].Text != "first thought" || ths[0].ThinkingSignature != "sig_A" || ths[1].ThinkingSignature != "sig_B" {
+		t.Fatalf("thinking blocks wrong: %+v", ths)
+	}
+}

@@ -209,13 +209,16 @@ func (p *shellPool) getOrSpawn(s *Scope) (BashSession, error) {
 		return nil, err
 	}
 	// Disable echo and pin a recognizable PS1 before running commands.
-	setup := fmt.Sprintf("stty -echo 2>/dev/null; PS1=%s", quoteForBash(shellPrompt))
+	// Readiness uses an init token that appears TWICE (once in the pre-stty
+	// command echo and once from printf output) so command echo cannot fool us.
+	initToken, _ := newCommandMarkers()
+	setup := fmt.Sprintf("stty -echo 2>/dev/null; PS1=%s; printf '%%s\n' %s", quoteForBash(shellPrompt), quoteForBash(initToken))
 	if err := sess.Send(setup, true); err != nil {
 		_ = sess.Close()
 		return nil, fmt.Errorf("persistent bash shell did not accept initialization: %w", err)
 	}
-	// Drain until shell prompt appears in output or short settle.
 	settleDeadline := time.Now().Add(5 * time.Second)
+	ready := false
 	for time.Now().Before(settleDeadline) {
 		select {
 		case <-sess.Closed():
@@ -224,12 +227,19 @@ func (p *shellPool) getOrSpawn(s *Scope) (BashSession, error) {
 		default:
 		}
 		txt, _ := sess.Read()
-		if strings.Contains(txt, shellPrompt) {
+		// Count occurrences AFTER the init line's prompt start; simplest robust check:
+		// token must appear at least twice, OR once preceded by a newline on its own line
+		// (in case initial shell banner echoed nothing or tty echo was already off).
+		if strings.Count(txt, initToken) >= 2 || strings.Contains(txt, "\n"+initToken+"\r\n") || strings.HasSuffix(txt, "\n"+initToken) {
+			ready = true
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-
+	if !ready {
+		_ = sess.Close()
+		return nil, errors.New("persistent bash shell did not reach readiness before timeout")
+	}
 	p.mu.Lock()
 	p.shells[s] = sess
 	p.mu.Unlock()

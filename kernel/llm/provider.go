@@ -184,7 +184,7 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 		if data == "[DONE]" {
 			return false, nil
 		}
-		events, stop, err := state.feed([]byte(data))
+		events, _, err := state.feed([]byte(data))
 		if err != nil {
 			return false, err
 		}
@@ -193,7 +193,9 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 				return false, context.Canceled
 			}
 		}
-		return !stop, nil
+		// Do NOT stop on finish_reason: OpenAI-compatible servers send the usage
+		// chunk AFTER the finish_reason chunk. Stop only on [DONE] or stream EOF.
+		return true, nil
 	}
 	for {
 		line, rerr := reader.ReadString('\n')

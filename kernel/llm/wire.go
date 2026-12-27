@@ -190,8 +190,8 @@ type toolCallAccum struct {
 type streamAccumulator struct {
 	format       Format
 	text         strings.Builder
-	thinking     strings.Builder
-	signature    string
+	thinkBlocks  map[int]*thinkingAccum
+	thinkingOrd  []int
 	calls        map[int]*toolCallAccum
 	order        []int
 	stop         StopReason
@@ -201,9 +201,15 @@ type streamAccumulator struct {
 	sawExplicit  bool
 }
 
+type thinkingAccum struct {
+	text, sig string
+}
+
 func (s *streamAccumulator) start(f Format) {
 	s.format = f
 	s.calls = map[int]*toolCallAccum{}
+	s.thinkBlocks = map[int]*thinkingAccum{}
+	s.thinkingOrd = nil
 	s.startedCall = map[int]bool{}
 	s.stop = StopEndTurn
 }
@@ -229,13 +235,21 @@ func (s *streamAccumulator) feedOpenAI(data []byte) ([]StreamEvent, bool, error)
 	}
 	var out []StreamEvent
 	for _, c := range ch.Choices {
-		if c.Delta.ReasoningContent != nil && *c.Delta.ReasoningContent != "" {
-			s.thinking.WriteString(*c.Delta.ReasoningContent)
-			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: *c.Delta.ReasoningContent})
-		}
-		if c.Delta.Reasoning != nil && *c.Delta.Reasoning != "" {
-			s.thinking.WriteString(*c.Delta.Reasoning)
-			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: *c.Delta.Reasoning})
+		if (c.Delta.ReasoningContent != nil && *c.Delta.ReasoningContent != "") || (c.Delta.Reasoning != nil && *c.Delta.Reasoning != "") {
+			rc := ""
+			if c.Delta.ReasoningContent != nil {
+				rc = *c.Delta.ReasoningContent
+			} else {
+				rc = *c.Delta.Reasoning
+			}
+			tb := s.thinkBlocks[-1]
+			if tb == nil {
+				tb = &thinkingAccum{}
+				s.thinkBlocks[-1] = tb
+				s.thinkingOrd = append([]int{-1}, s.thinkingOrd...)
+			}
+			tb.text += rc
+			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: rc})
 		}
 		if c.Delta.Content != nil && *c.Delta.Content != "" {
 			s.text.WriteString(*c.Delta.Content)
@@ -294,8 +308,10 @@ func normalizeOpenAIStop(r string) StopReason {
 
 func (s *streamAccumulator) message() Message {
 	var blocks []Block
-	if s.thinking.Len() > 0 {
-		blocks = append(blocks, Block{Type: BlockThinking, Text: s.thinking.String(), ThinkingSignature: s.signature})
+	for _, idx := range s.thinkingOrd {
+		if tb := s.thinkBlocks[idx]; tb != nil && (tb.text != "" || tb.sig != "") {
+			blocks = append(blocks, Block{Type: BlockThinking, Text: tb.text, ThinkingSignature: tb.sig})
+		}
 	}
 	if s.text.Len() > 0 {
 		blocks = append(blocks, TextBlock(s.text.String()))
@@ -504,8 +520,10 @@ func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, err
 			s.startedCall[idx] = true
 			out = append(out, StreamEvent{Kind: EventToolCallStart, Index: idx, ID: acc.id, Name: acc.name})
 		case "thinking":
-			s.thinking.Reset()
-			s.signature = ""
+			if s.thinkBlocks[idx] == nil {
+				s.thinkingOrd = append(s.thinkingOrd, idx)
+			}
+			s.thinkBlocks[idx] = &thinkingAccum{}
 		}
 	case "content_block_delta":
 		switch ev.Delta.Type {
@@ -513,10 +531,22 @@ func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, err
 			s.text.WriteString(ev.Delta.Text)
 			out = append(out, StreamEvent{Kind: EventTextDelta, Text: ev.Delta.Text})
 		case "thinking_delta":
-			s.thinking.WriteString(ev.Delta.Thinking)
+			tb := s.thinkBlocks[ev.Index]
+			if tb == nil {
+				tb = &thinkingAccum{}
+				s.thinkBlocks[ev.Index] = tb
+				s.thinkingOrd = append(s.thinkingOrd, ev.Index)
+			}
+			tb.text += ev.Delta.Thinking
 			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: ev.Delta.Thinking})
 		case "signature_delta":
-			s.signature += ev.Delta.Signature
+			tb := s.thinkBlocks[ev.Index]
+			if tb == nil {
+				tb = &thinkingAccum{}
+				s.thinkBlocks[ev.Index] = tb
+				s.thinkingOrd = append(s.thinkingOrd, ev.Index)
+			}
+			tb.sig += ev.Delta.Signature
 		case "input_json_delta":
 			acc := s.calls[ev.Index]
 			if acc == nil {
