@@ -797,11 +797,20 @@ func shareWithExecGroup(root string, gid int) error {
 }
 
 func shareExecTree(root string, gid int, legacyEntry bool) error {
+	if fi, err := os.Lstat(root); err == nil && specialExecType(fi.Mode().Type()) {
+		// A stale unix socket, FIFO or device at the walk root is left unopened
+		// and unchanged: opening a unix socket fails with ENXIO.
+		return nil
+	}
 	f, err := os.OpenFile(root, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY, 0)
 	if errors.Is(err, syscall.ELOOP) {
 		// Older task directories can contain symlinks. Like WalkDir, leave the
 		// destination alone; only the link itself receives the executor group.
 		return os.Lchown(root, -1, gid)
+	}
+	if execEntryGone(err) {
+		logSkippedExecEntry(root, err)
+		return errExecPermissionTreeChanged
 	}
 	if err != nil {
 		return err
@@ -815,6 +824,28 @@ func shareExecTree(root string, gid int, legacyEntry bool) error {
 		return err
 	}
 	return shareOpenedExecEntry(f, gid, legacyEntry)
+}
+
+// specialExecType reports whether an entry of type t (fs.FileMode.Type()) is left
+// out of the walk: anything but a regular file, a directory or a symlink, that is a
+// socket, a FIFO or a device. Symlinks get the group on the link itself, unopened.
+func specialExecType(t fs.FileMode) bool {
+	return t != 0 && t != fs.ModeDir && t != fs.ModeSymlink
+}
+
+// execEntryGone reports an open that failed because the entry was removed or
+// replaced by a socket after the directory was read.
+func execEntryGone(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EOPNOTSUPP)
+}
+
+// logSkippedExecEntry logs an entry the walk could not open because it turned
+// into a socket. A removed entry is ordinary churn in a live run directory and
+// is not logged.
+func logSkippedExecEntry(path string, err error) {
+	if !errors.Is(err, syscall.ENOENT) {
+		log.Printf("[exec] permission walk: skipped %s: %v", path, err)
+	}
 }
 
 // The caller pins the file relative to the opened task uploads directory.
@@ -838,6 +869,11 @@ func shareOpenedExecEntry(f *os.File, gid int, legacyEntry bool) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
+	}
+	if specialExecType(info.Mode().Type()) {
+		// Replaced by a FIFO or another special file after it was listed: leave
+		// it unchanged and do not record this walk as complete.
+		return errExecPermissionTreeChanged
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
@@ -882,11 +918,29 @@ func shareOpenedExecEntry(f *os.File, gid int, legacyEntry bool) error {
 			return readErr
 		}
 		for _, name := range names {
+			// A socket, FIFO or device is never opened: opening a stale unix
+			// socket fails with ENXIO and would abort startup.
+			var typeInfo unix.Stat_t
+			if err := unix.Fstatat(int(f.Fd()), name, &typeInfo, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+				if specialExecType(fileModeFromStatMode(uint32(typeInfo.Mode))) {
+					continue
+				}
+			} else if errors.Is(err, syscall.ENOENT) {
+				changed = true
+				continue
+			}
 			fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 			if errors.Is(err, syscall.ELOOP) {
-				if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				if err := unix.Fchownat(int(f.Fd()), name, -1, gid, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, syscall.ENOENT) {
+					changed = true
+				} else if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
+				continue
+			}
+			if execEntryGone(err) {
+				logSkippedExecEntry(filepath.Join(f.Name(), name), err)
+				changed = true // Finish the other entries, but do not cache this walk.
 				continue
 			}
 			if err != nil {
@@ -927,6 +981,29 @@ func shareOpenedExecEntry(f *os.File, gid int, legacyEntry bool) error {
 		return errExecPermissionTreeChanged
 	}
 	return nil
+}
+
+// fileModeFromStatMode converts the raw st_mode of a Stat_t into the Go
+// fs.FileMode type bits used by specialExecType.
+func fileModeFromStatMode(mode uint32) fs.FileMode {
+	switch mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return fs.ModeDir
+	case unix.S_IFLNK:
+		return fs.ModeSymlink
+	case unix.S_IFREG:
+		return 0
+	case unix.S_IFSOCK:
+		return fs.ModeSocket
+	case unix.S_IFIFO:
+		return fs.ModeNamedPipe
+	case unix.S_IFBLK:
+		return fs.ModeDevice
+	case unix.S_IFCHR:
+		return fs.ModeDevice | fs.ModeCharDevice
+	default:
+		return fs.ModeIrregular
+	}
 }
 
 // InstallBashShim makes the Bash tool, the interactive shell and background tasks

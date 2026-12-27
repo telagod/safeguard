@@ -99,16 +99,24 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		}
 		return err
 	}
+	before, signature, err := execPermissionSignature(path)
+	if err != nil {
+		return err
+	}
+	if signature == "" { // A former directory may now be a file or a link.
+		// No completion record either way, but a file that vanished or turned
+		// into a socket during the walk must not fail the start.
+		if err := migrate(); err != nil && !errors.Is(err, errExecPermissionTreeChanged) {
+			return err
+		}
+		return nil
+	}
 	rel, err := filepath.Rel(c.dataDir, path)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("permission migration path %s is outside %s", path, c.dataDir)
 	}
 	name := fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))
-	before, signature, err := execPermissionSignature(path)
-	if err != nil {
-		return err
-	}
-	if signature != "" && c.matches(name, c.record(gid, signature)) {
+	if c.matches(name, c.record(gid, signature)) {
 		c.reused++
 		return nil
 	}
@@ -122,9 +130,6 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
-	}
-	if signature == "" { // A former directory may now be a file or a link.
-		return migrate()
 	}
 	if err := migrate(); err != nil {
 		if errors.Is(err, errExecPermissionTreeChanged) {
