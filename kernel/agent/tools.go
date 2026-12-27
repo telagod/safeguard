@@ -1,0 +1,349 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/telagod/safeguard/kernel/llm"
+	"github.com/telagod/safeguard/kernel/session"
+	"github.com/telagod/safeguard/kernel/tool"
+)
+
+// runStep executes one model request (plus internal context-overflow retries)
+// and schedules its tool calls.
+func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndReason, error) {
+	system := a.opts.SystemPrompt
+	tools := a.reg.Definitions()
+	compactions := 0
+
+	for {
+		headerKey := fmt.Sprintf("%s|%s|%s|%d|%v", system, a.opts.Model, a.opts.SystemPrompt, a.opts.MaxTokens, toolNamesOf(tools))
+		if a.lastHeader != headerKey {
+			reason := "initial"
+			if a.lastHeader != "" {
+				reason = "change"
+			}
+			_, _ = a.sess.Append(session.EventRequestHeader, map[string]any{
+				"header": map[string]any{"model": a.opts.Model, "system": system, "tools": tools},
+				"reason": reason,
+			}, session.WithoutSurface(turn, step))
+			a.lastHeader = headerKey
+		}
+		msgs := a.sess.DeriveMessages()
+		req := llm.Request{
+			Model: a.opts.Model, System: system, Messages: msgs,
+			Tools: tools, MaxTokens: a.opts.MaxTokens,
+		}
+
+		var (
+			accText     string
+			accThinking string
+			finalMsg    llm.Message
+			stopReason  llm.StopReason
+			usage       *llm.Usage
+			streamErr   error
+		)
+		type toolFrag struct{ id, name, args string }
+		frags := map[int]*toolFrag{}
+		var order []int
+
+		for ev, err := range a.opts.Provider.Stream(ctx, req) {
+			if err != nil {
+				streamErr = err
+				break
+			}
+			switch ev.Kind {
+			case llm.EventTextDelta:
+				accText += ev.Text
+				a.emit(Event{Kind: EventTextDelta, Turn: turn, Step: step, Text: ev.Text})
+			case llm.EventThinkingDelta:
+				accThinking += ev.Text
+				a.emit(Event{Kind: EventThinkingDelta, Turn: turn, Step: step, Text: ev.Text})
+			case llm.EventToolCallStart:
+				frag, ok := frags[ev.Index]
+				if !ok {
+					frag = &toolFrag{}
+					frags[ev.Index] = frag
+					order = append(order, ev.Index)
+				}
+				if ev.ID != "" {
+					frag.id = ev.ID
+				}
+				if ev.Name != "" {
+					frag.name = ev.Name
+				}
+			case llm.EventToolCallDelta:
+				frag, ok := frags[ev.Index]
+				if !ok {
+					frag = &toolFrag{}
+					frags[ev.Index] = frag
+					order = append(order, ev.Index)
+				}
+				frag.args += ev.Text
+			case llm.EventUsage:
+				if ev.Usage != nil {
+					u := *ev.Usage
+					usage = &u
+				}
+			case llm.EventStop:
+				finalMsg = ev.Message
+				stopReason = ev.StopReason
+				if ev.Usage != nil {
+					u := *ev.Usage
+					usage = &u
+				}
+			}
+		}
+
+		if streamErr != nil || ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(streamErr, context.Canceled) {
+				// Preserve streamed text already delivered to the user, never
+				// unexecuted partial tool calls.
+				if accText != "" || accThinking != "" {
+					blocks := []llm.Block{}
+					if accThinking != "" {
+						blocks = append(blocks, llm.Block{Type: llm.BlockThinking, Text: accThinking})
+					}
+					if accText != "" {
+						blocks = append(blocks, llm.TextBlock(accText))
+					}
+					partial := llm.Message{Role: llm.RoleAssistant, Content: blocks}
+					_, _ = a.sess.AppendAssistantMessage(partial, usage, turn, step)
+					a.emit(Event{Kind: EventAssistantDone, Turn: turn, Step: step, Message: partial, Usage: usage})
+				}
+				return session.TurnEndReason{Kind: "aborted"}, context.Canceled
+			}
+			if llm.IsContextExceeded(streamErr) && a.opts.Compact != nil && compactions < a.opts.MaxCompactionsPerTurn {
+				ok, cerr := a.opts.Compact(ctx, a.sess, a.opts.Model)
+				if cerr != nil {
+					return session.TurnEndReason{}, cerr
+				}
+				if ok {
+					compactions++
+					a.emit(Event{Kind: EventCompacted, Turn: turn, Step: step})
+					continue
+				}
+			}
+			return session.TurnEndReason{}, streamErr
+		}
+
+		if finalMsg.Role == "" {
+			blocks := []llm.Block{}
+			if accThinking != "" {
+				blocks = append(blocks, llm.Block{Type: llm.BlockThinking, Text: accThinking})
+			}
+			if accText != "" {
+				blocks = append(blocks, llm.TextBlock(accText))
+			}
+			for i, idx := range order {
+				f := frags[idx]
+				id := f.id
+				if id == "" {
+					id = fmt.Sprintf("call_go_%d_%d", step, i+1)
+				}
+				blocks = append(blocks, llm.ToolCallBlock(id, f.name, f.args))
+			}
+			finalMsg = llm.Message{Role: llm.RoleAssistant, Content: blocks}
+		}
+		if stopReason == "" {
+			if len(finalMsg.ToolCalls()) > 0 {
+				stopReason = llm.StopToolUse
+			} else {
+				stopReason = llm.StopEndTurn
+			}
+		}
+
+		if stopReason == llm.StopMaxTokens {
+			// DSH rule: strip tool_call blocks from a max-tokens truncated assistant
+			// message before recording it (never execute truncated tool calls).
+			// Content may become empty: still log the usage anchor on the surface;
+			// session.DeriveMessages skips empty assistant messages automatically.
+			stripped := make([]llm.Block, 0, len(finalMsg.Content))
+			for _, b := range finalMsg.Content {
+				if b.Type != llm.BlockToolCall {
+					stripped = append(stripped, b)
+				}
+			}
+			finalMsg.Content = stripped
+		}
+		if _, err := a.sess.AppendAssistantMessage(finalMsg, usage, turn, step); err != nil {
+			return session.TurnEndReason{}, err
+		}
+		_ = a.sess.Sync() // checkpoint before tool execution
+		a.emit(Event{Kind: EventAssistantDone, Turn: turn, Step: step, Message: finalMsg, Usage: usage, StopReason: stopReason})
+
+		if stopReason == llm.StopMaxTokens {
+			return session.TurnEndReason{Kind: "max-tokens"}, nil
+		}
+		calls := finalMsg.ToolCalls()
+		if len(calls) == 0 {
+			return session.TurnEndReason{Kind: "completed"}, nil
+		}
+		a.executeToolCalls(ctx, turn, step, calls)
+	}
+}
+
+// executeToolCalls schedules one assistant step's tool calls like DSH:
+//   - Calls run in groups by live ExecutionMode; parallel groups use a rolling
+//     pool bounded by MaxParallelToolCalls.
+//   - Results commit strictly in model order.
+//   - On cancellation: stop starting new calls, drain started calls, commit
+//     their results, and append synthetic error results for unstarted calls
+//     so every tool_call has a matching tool/result in the session log.
+func (a *Agent) executeToolCalls(ctx context.Context, turn, step int, calls []llm.Block) {
+	planned := len(calls)
+	next := 0
+	aborted := ctx.Err() != nil
+
+	for next < planned {
+		mode := a.executionMode(calls[next])
+		groupEnd := next + 1
+		if mode == ModeParallel {
+			for groupEnd < planned && a.executionMode(calls[groupEnd]) == ModeParallel {
+				groupEnd++
+			}
+		}
+		group := calls[next:groupEnd]
+		groupAborted := a.runToolGroup(ctx, turn, step, group, mode == ModeParallel)
+		next = groupEnd
+		if groupAborted {
+			aborted = true
+			break
+		}
+	}
+	if aborted {
+		for i := next; i < planned; i++ {
+			a.appendSkippedToolCall(turn, step, calls[i])
+		}
+	}
+	_ = a.sess.Sync()
+}
+
+func (a *Agent) executionMode(call llm.Block) ExecutionMode {
+	if a.opts.Classifier != nil {
+		return a.opts.Classifier(call)
+	}
+	if t, ok := a.reg.Get(call.Name); ok && t.ConcurrencySafe {
+		return ModeParallel
+	}
+	return ModeExclusive
+}
+
+type slotResult struct {
+	done   bool
+	result tool.Result
+}
+
+func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Block, parallel bool) bool {
+	var mu sync.Mutex
+	slots := make([]slotResult, len(group))
+	doneCh := make(chan struct{}, len(group))
+	nextToStart := 0
+	committed := 0
+	inFlight := 0
+	aborted := false
+	maxPar := max(1, a.opts.MaxParallelToolCalls)
+
+	execOne := func(cctx context.Context, call llm.Block) tool.Result {
+		return tool.ExecuteBatch(cctx, a.reg, []llm.Block{call}, tool.BatchOptions{
+			MaxParallel: 1, Hooks: a.opts.Hooks,
+		})[0]
+	}
+
+	commitReady := func() {
+		for {
+			mu.Lock()
+			ready := committed < len(group) && slots[committed].done
+			var res tool.Result
+			var call llm.Block
+			if ready {
+				call = group[committed]
+				res = slots[committed].result
+				committed++
+			}
+			mu.Unlock()
+			if !ready {
+				return
+			}
+			md := session.MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{res.Block()}}}
+			_, _ = a.sess.Append(session.EventToolResult, md, session.WithSurface(session.AppendSurface, turn, step))
+			a.emit(Event{Kind: EventToolResult, Turn: turn, Step: step, Call: call, Result: res})
+		}
+	}
+
+	logStart := func(call llm.Block) {
+		_, _ = a.sess.Append(session.EventToolCall, session.ToolCallData{
+			Turn: turn, Step: step, CallID: call.ID, Name: call.Name, Arguments: call.ArgumentsJSON,
+		}, session.WithoutSurface(turn, step))
+		a.emit(Event{Kind: EventToolCall, Turn: turn, Step: step, Call: call})
+	}
+
+	for nextToStart < len(group) || inFlight > 0 {
+		if !aborted && ctx.Err() != nil {
+			aborted = true
+		}
+		commitReady()
+
+		if !aborted && nextToStart < len(group) && (!parallel || inFlight < maxPar) {
+			idx := nextToStart
+			nextToStart++
+			call := group[idx]
+			logStart(call)
+
+			cctx := ctx
+			if a.opts.ToolContextEnricher != nil {
+				cctx = a.opts.ToolContextEnricher(cctx)
+			}
+			if !parallel {
+				res := execOne(cctx, call)
+				mu.Lock()
+				slots[idx] = slotResult{done: true, result: res}
+				mu.Unlock()
+				continue
+			}
+
+			inFlight++
+			go func(index int, call llm.Block) {
+				res := execOne(cctx, call)
+				mu.Lock()
+				slots[index] = slotResult{done: true, result: res}
+				mu.Unlock()
+				doneCh <- struct{}{}
+			}(idx, call)
+			continue
+		}
+
+		<-doneCh
+		inFlight--
+	}
+	commitReady()
+
+	// Unstarted calls in this group get synthetic skipped results.
+	for i := nextToStart; i < len(group); i++ {
+		a.appendSkippedToolCall(turn, step, group[i])
+	}
+	return aborted || ctx.Err() != nil
+}
+
+func (a *Agent) appendSkippedToolCall(turn, step int, block llm.Block) {
+	_, _ = a.sess.Append(session.EventToolCall, session.ToolCallData{
+		Turn: turn, Step: step, CallID: block.ID, Name: block.Name, Arguments: block.ArgumentsJSON,
+	}, session.WithoutSurface(turn, step))
+	res := tool.Result{
+		ToolCallID: block.ID, Name: block.Name,
+		Content: "Error: tool call aborted before dispatch", IsError: true,
+	}
+	md := session.MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{res.Block()}}}
+	_, _ = a.sess.Append(session.EventToolResult, md, session.WithSurface(session.AppendSurface, turn, step))
+	a.emit(Event{Kind: EventToolResult, Turn: turn, Step: step, Call: block, Result: res})
+}
+
+func toolNamesOf(defs []llm.ToolDef) []string {
+	out := make([]string, len(defs))
+	for i, d := range defs {
+		out[i] = d.Name
+	}
+	return out
+}

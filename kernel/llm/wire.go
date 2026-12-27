@@ -1,0 +1,564 @@
+package llm
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// ---------------------------------------------------------------------------
+// OpenAI Chat Completions wire encoding & SSE accumulation
+// ---------------------------------------------------------------------------
+
+type openAIRequest struct {
+	Model           string          `json:"model"`
+	Messages        []openAIMessage `json:"messages"`
+	Tools           []openAITool    `json:"tools,omitempty"`
+	MaxTokens       int             `json:"max_tokens,omitempty"`
+	Stream          bool            `json:"stream"`
+	StreamOptions   map[string]any  `json:"stream_options,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	Temperature     *float64        `json:"temperature,omitempty"`
+}
+
+type openAIMessage struct {
+	Role             string           `json:"role"`
+	Content          any              `json:"content"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	ToolCalls        []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+}
+
+type openAITool struct {
+	Type     string         `json:"type"`
+	Function openAIFunction `json:"function"`
+}
+
+type openAIFunction struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+type openAIToolCall struct {
+	Index    int                `json:"index,omitempty"`
+	ID       string             `json:"id,omitempty"`
+	Type     string             `json:"type,omitempty"`
+	Function openAIFunctionCall `json:"function"`
+}
+
+type openAIFunctionCall struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
+}
+
+func buildOpenAIRequest(req Request) ([]byte, error) {
+	msgs := make([]openAIMessage, 0, len(req.Messages)+1)
+	if strings.TrimSpace(req.System) != "" {
+		msgs = append(msgs, openAIMessage{Role: "system", Content: req.System})
+	}
+	for _, m := range req.Messages {
+		switch m.Role {
+		case RoleTool:
+			for _, b := range m.Content {
+				if b.Type == BlockToolResult {
+					content := b.Content
+					if content == "" {
+						content = "(no output)"
+					}
+					msgs = append(msgs, openAIMessage{
+						Role: "tool", ToolCallID: b.ToolCallID, Content: content,
+					})
+				}
+			}
+		case RoleAssistant:
+			var om openAIMessage
+			om.Role = "assistant"
+			var text, reasoning strings.Builder
+			for _, b := range m.Content {
+				switch b.Type {
+				case BlockText:
+					text.WriteString(b.Text)
+				case BlockThinking:
+					reasoning.WriteString(b.Text)
+				case BlockToolCall:
+					om.ToolCalls = append(om.ToolCalls, openAIToolCall{
+						ID: b.ID, Type: "function",
+						Function: openAIFunctionCall{Name: b.Name, Arguments: nonEmptyJSON(b.ArgumentsJSON)},
+					})
+				}
+			}
+			if text.Len() > 0 {
+				om.Content = text.String()
+			} else {
+				om.Content = "" // DeepSeek requires content string (not null) on tool-call turns
+			}
+			if len(om.ToolCalls) > 0 && reasoning.Len() > 0 {
+				om.ReasoningContent = reasoning.String()
+			}
+			msgs = append(msgs, om)
+		case RoleUser:
+			// User messages may carry text blocks (tool results handled above).
+			var parts []map[string]any
+			var plain strings.Builder
+			simple := true
+			for _, b := range m.Content {
+				if b.Type != BlockText {
+					simple = false
+					break
+				}
+			}
+			if simple {
+				for _, b := range m.Content {
+					plain.WriteString(b.Text)
+				}
+				msgs = append(msgs, openAIMessage{Role: "user", Content: plain.String()})
+				continue
+			}
+			_ = parts
+		case RoleSystem:
+			msgs = append(msgs, openAIMessage{Role: "system", Content: m.Text()})
+		}
+	}
+	tools := make([]openAITool, 0, len(req.Tools))
+	for _, t := range req.Tools {
+		params := t.Parameters
+		if params == nil {
+			params = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, openAITool{
+			Type: "function",
+			Function: openAIFunction{
+				Name: t.Name, Description: t.Description, Parameters: params,
+			},
+		})
+	}
+	wire := openAIRequest{
+		Model: req.Model, Messages: msgs, MaxTokens: req.MaxTokens,
+		Stream: true, StreamOptions: map[string]any{"include_usage": true},
+		ReasoningEffort: req.ReasoningEffort, Temperature: req.Temperature,
+	}
+	if len(tools) > 0 {
+		wire.Tools = tools
+	}
+	return json.Marshal(wire)
+}
+
+func nonEmptyJSON(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "{}"
+	}
+	return s
+}
+
+type openAIChunk struct {
+	Choices []struct {
+		Index int `json:"index"`
+		Delta struct {
+			Role             string  `json:"role"`
+			Content          *string `json:"content"`
+			ReasoningContent *string `json:"reasoning_content"`
+			Reasoning        *string `json:"reasoning"`
+			ToolCalls        []struct {
+				Index    *int   `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason *string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens        int64 `json:"prompt_tokens"`
+		CompletionTokens    int64 `json:"completion_tokens"`
+		TotalTokens         int64 `json:"total_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+}
+
+type toolCallAccum struct {
+	id, name string
+	args     strings.Builder
+}
+
+type streamAccumulator struct {
+	format       Format
+	text         strings.Builder
+	thinking     strings.Builder
+	signature    string
+	calls        map[int]*toolCallAccum
+	order        []int
+	stop         StopReason
+	usage        Usage
+	startedCall  map[int]bool
+	terminalSent bool
+	sawExplicit  bool
+}
+
+func (s *streamAccumulator) start(f Format) {
+	s.format = f
+	s.calls = map[int]*toolCallAccum{}
+	s.startedCall = map[int]bool{}
+	s.stop = StopEndTurn
+}
+
+func (s *streamAccumulator) feed(data []byte) ([]StreamEvent, bool, error) {
+	if s.format == FormatOpenAI {
+		return s.feedOpenAI(data)
+	}
+	return s.feedAnthropic(data)
+}
+
+func (s *streamAccumulator) feedOpenAI(data []byte) ([]StreamEvent, bool, error) {
+	var ch openAIChunk
+	if err := json.Unmarshal(data, &ch); err != nil {
+		return nil, false, fmt.Errorf("decode openai stream chunk: %w (payload %.200s)", err, data)
+	}
+	if ch.Usage != nil {
+		s.usage.InputTokens = ch.Usage.PromptTokens
+		s.usage.OutputTokens = ch.Usage.CompletionTokens
+		if ch.Usage.PromptTokensDetails != nil {
+			s.usage.CacheReadTokens = ch.Usage.PromptTokensDetails.CachedTokens
+		}
+	}
+	var out []StreamEvent
+	for _, c := range ch.Choices {
+		if c.Delta.ReasoningContent != nil && *c.Delta.ReasoningContent != "" {
+			s.thinking.WriteString(*c.Delta.ReasoningContent)
+			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: *c.Delta.ReasoningContent})
+		}
+		if c.Delta.Reasoning != nil && *c.Delta.Reasoning != "" {
+			s.thinking.WriteString(*c.Delta.Reasoning)
+			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: *c.Delta.Reasoning})
+		}
+		if c.Delta.Content != nil && *c.Delta.Content != "" {
+			s.text.WriteString(*c.Delta.Content)
+			out = append(out, StreamEvent{Kind: EventTextDelta, Text: *c.Delta.Content})
+		}
+		for i, tc := range c.Delta.ToolCalls {
+			idx := i
+			if tc.Index != nil {
+				idx = *tc.Index
+			}
+			acc, ok := s.calls[idx]
+			if !ok {
+				acc = &toolCallAccum{}
+				s.calls[idx] = acc
+				s.order = append(s.order, idx)
+			}
+			if tc.ID != "" {
+				acc.id = tc.ID
+			}
+			if tc.Function.Name != "" {
+				acc.name += tc.Function.Name
+			}
+			if !s.startedCall[idx] && (acc.id != "" || acc.name != "") {
+				s.startedCall[idx] = true
+				out = append(out, StreamEvent{Kind: EventToolCallStart, Index: idx, ID: acc.id, Name: acc.name})
+			}
+			if tc.Function.Arguments != "" {
+				acc.args.WriteString(tc.Function.Arguments)
+				out = append(out, StreamEvent{Kind: EventToolCallDelta, Index: idx, Text: tc.Function.Arguments})
+			}
+		}
+		if c.FinishReason != nil {
+			s.stop = normalizeOpenAIStop(*c.FinishReason)
+			s.sawExplicit = true
+		}
+	}
+	if ch.Usage != nil {
+		u := s.usage
+		out = append(out, StreamEvent{Kind: EventUsage, Usage: &u})
+	}
+	return out, s.sawExplicit, nil
+}
+
+func normalizeOpenAIStop(r string) StopReason {
+	switch r {
+	case "tool_calls":
+		return StopToolUse
+	case "length":
+		return StopMaxTokens
+	case "stop":
+		return StopEndTurn
+	default:
+		return StopOther
+	}
+}
+
+func (s *streamAccumulator) message() Message {
+	var blocks []Block
+	if s.thinking.Len() > 0 {
+		blocks = append(blocks, Block{Type: BlockThinking, Text: s.thinking.String(), ThinkingSignature: s.signature})
+	}
+	if s.text.Len() > 0 {
+		blocks = append(blocks, TextBlock(s.text.String()))
+	}
+	sort.Ints(s.order)
+	for _, idx := range s.order {
+		c := s.calls[idx]
+		if c == nil {
+			continue
+		}
+		id := c.id
+		if id == "" {
+			id = fmt.Sprintf("toolu_go_%d", idx)
+		}
+		blocks = append(blocks, ToolCallBlock(id, c.name, c.args.String()))
+	}
+	if len(blocks) == 0 {
+		blocks = append(blocks, TextBlock(""))
+	}
+	return Message{Role: RoleAssistant, Content: blocks}
+}
+
+func (s *streamAccumulator) finalize() []StreamEvent {
+	if s.terminalSent {
+		return nil
+	}
+	s.terminalSent = true
+	if s.ToolCalls() > 0 && s.stop == StopEndTurn {
+		s.stop = StopToolUse
+	}
+	msg := s.message()
+	u := s.usage
+	var evs []StreamEvent
+	evs = append(evs, StreamEvent{Kind: EventStop, StopReason: s.stop, Message: msg, Usage: &u})
+	return evs
+}
+
+// ToolCalls returns accumulated tool call count (helper for finalize).
+func (s *streamAccumulator) ToolCalls() int { return len(s.order) }
+
+// ---------------------------------------------------------------------------
+// Anthropic Messages wire encoding & SSE accumulation
+// ---------------------------------------------------------------------------
+
+type anthropicRequest struct {
+	Model       string             `json:"model"`
+	MaxTokens   int                `json:"max_tokens"`
+	System      string             `json:"system,omitempty"`
+	Messages    []anthropicMessage `json:"messages"`
+	Tools       []anthropicTool    `json:"tools,omitempty"`
+	Stream      bool               `json:"stream"`
+	Temperature *float64           `json:"temperature,omitempty"`
+	Thinking    map[string]any     `json:"thinking,omitempty"`
+}
+
+type anthropicMessage struct {
+	Role    string           `json:"role"`
+	Content []anthropicBlock `json:"content"`
+}
+
+type anthropicBlock struct {
+	Type      string `json:"type"`
+	Text      string `json:"text,omitempty"`
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Input     any    `json:"input,omitempty"`
+	ToolUseID string `json:"tool_use_id,omitempty"`
+	Content   any    `json:"content,omitempty"`
+	IsError   bool   `json:"is_error,omitempty"`
+}
+
+type anthropicTool struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"input_schema"`
+}
+
+func buildAnthropicRequest(req Request) ([]byte, error) {
+	var msgs []anthropicMessage
+	// Merge consecutive tool results / user messages as Anthropic requires
+	// alternating user/assistant turns with tool_result blocks inside user turns.
+	appendTurn := func(role string, blocks []anthropicBlock) {
+		if len(blocks) == 0 {
+			return
+		}
+		if len(msgs) > 0 && msgs[len(msgs)-1].Role == role {
+			msgs[len(msgs)-1].Content = append(msgs[len(msgs)-1].Content, blocks...)
+			return
+		}
+		msgs = append(msgs, anthropicMessage{Role: role, Content: blocks})
+	}
+	for _, m := range req.Messages {
+		switch m.Role {
+		case RoleTool:
+			var blocks []anthropicBlock
+			for _, b := range m.Content {
+				if b.Type == BlockToolResult {
+					blocks = append(blocks, anthropicBlock{
+						Type: "tool_result", ToolUseID: b.ToolCallID,
+						Content: b.Content, IsError: b.IsError,
+					})
+				}
+			}
+			appendTurn("user", blocks)
+		case RoleUser:
+			var blocks []anthropicBlock
+			for _, b := range m.Content {
+				switch b.Type {
+				case BlockText:
+					blocks = append(blocks, anthropicBlock{Type: "text", Text: b.Text})
+				case BlockToolResult:
+					blocks = append(blocks, anthropicBlock{
+						Type: "tool_result", ToolUseID: b.ToolCallID,
+						Content: b.Content, IsError: b.IsError,
+					})
+				}
+			}
+			appendTurn("user", blocks)
+		case RoleAssistant:
+			var blocks []anthropicBlock
+			for _, b := range m.Content {
+				switch b.Type {
+				case BlockThinking:
+					blocks = append(blocks, anthropicBlock{Type: "thinking", Thinking: b.Text, Signature: b.ThinkingSignature})
+				case BlockText:
+					blocks = append(blocks, anthropicBlock{Type: "text", Text: b.Text})
+				case BlockToolCall:
+					var input any = map[string]any{}
+					_ = json.Unmarshal([]byte(nonEmptyJSON(b.ArgumentsJSON)), &input)
+					blocks = append(blocks, anthropicBlock{Type: "tool_use", ID: b.ID, Name: b.Name, Input: input})
+				}
+			}
+			appendTurn("assistant", blocks)
+		}
+	}
+	var tools []anthropicTool
+	for _, t := range req.Tools {
+		schema := t.Parameters
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, anthropicTool{Name: t.Name, Description: t.Description, InputSchema: schema})
+	}
+	body := anthropicRequest{
+		Model: req.Model, MaxTokens: req.MaxTokens, System: req.System,
+		Messages: msgs, Tools: tools, Stream: true, Temperature: req.Temperature,
+	}
+	return json.Marshal(body)
+}
+
+func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, error) {
+	var ev struct {
+		Type         string `json:"type"`
+		Index        int    `json:"index"`
+		ContentBlock struct {
+			Type      string `json:"type"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			Text      string `json:"text"`
+			Thinking  string `json:"thinking"`
+			Signature string `json:"signature"`
+		} `json:"content_block"`
+		Delta struct {
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			Signature   string `json:"signature"`
+			PartialJSON string `json:"partial_json"`
+			StopReason  string `json:"stop_reason"`
+		} `json:"delta"`
+		Message struct {
+			Usage *struct {
+				InputTokens          int64 `json:"input_tokens"`
+				OutputTokens         int64 `json:"output_tokens"`
+				CacheReadInputTokens int64 `json:"cache_read_input_tokens"`
+			} `json:"usage"`
+		} `json:"message"`
+		Usage *struct {
+			OutputTokens int64 `json:"output_tokens"`
+		} `json:"usage"`
+		Error *struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return nil, false, fmt.Errorf("decode anthropic stream event: %w (%.200s)", err, data)
+	}
+	var out []StreamEvent
+	switch ev.Type {
+	case "message_start":
+		if ev.Message.Usage != nil {
+			s.usage.InputTokens = ev.Message.Usage.InputTokens
+			s.usage.OutputTokens = ev.Message.Usage.OutputTokens
+			s.usage.CacheReadTokens = ev.Message.Usage.CacheReadInputTokens
+		}
+	case "content_block_start":
+		idx := ev.Index
+		switch ev.ContentBlock.Type {
+		case "tool_use":
+			acc := &toolCallAccum{id: ev.ContentBlock.ID, name: ev.ContentBlock.Name}
+			s.calls[idx] = acc
+			s.order = append(s.order, idx)
+			s.startedCall[idx] = true
+			out = append(out, StreamEvent{Kind: EventToolCallStart, Index: idx, ID: acc.id, Name: acc.name})
+		case "thinking":
+			s.thinking.Reset()
+			s.signature = ""
+		}
+	case "content_block_delta":
+		switch ev.Delta.Type {
+		case "text_delta":
+			s.text.WriteString(ev.Delta.Text)
+			out = append(out, StreamEvent{Kind: EventTextDelta, Text: ev.Delta.Text})
+		case "thinking_delta":
+			s.thinking.WriteString(ev.Delta.Thinking)
+			out = append(out, StreamEvent{Kind: EventThinkingDelta, Text: ev.Delta.Thinking})
+		case "signature_delta":
+			s.signature += ev.Delta.Signature
+		case "input_json_delta":
+			acc := s.calls[ev.Index]
+			if acc == nil {
+				acc = &toolCallAccum{}
+				s.calls[ev.Index] = acc
+				s.order = append(s.order, ev.Index)
+			}
+			acc.args.WriteString(ev.Delta.PartialJSON)
+			out = append(out, StreamEvent{Kind: EventToolCallDelta, Index: ev.Index, Text: ev.Delta.PartialJSON})
+		}
+	case "content_block_stop":
+		// Anthropic thinking blocks are indexed per content block; our accumulator
+		// concatenates thinking deltas into one thinking block (sufficient unless
+		// multiple thinking blocks interleave, which providers do not do).
+	case "message_delta":
+		if ev.Delta.StopReason != "" {
+			switch ev.Delta.StopReason {
+			case "tool_use":
+				s.stop = StopToolUse
+			case "end_turn", "stop_sequence":
+				s.stop = StopEndTurn
+			case "max_tokens":
+				s.stop = StopMaxTokens
+			default:
+				s.stop = StopOther
+			}
+			s.sawExplicit = true
+		}
+		if ev.Usage != nil {
+			s.usage.OutputTokens = ev.Usage.OutputTokens
+		}
+	case "message_stop":
+		u := s.usage
+		out = append(out, StreamEvent{Kind: EventUsage, Usage: &u})
+		return out, true, nil
+	case "error":
+		msg := "anthropic stream error"
+		if ev.Error != nil {
+			msg = ev.Error.Type + ": " + ev.Error.Message
+		}
+		// overloaded_error during stream is retryable.
+		return nil, false, &Error{Message: msg, Retryable: true}
+	}
+	return out, false, nil
+}

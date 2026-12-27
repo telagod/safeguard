@@ -1,0 +1,70 @@
+# kernel — Minimal Agent Harness (Go)
+
+A self-contained, MIT-licensed agent harness written from scratch in Go with **no external agent framework dependencies** (stdlib + `x/sys` + `creack/pty` for local PTY).
+
+Its design and minimal preset mirror DeepSeek Harness (`dsh`) **极简模式 (`minimal`)**: cutting the composition manifest, never splitting the loop.
+
+## What "minimal" means here
+
+| Aspect | `minimal` preset | DSH `minimal` preset |
+|---|---|---|
+| System prompt | Fixed complete persona (`You are a helpful software engineer assistant.`), no runtime-context snapshots or global identity appended | Identical (`complete: true`, `includeRuntimeContext: false`) |
+| Advertised tools | Exactly 2: persistent `bash` and `str_replace_editor` | Exactly 2: persistent `bash` and `str_replace_editor` |
+| Loop | Same `agent.Agent` loop used by every preset | Same `dsh-agent-loop` used by every preset |
+| Compaction | Absent by default row; mounted only if enabled | Absent (list row absent) |
+| Skills / subagents / plan / approvals | Not mounted in `minimal` | Not mounted |
+| Approval | None — tools run immediately; **safety comes from the execution backend** (sandbox / runner / FS root) | `danger-full-access` in `sdk-minimal`, local sandbox otherwise |
+
+## Packages
+
+| Package | Role |
+|---|---|
+| `kernel/llm` | Vendor-neutral messages, tool calls, thinking blocks, streaming events; OpenAI Chat Completions and Anthropic Messages SSE providers; retry wrapper |
+| `kernel/tool` | Fail-closed `Tool` contract, concurrency classification (`ConcurrencySafe`), JSON schema validation, `Registry`, `ExecuteBatch`, `Hooks` |
+| `kernel/tools` | Built-in `bash` (owner-scoped persistent PTY shell with command markers, 300s timeout, 16k output clip) and `str_replace_editor` (`view/create/str_replace/insert`, absolute paths, atomic writes) |
+| `kernel/session` | Append-only JSONL session log, surface projection (`user/message`, `assistant/message`, `tool/result`), surface `replace` for compaction, crash-repair closers on reopen (`interrupted`) |
+| `kernel/agent` | `ReactLoopAgent`-style driver: turn/step loop, inbox (`next-turn` / `next-step` steer/followup/inject), rolling parallel tool pool with model-order result commits, synthetic `aborted before dispatch` results on cancellation |
+| `kernel/preset` | Declarative YAML/JSON preset manifests (`Row` list) assembled by one `Build()` function; `Minimal()` and `Autonomous()` presets |
+| `kernel/sandbox` | `RunnerClient` for `safeguard-runner` (`POST /v1/tasks/{id}/exec`) + sandboxed persistent bash (`cwd`/non-baseline env persisted via state file, never dumping runner secrets) + sandboxed `str_replace_editor` (Python executed inside the container) |
+
+## Two execution modes
+
+### 1. Local (isolated workspace)
+
+```bash
+safeguard-minimal -preset minimal \
+  -format openai -base-url https://api.deepseek.com/v1 -key "$OPENAI_API_KEY" -model deepseek-chat \
+  -cwd /tmp/work -session-dir /tmp/sessions \
+  -prompt "写一个 Python 脚本测试本地服务的连通性"
+```
+
+### 2. Sandboxed (via `safeguard-runner`, no approvals)
+
+Every `bash` command and every `str_replace_editor` operation executes inside an isolated runner worker with its network policy (`ScopeDomains` / `ScopeCIDRs` / `AllowPublicEgress`) and hard-denied private/loopback/metadata CIDRs.
+
+```go
+built, err := preset.Build(preset.Minimal(), preset.BuildDeps{
+    Provider: prov,
+    Model:    "deepseek-chat",
+    CWD:      "/workspace",
+    SandboxRunner: &sandbox.RunnerClient{
+        BaseURL: "http://safeguard-runner:8789",
+        Token:   token,
+        TaskID:  "12345",
+        RunDir:  "main",
+        ScopeDomains: []string{"target.example.com"},
+    },
+})
+```
+
+## Long-chain autonomy without bloating the tool list
+
+Keeping the model's tool surface at 2 tools does not mean the host cannot drive depth:
+
+- **Inbox steering**: the host injects new evidence with `agent.Steer(text)` (next step) or `agent.Followup(text)` (next turn) while the loop keeps running.
+- **`TurnStopping`**: hosts that want an unattended agent not to stop at the first conversational summary install a `TurnStopping` hook via `kagent.Options` that checks whether the goal's completion condition is met and injects a next-step prompt when it is not.
+- **Host-side fan-out**: the host can run many `minimal` agents concurrently (one `Scope` per agent) and feed merged summaries back into a parent agent's inbox — parallel breadth lives in the orchestrator, not in prompt/tool bloat.
+
+## License
+
+MIT — see `kernel/LICENSE`.
