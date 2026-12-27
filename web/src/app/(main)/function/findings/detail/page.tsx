@@ -62,6 +62,7 @@ const FINDING_STATUSES: FindingStatus[] = [
   "ignored",
   "duplicate",
   "risk_accepted",
+  "sealed",
 ];
 
 function fmtTime(ts: string) {
@@ -273,6 +274,16 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
           <StatusBadge domain="finding" value={finding.status} dot />
           <ReportStateBadge state={finding.report_state} />
           <VerificationBadge finding={finding} />
+          {finding.qualification === "sealed" && (
+            <Badge variant="outline" className="h-5 text-[11px]" title={finding.qualification_reason || undefined}>
+              {t("Sealed")}
+            </Badge>
+          )}
+          {(finding.occurrence_count ?? 1) > 1 && (
+            <Badge variant="secondary" className="h-5 font-mono text-[11px]">
+              ×{finding.occurrence_count}
+            </Badge>
+          )}
           {finding.finding_category && (
             <Badge
               variant="outline"
@@ -364,6 +375,70 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
               <FindingRetestPanel key={`retest-${id}`} findingId={id} readOnly={finding.inherited} onCompleted={load} />
               <FunnelActionReportPanel finding={finding} onUpdated={setFinding} />
               <FindingLootChatsPanel key={`loot-${id}`} findingId={id} readOnly={finding.inherited} onUpdated={load} />
+              {(finding.qualification || (finding.sources && finding.sources.length > 0)) && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-sm">{t("Validation & Source Aggregation")}</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={finding.qualification === "qualified" ? "secondary" : "outline"}>
+                        {finding.qualification === "qualified"
+                          ? t("Qualified")
+                          : finding.qualification === "sealed"
+                            ? t("Sealed")
+                            : t("Unverified")}
+                      </Badge>
+                      {finding.qualification_reason && (
+                        <span className="font-mono text-muted-foreground">{finding.qualification_reason}</span>
+                      )}
+                      <span className="text-muted-foreground">
+                        {t("Occurrences")}: {finding.occurrence_count ?? 1}
+                      </span>
+                    </div>
+                    {finding.qualification_detail && (
+                      <div className="grid gap-1 text-muted-foreground sm:grid-cols-2">
+                        {typeof finding.qualification_detail.spend_capacity_usd === "number" && (
+                          <span>
+                            {t("Spend capacity")}: ${Number(finding.qualification_detail.spend_capacity_usd).toFixed(2)}
+                          </span>
+                        )}
+                        <span>
+                          {t("Model callable")}:{" "}
+                          {finding.qualification_detail.model_callable === true ? t("Yes") : t("No")}
+                        </span>
+                      </div>
+                    )}
+                    {finding.sources && finding.sources.length > 0 && (
+                      <ul className="space-y-1">
+                        {finding.sources.map((src, idx) => (
+                          <li key={`${src.key ?? ""}-${idx}`} className="rounded bg-muted/40 px-2 py-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium">{src.title || src.key || t("Source")}</span>
+                              {src.severity && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {src.severity}
+                                </Badge>
+                              )}
+                              {(src.seen_count ?? 1) > 1 && (
+                                <Badge variant="secondary" className="font-mono text-[10px]">
+                                  ×{src.seen_count}
+                                </Badge>
+                              )}
+                            </div>
+                            {src.url && (
+                              <div className="break-all font-mono text-[11px] text-muted-foreground">{src.url}</div>
+                            )}
+                            {src.last_seen_at && (
+                              <div className="text-[11px] text-muted-foreground">{src.last_seen_at}</div>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
               {finding.intel_meta && Object.keys(finding.intel_meta).length > 0 && (
                 <Card>
                   <CardHeader>

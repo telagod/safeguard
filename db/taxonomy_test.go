@@ -137,4 +137,19 @@ func TestFindingCategoryDoesNotLeakNegatedAIKeyMentions(t *testing.T) {
 	if got := FindingCategoryForVulnClass(VulnCredentialExposure, "OpenAI key leak", "OPENAI_API_KEY=sk-proj-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"); got != FindingCatAILLMKeys {
 		t.Fatalf("official key finding category = %q, want %q", got, FindingCatAILLMKeys)
 	}
+	for _, tc := range []struct {
+		name, summary string
+	}{
+		{"AWS Bedrock API key leak", "AWS_BEARER_TOKEN_BEDROCK=ABSKQmVkcm9ja0FQSUtleTo5eEsydXN0"},
+		{"Vertex Express API key leak", "VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"},
+		{"Google AI Studio key leak", "GOOGLE_API_KEY=AIzaB9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG2kL"},
+		{"NVIDIA NIM key leak", "NVIDIA_API_KEY=nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"},
+	} {
+		if got := FindingCategoryForVulnClass(VulnCredentialExposure, tc.name, tc.summary); got != FindingCatAILLMKeys {
+			t.Fatalf("%s category = %q, want %q", tc.name, got, FindingCatAILLMKeys)
+		}
+	}
+	if got := FindingCategoryForVulnClass(VulnCredentialExposure, "Cloudflare token leak", "CLOUDFLARE_API_TOKEN=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"); got != FindingCatCloudIAMVCS {
+		t.Fatalf("Cloudflare token leak category = %q, want %q", got, FindingCatCloudIAMVCS)
+	}
 }

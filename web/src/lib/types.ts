@@ -654,7 +654,8 @@ export type FindingStatus =
   | "false_positive"
   | "ignored"
   | "duplicate"
-  | "risk_accepted";
+  | "risk_accepted"
+  | "sealed";
 
 // Verification status (S1): the automated proof-of-probing outcome, distinct from the
 // human triage status above. "blocked" is produced by no path yet but is displayed when present.
@@ -662,6 +663,20 @@ export type VerificationStatus = "verified" | "unverified" | "blocked" | "not_as
 
 // Report stage after triage: a finding can be confirmed and submitted at the same time.
 export type FindingReportState = "none" | "submitted" | "accepted" | "rejected" | "duplicate";
+
+// FindingSource is one normalized observation merged into a canonical finding.
+export interface FindingSource {
+  key?: string;
+  task_id?: number;
+  url?: string;
+  title?: string;
+  summary?: string;
+  severity?: string;
+  evidence_hash?: string;
+  seen_count?: number;
+  first_seen_at?: string;
+  last_seen_at?: string;
+}
 
 // FindingAsset is an asset bound to a weakness (label pre-rendered by the backend).
 export interface FindingAsset {
@@ -694,6 +709,13 @@ export interface Finding {
   verifier_key?: string;
   value_tier?: string;
   verified_at?: string;
+  qualification?: "unverified" | "qualified" | "sealed" | string;
+  qualification_reason?: string;
+  qualification_detail?: Record<string, unknown>;
+  occurrence_count?: number;
+  first_seen_at?: string;
+  last_seen_at?: string;
+  sources?: FindingSource[];
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   finding_category?: string; // 8-bucket normalized finding category
@@ -3459,6 +3481,8 @@ export interface LootFunnelSummary {
   official_keys?: number;
   gateway_keys?: number;
   official_live?: number;
+  qualified?: number;
+  sealed?: number;
 }
 
 export interface LootProviderBucket {
@@ -3520,6 +3544,13 @@ export interface LootFunnelItem {
   task_id?: number;
   finding_name: string;
   updated_at: string;
+  qualification?: "unverified" | "qualified" | "sealed" | string;
+  qualification_reason?: string;
+  seal_reason?: string;
+  spend_capacity_usd?: number;
+  spend_capacity_known?: boolean;
+  spend_evidence?: string;
+  model_callable?: boolean;
 }
 
 export interface LootFunnelResponse {
@@ -3540,7 +3571,8 @@ export type ResultDisposition =
   | "rejected"
   | "fixed"
   | "ignored"
-  | "duplicate";
+  | "duplicate"
+  | "sealed";
 export type ResultEvidenceState = "unverified" | "verified" | "disproven";
 
 export interface ResultRow {

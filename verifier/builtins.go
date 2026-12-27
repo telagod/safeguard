@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +18,9 @@ import (
 var BuiltinVerifiers = []BuiltinMeta{
 	{Key: "openai_key", Name: "OpenAI API Key (Models + Quota)", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies OpenAI sk-/sk-proj- keys via /v1/models and 1-token chat completion probe to distinguish live vs exhausted quota vs revoked."},
 	{Key: "anthropic_key", Name: "Anthropic Claude API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies sk-ant- keys via /v1/models and 1-token /v1/messages probe, distinguishing live credit vs exhausted vs revoked."},
-	{Key: "gemini_key", Name: "Google AI Studio / Gemini API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies AIzaSy Gemini keys via /v1beta/models + 1-token generateContent quota probe to distinguish live vs 429 quota-locked vs dead."},
+	{Key: "gemini_key", Name: "Google AI Studio / Gemini API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies AIza Gemini keys via /v1beta/models + 1-token generateContent quota probe to distinguish live vs 429 quota-locked vs dead."},
+	{Key: "vertex_ai_key", Name: "Google Vertex AI API Key (Express / Standard)", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies AQ. Vertex Express / API keys via aiplatform.googleapis.com model access and 1-token generateContent probe."},
+	{Key: "bedrock_api_key", Name: "AWS Bedrock API Key (Bearer)", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies ABSK / bedrock-api-key- Bedrock bearer keys via bedrock foundation-models and bedrock-runtime converse probe."},
 	{Key: "azure_openai_key", Name: "Azure OpenAI API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Azure OpenAI keys paired with *.openai.azure.com or cognitiveservices endpoints via /openai/models."},
 	{Key: "openrouter_key", Name: "OpenRouter Key (Exact Credits & Limit)", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies sk-or-v1- keys via /api/v1/auth/key to extract remaining credit, usage, and tier."},
 	{Key: "deepseek_key", Name: "DeepSeek API Key (Exact Balance)", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies DeepSeek keys via /user/balance to extract total_balance, granted_balance, and topped_up_balance."},
@@ -28,12 +31,34 @@ var BuiltinVerifiers = []BuiltinMeta{
 	{Key: "mistral_key", Name: "Mistral API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Mistral official keys via api.mistral.ai/v1/models."},
 	{Key: "cohere_key", Name: "Cohere API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Cohere official keys via api.cohere.com/v1/models."},
 	{Key: "together_key", Name: "Together AI API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Together AI official keys via api.together.xyz/v1/models."},
+	{Key: "perplexity_key", Name: "Perplexity API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies pplx- keys via api.perplexity.ai/v1/models and a 1-token chat completion probe."},
+	{Key: "fireworks_key", Name: "Fireworks AI API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Fireworks keys via api.fireworks.ai/inference/v1/models."},
+	{Key: "deepinfra_key", Name: "DeepInfra API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies DeepInfra keys via api.deepinfra.com/v1/openai/models."},
+	{Key: "cerebras_key", Name: "Cerebras API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies csk- Cerebras keys via api.cerebras.ai/v1/models."},
+	{Key: "sambanova_key", Name: "SambaNova API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies SambaNova keys via api.sambanova.ai/v1/models and a 1-token chat completion probe."},
+	{Key: "moonshot_key", Name: "Moonshot / Kimi API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Moonshot keys via api.moonshot.cn/v1/models."},
+	{Key: "zhipu_key", Name: "Zhipu AI / BigModel API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Zhipu keys via open.bigmodel.cn/api/paas/v4/models."},
+	{Key: "siliconflow_key", Name: "SiliconFlow API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies SiliconFlow keys via api.siliconflow.cn/v1/models."},
+	{Key: "volcengine_key", Name: "Volcengine Ark (Doubao) API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies Volcengine Ark keys via ark.cn-beijing.volces.com/api/v3/models."},
+	{Key: "qianfan_key", Name: "Baidu Qianfan API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies bce-v3/ALTAK- Qianfan keys via qianfan.baidubce.com/v2/models."},
+	{Key: "minimax_key", Name: "MiniMax API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies MiniMax keys via api.minimax.chat/v1/models and a 1-token chat completion probe."},
+	{Key: "nvidia_key", Name: "NVIDIA NIM API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies nvapi- NVIDIA NIM keys via integrate.api.nvidia.com/v1/models and a 1-token chat completion probe."},
+	{Key: "replicate_token", Name: "Replicate API Token", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies r8_ Replicate tokens via api.replicate.com/v1/account."},
+	{Key: "tavily_key", Name: "Tavily API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies tvly- Tavily keys via api.tavily.com/usage."},
+	{Key: "pinecone_key", Name: "Pinecone API Key", Category: "ai-llm", TimeoutMS: 10000, Description: "Verifies pcsk_ Pinecone keys via api.pinecone.io/indexes."},
 	{Key: "github_pat", Name: "GitHub PAT / OAuth Token (Identity & Scopes)", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies ghp_/github_pat_/gho_ tokens via api.github.com/user, extracting login and X-OAuth-Scopes."},
 	{Key: "gitlab_pat", Name: "GitLab Personal Access Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies glpat- tokens via /api/v4/user."},
 	{Key: "stripe_key", Name: "Stripe Secret / Restricted Live Key", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies sk_live_/rk_live_ keys via api.stripe.com/v1/account."},
 	{Key: "aws_sts_identity", Name: "AWS AccessKeyId / STS + Bedrock Probe", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies AKIA/ASIA AWS keys via SigV4 sts:GetCallerIdentity and probes AWS Bedrock model access."},
 	{Key: "gcp_service_account", Name: "GCP Service Account + Vertex AI Probe", Category: "cloud-iam", TimeoutMS: 10000, Description: "Signs RS256 JWT assertion at oauth2.googleapis.com/token and probes Vertex AI endpoints."},
 	{Key: "google_oauth_token", Name: "Google OAuth authorized_user + Vertex Probe", Category: "cloud-iam", TimeoutMS: 10000, Description: "Refreshes leaked Google OAuth authorized_user bundles via oauth2.googleapis.com/token and checks Vertex AI access."},
+	{Key: "google_access_token", Name: "Google OAuth Access / Refresh Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies ya29. Google OAuth access tokens via oauth2.googleapis.com/tokeninfo and 1// refresh tokens via the OAuth token endpoint."},
+	{Key: "cloudflare_token", Name: "Cloudflare API Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies Cloudflare API tokens via /client/v4/user/tokens/verify."},
+	{Key: "digitalocean_token", Name: "DigitalOcean API Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies DigitalOcean tokens via api.digitalocean.com/v2/account."},
+	{Key: "alibaba_cloud_key", Name: "Alibaba Cloud AccessKey", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies LTAI AccessKey IDs via Alibaba Cloud RAM/STS GetCallerIdentity."},
+	{Key: "sendgrid_key", Name: "SendGrid API Key", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies SG. SendGrid keys via api.sendgrid.com/v3/scopes."},
+	{Key: "sentry_token", Name: "Sentry Auth Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies sntryu_/sntrys_ Sentry tokens via sentry.io/api/0/."},
+	{Key: "npm_token", Name: "npm Access Token", Category: "cloud-iam", TimeoutMS: 10000, Description: "Verifies npm_ tokens via registry.npmjs.org/-/whoami."},
 	{Key: "redis_unauth", Name: "Redis Unauthenticated TCP Probe", Category: "data-infra", TimeoutMS: 5000, Description: "Pure Go TCP probe sending INFO server to verify unauthenticated Redis exposure."},
 	{Key: "elasticsearch_unauth", Name: "Elasticsearch Unauthenticated Cluster Probe", Category: "data-infra", TimeoutMS: 8000, Description: "Verifies unauthenticated Elasticsearch HTTP API, extracting cluster name and version."},
 }
@@ -73,8 +98,26 @@ func SelectBuiltinVerifier(cand CandidateContext, enabled map[string]bool) strin
 			chosen = "gcp_service_account"
 		case "google_oauth":
 			chosen = "google_oauth_token"
+		case "google_access_token", "google_refresh_token":
+			chosen = "google_access_token"
+		case "google_client_secret":
+			chosen = "" // GOCSPX- secrets are OAuth client secrets, not bearer tokens
 		case "aws_access_key":
 			chosen = "aws_sts_identity"
+		case "aws_bedrock_api_key":
+			chosen = "bedrock_api_key"
+		case "alibaba_access_key":
+			chosen = "alibaba_cloud_key"
+		case "cloudflare_token":
+			chosen = "cloudflare_token"
+		case "digitalocean_token":
+			chosen = "digitalocean_token"
+		case "sendgrid_key":
+			chosen = "sendgrid_key"
+		case "sentry_token":
+			chosen = "sentry_token"
+		case "npm_token":
+			chosen = "npm_token"
 		case "github_pat":
 			chosen = "github_pat"
 		case "gitlab_pat":
@@ -92,6 +135,19 @@ func SelectBuiltinVerifier(cand CandidateContext, enabled map[string]bool) strin
 				chosen = "anthropic_key"
 			case "aistudio":
 				chosen = "gemini_key"
+			case "vertex_ai":
+				chosen = "vertex_ai_key"
+			case "aws_bedrock":
+				switch {
+				case kind == "aws_access_key" || strings.HasPrefix(strings.TrimSpace(cand.Secret), "AKIA") || strings.HasPrefix(strings.TrimSpace(cand.Secret), "ASIA"):
+					chosen = "aws_sts_identity"
+				case kind == "aws_secret_access_key" || kind == "aws_session_token":
+					chosen = ""
+				case strings.HasPrefix(strings.TrimSpace(cand.Secret), "ABSK") || strings.HasPrefix(strings.TrimSpace(cand.Secret), "bedrock-api-key-"):
+					chosen = "bedrock_api_key"
+				default:
+					chosen = "bedrock_api_key"
+				}
 			case "azure_openai":
 				chosen = "azure_openai_key"
 			case "openrouter":
@@ -112,18 +168,60 @@ func SelectBuiltinVerifier(cand CandidateContext, enabled map[string]bool) strin
 				chosen = "cohere_key"
 			case "together":
 				chosen = "together_key"
+			case "perplexity":
+				chosen = "perplexity_key"
+			case "fireworks":
+				chosen = "fireworks_key"
+			case "deepinfra":
+				chosen = "deepinfra_key"
+			case "cerebras":
+				chosen = "cerebras_key"
+			case "sambanova":
+				chosen = "sambanova_key"
+			case "moonshot":
+				chosen = "moonshot_key"
+			case "zhipu":
+				chosen = "zhipu_key"
+			case "siliconflow":
+				chosen = "siliconflow_key"
+			case "volcengine":
+				chosen = "volcengine_key"
+			case "qianfan":
+				chosen = "qianfan_key"
+			case "minimax":
+				chosen = "minimax_key"
+			case "nvidia":
+				chosen = "nvidia_key"
+			case "replicate":
+				chosen = "replicate_token"
+			case "tavily":
+				chosen = "tavily_key"
+			case "pinecone":
+				chosen = "pinecone_key"
 			case "github":
 				chosen = "github_pat"
 			case "gitlab":
 				chosen = "gitlab_pat"
 			case "stripe":
 				chosen = "stripe_key"
-			case "aws_iam", "aws_bedrock":
-				chosen = "aws_sts_identity"
+			case "cloudflare":
+				chosen = "cloudflare_token"
+			case "digitalocean":
+				chosen = "digitalocean_token"
+			case "alibaba_cloud":
+				chosen = "alibaba_cloud_key"
+			case "aws_iam":
+				if kind == "aws_secret_access_key" || kind == "aws_session_token" {
+					chosen = ""
+				} else {
+					chosen = "aws_sts_identity"
+				}
 			case "gcp_iam":
 				chosen = "gcp_service_account"
 			case "google_oauth":
-				chosen = "google_oauth_token"
+				if kind != "google_client_secret" {
+					chosen = "google_oauth_token"
+				}
 			}
 		}
 		// Data-infra endpoint probes have no secret and are matched by context.
@@ -171,12 +269,60 @@ func RunBuiltinVerifier(ctx context.Context, key string, cand CandidateContext, 
 		return verifyAzureOpenAIKey(ctx, cand, clientFn, allowLoopback)
 	case "gemini_key":
 		return verifyGeminiKey(ctx, cand, clientFn, allowLoopback)
+	case "vertex_ai_key":
+		return verifyVertexAIKey(ctx, cand, clientFn, allowLoopback)
+	case "bedrock_api_key":
+		return verifyBedrockAPIKey(ctx, cand, clientFn, allowLoopback)
+	case "perplexity_key":
+		return verifyPerplexityKey(ctx, cand, clientFn, allowLoopback)
+	case "fireworks_key":
+		return verifyFireworksKey(ctx, cand, clientFn, allowLoopback)
+	case "deepinfra_key":
+		return verifyDeepInfraKey(ctx, cand, clientFn, allowLoopback)
+	case "cerebras_key":
+		return verifyCerebrasKey(ctx, cand, clientFn, allowLoopback)
+	case "sambanova_key":
+		return verifySambaNovaKey(ctx, cand, clientFn, allowLoopback)
+	case "moonshot_key":
+		return verifyMoonshotKey(ctx, cand, clientFn, allowLoopback)
+	case "zhipu_key":
+		return verifyZhipuKey(ctx, cand, clientFn, allowLoopback)
+	case "siliconflow_key":
+		return verifySiliconFlowKey(ctx, cand, clientFn, allowLoopback)
+	case "volcengine_key":
+		return verifyVolcengineKey(ctx, cand, clientFn, allowLoopback)
+	case "qianfan_key":
+		return verifyQianfanKey(ctx, cand, clientFn, allowLoopback)
+	case "minimax_key":
+		return verifyMiniMaxKey(ctx, cand, clientFn, allowLoopback)
+	case "nvidia_key":
+		return verifyNVIDIAKey(ctx, cand, clientFn, allowLoopback)
+	case "replicate_token":
+		return verifyReplicateToken(ctx, cand, clientFn, allowLoopback)
+	case "tavily_key":
+		return verifyTavilyKey(ctx, cand, clientFn, allowLoopback)
+	case "pinecone_key":
+		return verifyPineconeKey(ctx, cand, clientFn, allowLoopback)
 	case "github_pat":
 		return verifyGitHubPAT(ctx, cand, clientFn, allowLoopback)
 	case "gitlab_pat":
 		return verifyGitLabPAT(ctx, cand, clientFn, allowLoopback)
 	case "stripe_key":
 		return verifyStripeKey(ctx, cand, clientFn, allowLoopback)
+	case "google_access_token":
+		return verifyGoogleAccessToken(ctx, cand, clientFn, allowLoopback)
+	case "cloudflare_token":
+		return verifyCloudflareToken(ctx, cand, clientFn, allowLoopback)
+	case "digitalocean_token":
+		return verifyDigitalOceanToken(ctx, cand, clientFn, allowLoopback)
+	case "alibaba_cloud_key":
+		return verifyAlibabaCloudKey(ctx, cand, clientFn, allowLoopback)
+	case "sendgrid_key":
+		return verifySendGridKey(ctx, cand, clientFn, allowLoopback)
+	case "sentry_token":
+		return verifySentryToken(ctx, cand, clientFn, allowLoopback)
+	case "npm_token":
+		return verifyNPMToken(ctx, cand, clientFn, allowLoopback)
 	case "aws_sts_identity", "aws_aksk":
 		return verifyAWSSTSIdentity(ctx, cand, clientFn, allowLoopback)
 	case "gcp_service_account":
@@ -281,7 +427,7 @@ func verifyOpenAIKey(ctx context.Context, cand CandidateContext, clientFn HTTPCl
 				tier = "P0"
 				qnote += " · flagship"
 			}
-			return makeBuiltinOutcome(started, "openai_key", "ai-llm", "openai", LivenessLive, tier, fmt.Sprintf("Live OpenAI key (%d models accessible, flagship=%v)", len(parsed.Data), hasFlagship), "POST "+chatURL, cst, cexcerpt, proof, map[string]any{"model_count": len(parsed.Data), "flagship": hasFlagship, "quota_note": qnote})
+			return makeBuiltinOutcome(started, "openai_key", "ai-llm", "openai", LivenessLive, tier, fmt.Sprintf("Live OpenAI key (%d models accessible, flagship=%v)", len(parsed.Data), hasFlagship), "POST "+chatURL, cst, cexcerpt, proof, map[string]any{"model_count": len(parsed.Data), "flagship": hasFlagship, "quota_note": qnote, "model_callable": true, "model_evidence": "openai chat completions 200"})
 		}
 		if cst == 429 && (strings.Contains(low, "insufficient_quota") || strings.Contains(low, "exceeded your current quota") || strings.Contains(low, "billing")) {
 			return makeBuiltinOutcome(started, "openai_key", "ai-llm", "openai", LivenessExhausted, "P3", "OpenAI API key quota exhausted", "POST "+chatURL, cst, cexcerpt, nil, map[string]any{"quota_note": "quota exhausted"})
@@ -320,7 +466,7 @@ func verifyAnthropicKey(ctx context.Context, cand CandidateContext, clientFn HTT
 	low := strings.ToLower(body)
 	switch {
 	case st == 200:
-		return makeBuiltinOutcome(started, "anthropic_key", "ai-llm", "anthropic", LivenessLive, "P0", "Live Anthropic Claude key confirmed via /v1/messages", "POST "+msgURL, st, excerpt, proof, map[string]any{"quota_note": "messages live"})
+		return makeBuiltinOutcome(started, "anthropic_key", "ai-llm", "anthropic", LivenessLive, "P0", "Live Anthropic Claude key confirmed via /v1/messages", "POST "+msgURL, st, excerpt, proof, map[string]any{"quota_note": "messages live", "model_callable": true, "model_evidence": "anthropic messages 200"})
 	case st == 401 || st == 403:
 		return makeBuiltinOutcome(started, "anthropic_key", "ai-llm", "anthropic", LivenessRevoked, "P3", fmt.Sprintf("Anthropic API key invalid/revoked (HTTP %d)", st), "POST "+msgURL, st, excerpt, nil, nil)
 	case st == 400 && (strings.Contains(low, "credit balance is too low") || strings.Contains(low, "billing")):
@@ -386,7 +532,33 @@ func verifyOpenRouterKey(ctx context.Context, cand CandidateContext, clientFn HT
 			if resp.Data.IsFreeTier {
 				billing = "Free Tier"
 			}
-			return makeBuiltinOutcome(started, "openrouter_key", "ai-llm", "openrouter", LivenessLive, tier, fmt.Sprintf("Live OpenRouter key (label=%q, usage=$%.2f)", resp.Data.Label, resp.Data.Usage), "GET "+u, st, excerpt, proof, map[string]any{"usage": resp.Data.Usage, "free_tier": resp.Data.IsFreeTier, "quota_note": qnote, "billing_tier": billing})
+			meta := map[string]any{"usage": resp.Data.Usage, "free_tier": resp.Data.IsFreeTier, "quota_note": qnote, "billing_tier": billing}
+			if rem != nil {
+				meta["spend_capacity_usd"] = *rem
+				meta["spend_capacity_known"] = true
+				meta["spend_evidence"] = fmt.Sprintf("$%.2f remaining", *rem)
+			}
+			chatReq, _ := json.Marshal(map[string]any{
+				"model":      "openai/gpt-4o-mini",
+				"max_tokens": 1,
+				"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+			})
+			chatURL := base + "/api/v1/chat/completions"
+			cst, cbody, _, cproof, cerr := executeHTTPProbe(ctx, clientFn, http.MethodPost, chatURL, hdrs, chatReq, "application/json", 10000, allowLoopback)
+			if cerr == nil && cst == 200 {
+				if cproof != nil {
+					proof = cproof
+				}
+				meta["model_callable"] = true
+				meta["model_evidence"] = "openrouter chat completions 200"
+				return makeBuiltinOutcome(started, "openrouter_key", "ai-llm", "openrouter", LivenessLive, tier, fmt.Sprintf("Live OpenRouter key (label=%q, usage=$%.2f)", resp.Data.Label, resp.Data.Usage), "POST "+chatURL, cst, redactSecretsInText(truncateExcerpt(cbody, 400), cand.Secret), proof, meta)
+			}
+			if cerr == nil && (cst == 402 || strings.Contains(strings.ToLower(cbody), "insufficient") || strings.Contains(strings.ToLower(cbody), "credit")) {
+				meta["spend_capacity_usd"] = 0.0
+				meta["spend_capacity_known"] = true
+				return makeBuiltinOutcome(started, "openrouter_key", "ai-llm", "openrouter", LivenessExhausted, "P3", "OpenRouter key has no usable credit for chat", "POST "+chatURL, cst, redactSecretsInText(truncateExcerpt(cbody, 400), cand.Secret), nil, meta)
+			}
+			return makeBuiltinOutcome(started, "openrouter_key", "ai-llm", "openrouter", LivenessLive, tier, fmt.Sprintf("Live OpenRouter key (label=%q, usage=$%.2f, model probe HTTP %d)", resp.Data.Label, resp.Data.Usage, cst), "GET "+u, st, excerpt, proof, meta)
 		}
 	}
 	return makeBuiltinOutcome(started, "openrouter_key", "ai-llm", "openrouter", LivenessUnverified, "P2", fmt.Sprintf("Unexpected OpenRouter status HTTP %d", st), "GET "+u, st, excerpt, nil, nil)
@@ -421,16 +593,46 @@ func verifyDeepSeekKey(ctx context.Context, cand CandidateContext, clientFn HTTP
 			if len(resp.BalanceInfos) > 0 {
 				bal = resp.BalanceInfos[0].TotalBalance + " " + resp.BalanceInfos[0].Currency
 			}
-			if !resp.IsAvailable {
-				return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessExhausted, "P3", "DeepSeek key balance exhausted ("+bal+")", "GET "+u, st, excerpt, nil, map[string]any{"quota_note": firstNonEmpty(bal, "exhausted"), "billing_tier": "Prepaid balance exhausted"})
+			meta := map[string]any{"balance": bal, "quota_note": firstNonEmpty(bal, "live"), "billing_tier": "Prepaid balance"}
+			if len(resp.BalanceInfos) > 0 {
+				if v, perr := strconv.ParseFloat(strings.TrimSpace(resp.BalanceInfos[0].TotalBalance), 64); perr == nil {
+					if strings.EqualFold(strings.TrimSpace(resp.BalanceInfos[0].Currency), "cny") || strings.EqualFold(strings.TrimSpace(resp.BalanceInfos[0].Currency), "rmb") {
+						v *= 0.14
+					}
+					meta["spend_capacity_usd"] = v
+					meta["spend_capacity_known"] = true
+					meta["spend_evidence"] = bal
+				}
 			}
-			return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessLive, "P1", "Live DeepSeek key confirmed (balance="+bal+")", "GET "+u, st, excerpt, proof, map[string]any{"balance": bal, "quota_note": firstNonEmpty(bal, "live"), "billing_tier": "Prepaid balance"})
+			if !resp.IsAvailable {
+				return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessExhausted, "P3", "DeepSeek key balance exhausted ("+bal+")", "GET "+u, st, excerpt, nil, meta)
+			}
+			chatReq, _ := json.Marshal(map[string]any{
+				"model":      "deepseek-chat",
+				"max_tokens": 1,
+				"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+			})
+			chatURL := base + "/chat/completions"
+			cst, cbody, _, cproof, cerr := executeHTTPProbe(ctx, clientFn, http.MethodPost, chatURL, hdrs, chatReq, "application/json", 10000, allowLoopback)
+			if cerr == nil && cst == 200 {
+				if cproof != nil {
+					proof = cproof
+				}
+				meta["model_callable"] = true
+				meta["model_evidence"] = "deepseek chat completions 200"
+				return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessLive, "P1", "Live DeepSeek key confirmed (balance="+bal+")", "POST "+chatURL, cst, redactSecretsInText(truncateExcerpt(cbody, 400), cand.Secret), proof, meta)
+			}
+			return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessLive, "P1", "Live DeepSeek key confirmed (balance="+bal+")", "GET "+u, st, excerpt, proof, meta)
 		}
 	}
 	return makeBuiltinOutcome(started, "deepseek_key", "ai-llm", "deepseek", LivenessUnverified, "P2", fmt.Sprintf("Unexpected DeepSeek status HTTP %d", st), "GET "+u, st, excerpt, nil, nil)
 }
 
 func verifyOpenAIModelsEndpoint(ctx context.Context, started time.Time, verifierKey, provider, label, reqURL, secret string, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, verifierKey, provider, label, reqURL, "", secret, "", clientFn, allowLoopback)
+}
+
+func verifyOpenAIModelsEndpointWithChat(ctx context.Context, started time.Time, verifierKey, provider, label, reqURL, chatURL, secret, preferredModel string, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
 	hdrs := map[string]string{"Authorization": "Bearer " + secret}
 	st, body, _, proof, err := executeHTTPProbe(ctx, clientFn, http.MethodGet, reqURL, hdrs, nil, "", 10000, allowLoopback)
 	if err != nil {
@@ -453,7 +655,48 @@ func verifyOpenAIModelsEndpoint(ctx context.Context, started time.Time, verifier
 		if mc == 0 {
 			qnote = "models live"
 		}
-		return makeBuiltinOutcome(started, verifierKey, "ai-llm", provider, LivenessLive, "P1", fmt.Sprintf("Live %s key confirmed (%d models)", label, mc), "GET "+reqURL, st, excerpt, proof, map[string]any{"model_count": mc, "quota_note": qnote})
+		meta := map[string]any{"model_count": mc, "quota_note": qnote}
+		if chatURL != "" {
+			probeModel := preferredModel
+			if probeModel == "" {
+				var parsedChat struct {
+					Data []struct {
+						ID string `json:"id"`
+					} `json:"data"`
+				}
+				_ = json.Unmarshal([]byte(body), &parsedChat)
+				for _, m := range parsedChat.Data {
+					id := strings.TrimSpace(m.ID)
+					if id == "" {
+						continue
+					}
+					low := strings.ToLower(id)
+					if strings.Contains(low, "embed") || strings.Contains(low, "rerank") || strings.Contains(low, "whisper") || strings.Contains(low, "tts") || strings.Contains(low, "moderation") || strings.Contains(low, "guard") || strings.Contains(low, "video") {
+						continue
+					}
+					probeModel = id
+					break
+				}
+			}
+			if probeModel != "" {
+				chatReq, _ := json.Marshal(map[string]any{
+					"model":      probeModel,
+					"max_tokens": 1,
+					"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+				})
+				cst, cbody, _, cproof, cerr := executeHTTPProbe(ctx, clientFn, http.MethodPost, chatURL, map[string]string{"Authorization": "Bearer " + secret}, chatReq, "application/json", 10000, allowLoopback)
+				if cerr == nil && cst == 200 {
+					if cproof != nil {
+						proof = cproof
+					}
+					meta["model_callable"] = true
+					meta["model_evidence"] = label + " chat completions 200"
+					meta["probe_model"] = probeModel
+					return makeBuiltinOutcome(started, verifierKey, "ai-llm", provider, LivenessLive, "P1", fmt.Sprintf("Live %s key confirmed (%d models, %s chat 200)", label, mc, probeModel), "POST "+chatURL, cst, redactSecretsInText(truncateExcerpt(cbody, 400), secret), proof, meta)
+				}
+			}
+		}
+		return makeBuiltinOutcome(started, verifierKey, "ai-llm", provider, LivenessLive, "P1", fmt.Sprintf("Live %s key confirmed (%d models)", label, mc), "GET "+reqURL, st, excerpt, proof, meta)
 	}
 	return makeBuiltinOutcome(started, verifierKey, "ai-llm", provider, LivenessUnverified, "P2", fmt.Sprintf("Unexpected %s status HTTP %d", label, st), "GET "+reqURL, st, excerpt, nil, nil)
 }
@@ -464,7 +707,7 @@ func verifyGroqKey(ctx context.Context, cand CandidateContext, clientFn HTTPClie
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "groq", "https://api.groq.com")
-	return verifyOpenAIModelsEndpoint(ctx, started, "groq_key", "groq", "Groq", base+"/openai/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "groq_key", "groq", "Groq", base+"/openai/v1/models", base+"/openai/v1/chat/completions", cand.Secret, "", clientFn, allowLoopback)
 }
 
 func verifyXAIKey(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -473,7 +716,7 @@ func verifyXAIKey(ctx context.Context, cand CandidateContext, clientFn HTTPClien
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "x.ai", "https://api.x.ai")
-	return verifyOpenAIModelsEndpoint(ctx, started, "xai_key", "xai", "xAI", base+"/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "xai_key", "xai", "xAI", base+"/v1/models", base+"/v1/chat/completions", cand.Secret, "", clientFn, allowLoopback)
 }
 
 func verifyDashScopeKey(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -482,7 +725,7 @@ func verifyDashScopeKey(ctx context.Context, cand CandidateContext, clientFn HTT
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "dashscope", "https://dashscope.aliyuncs.com")
-	return verifyOpenAIModelsEndpoint(ctx, started, "dashscope_key", "dashscope", "DashScope", base+"/compatible-mode/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "dashscope_key", "dashscope", "DashScope", base+"/compatible-mode/v1/models", base+"/compatible-mode/v1/chat/completions", cand.Secret, "qwen-plus", clientFn, allowLoopback)
 }
 
 func verifyMistralKey(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -491,7 +734,7 @@ func verifyMistralKey(ctx context.Context, cand CandidateContext, clientFn HTTPC
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "mistral", "https://api.mistral.ai")
-	return verifyOpenAIModelsEndpoint(ctx, started, "mistral_key", "mistral", "Mistral", base+"/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "mistral_key", "mistral", "Mistral", base+"/v1/models", base+"/v1/chat/completions", cand.Secret, "", clientFn, allowLoopback)
 }
 
 func verifyCohereKey(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -500,7 +743,7 @@ func verifyCohereKey(ctx context.Context, cand CandidateContext, clientFn HTTPCl
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "cohere", "https://api.cohere.com")
-	return verifyOpenAIModelsEndpoint(ctx, started, "cohere_key", "cohere", "Cohere", base+"/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "cohere_key", "cohere", "Cohere", base+"/v1/models", base+"/v2/chat", cand.Secret, "", clientFn, allowLoopback)
 }
 
 func verifyTogetherKey(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -509,7 +752,7 @@ func verifyTogetherKey(ctx context.Context, cand CandidateContext, clientFn HTTP
 		return Outcome{}
 	}
 	base := selectEndpointBase(cand.BaseURL, "together", "https://api.together.xyz")
-	return verifyOpenAIModelsEndpoint(ctx, started, "together_key", "together", "Together AI", base+"/v1/models", cand.Secret, clientFn, allowLoopback)
+	return verifyOpenAIModelsEndpointWithChat(ctx, started, "together_key", "together", "Together AI", base+"/v1/models", base+"/v1/chat/completions", cand.Secret, "", clientFn, allowLoopback)
 }
 
 func verifyHuggingFaceToken(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) Outcome {
@@ -592,11 +835,43 @@ func verifyAzureOpenAIKey(ctx context.Context, cand CandidateContext, clientFn H
 	}
 	if st == 200 {
 		var parsed struct {
-			Data []json.RawMessage `json:"data"`
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
 		}
 		_ = json.Unmarshal([]byte(body), &parsed)
 		mc := len(parsed.Data)
-		return makeBuiltinOutcome(started, "azure_openai_key", "ai-llm", "azure_openai", LivenessLive, "P0", fmt.Sprintf("Live Azure OpenAI key confirmed (%d models)", mc), "GET "+u, st, excerpt, proof, map[string]any{"model_count": mc, "quota_note": fmt.Sprintf("%d models · Azure", mc)})
+		meta := map[string]any{"model_count": mc, "quota_note": fmt.Sprintf("%d models · Azure", mc)}
+		probeModel := "gpt-4o"
+		for _, m := range parsed.Data {
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				continue
+			}
+			low := strings.ToLower(id)
+			if strings.Contains(low, "embed") || strings.Contains(low, "tts") || strings.Contains(low, "whisper") || strings.Contains(low, "dall") {
+				continue
+			}
+			probeModel = id
+			break
+		}
+		if mc > 0 {
+			chatURL := base + "/openai/deployments/" + url.PathEscape(probeModel) + "/chat/completions?api-version=2024-10-21"
+			chatReq, _ := json.Marshal(map[string]any{
+				"max_tokens": 1,
+				"messages":   []map[string]string{{"role": "user", "content": "hi"}},
+			})
+			if cst, cbody, _, cproof, cerr := executeHTTPProbe(ctx, clientFn, http.MethodPost, chatURL, hdrs, chatReq, "application/json", 10000, allowLoopback); cerr == nil && cst == 200 {
+				if cproof != nil {
+					proof = cproof
+				}
+				meta["model_callable"] = true
+				meta["model_evidence"] = "azure chat completions 200"
+				meta["probe_model"] = probeModel
+				return makeBuiltinOutcome(started, "azure_openai_key", "ai-llm", "azure_openai", LivenessLive, "P0", fmt.Sprintf("Live Azure OpenAI key confirmed (%d models, %s chat 200)", mc, probeModel), "POST "+chatURL, cst, redactSecretsInText(truncateExcerpt(cbody, 400), cand.Secret), proof, meta)
+			}
+		}
+		return makeBuiltinOutcome(started, "azure_openai_key", "ai-llm", "azure_openai", LivenessLive, "P0", fmt.Sprintf("Live Azure OpenAI key confirmed (%d models)", mc), "GET "+u, st, excerpt, proof, meta)
 	}
 	return makeBuiltinOutcome(started, "azure_openai_key", "ai-llm", "azure_openai", LivenessUnverified, "P2", fmt.Sprintf("Unexpected Azure OpenAI status HTTP %d", st), "GET "+u, st, excerpt, nil, nil)
 }
@@ -684,7 +959,7 @@ func verifyGeminiKey(ctx context.Context, cand CandidateContext, clientFn HTTPCl
 					proof = cproof
 				}
 				qnote := fmt.Sprintf("%d models · live", modelCount)
-				return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLive, tier, fmt.Sprintf("Live Google AI Studio key (%d models, %s generateContent 200)", modelCount, probeModel), "POST "+genURL, cst, cexcerpt, proof, map[string]any{"model_count": modelCount, "probe_model": probeModel, "quota_note": qnote})
+				return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLive, tier, fmt.Sprintf("Live Google AI Studio key (%d models, %s generateContent 200)", modelCount, probeModel), "POST "+genURL, cst, cexcerpt, proof, map[string]any{"model_count": modelCount, "probe_model": probeModel, "quota_note": qnote, "model_callable": true, "model_evidence": "generateContent 200"})
 			case 429:
 				qnote := fmt.Sprintf("%d models · 429 quota-locked", modelCount)
 				return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLimited, "P2", fmt.Sprintf("Google AI Studio key valid (%d models) but quota-locked (HTTP 429)", modelCount), "POST "+genURL, cst, cexcerpt, proof, map[string]any{"model_count": modelCount, "probe_model": probeModel, "quota_note": qnote, "billing_tier": "Quota-limited (HTTP 429)"})
@@ -825,7 +1100,7 @@ func verifyAWSSTSIdentity(ctx context.Context, cand CandidateContext, clientFn H
 	}
 	base := selectEndpointBase(cand.BaseURL, "amazonaws.com", "https://sts.amazonaws.com")
 	u := base + "/?Action=GetCallerIdentity&Version=2011-06-15"
-	hdrs := SignAWSSigV4STSHeaders(cand.Secret, cand.Secondary, "", time.Now())
+	hdrs := SignAWSSigV4STSHeaders(cand.Secret, cand.Secondary, cand.SessionToken, time.Now())
 	st, body, _, proof, err := executeHTTPProbe(ctx, clientFn, http.MethodGet, u, hdrs, nil, "", 10000, allowLoopback)
 	if err != nil {
 		return makeBuiltinOutcome(started, "aws_sts_identity", "cloud-iam", "aws_iam", LivenessUnreachable, "P2", "AWS STS unreachable: "+err.Error(), "GET "+u, 0, redactSecretsInText(err.Error(), cand.Secret, cand.Secondary), nil, nil)
@@ -837,15 +1112,16 @@ func verifyAWSSTSIdentity(ctx context.Context, cand CandidateContext, clientFn H
 		meta := map[string]any{"account": account, "arn": arn}
 
 		// Secondary read-only check: test whether IAM credential unlocks AWS Bedrock foundation models.
-		bedrockBase := "https://bedrock.us-east-1.amazonaws.com"
+		bedrockRegion := firstNonEmpty(bedrockRegionFromCandidate(cand), "us-east-1")
+		bedrockBase := "https://bedrock." + bedrockRegion + ".amazonaws.com"
 		if allowLoopback && (strings.Contains(strings.ToLower(cand.BaseURL), "127.0.0.1") || strings.Contains(strings.ToLower(cand.BaseURL), "localhost")) {
 			bedrockBase = strings.TrimRight(cand.BaseURL, "/")
 		}
-		bedrockHost := "bedrock.us-east-1.amazonaws.com"
+		bedrockHost := "bedrock." + bedrockRegion + ".amazonaws.com"
 		if pu, perr := url.Parse(bedrockBase); perr == nil && pu.Host != "" {
 			bedrockHost = pu.Host
 		}
-		bhdrs := SignAWSSigV4Request("GET", "bedrock", "us-east-1", bedrockHost, "/foundation-models", "", cand.Secret, cand.Secondary, "", time.Now())
+		bhdrs := SignAWSSigV4Request("GET", "bedrock", bedrockRegion, bedrockHost, "/foundation-models", "", cand.Secret, cand.Secondary, cand.SessionToken, time.Now())
 		bURL := bedrockBase + "/foundation-models"
 		if bst, bbody, _, bproof, berr := executeHTTPProbe(ctx, clientFn, http.MethodGet, bURL, bhdrs, nil, "", 8000, allowLoopback); berr == nil && bst == 200 && strings.Contains(bbody, "modelSummaries") {
 			var br struct {

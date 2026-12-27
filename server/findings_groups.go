@@ -32,13 +32,15 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 	verification := normFilter(q.Get("verification_status"))
 	funnel := normFilter(q.Get("funnel_verdict"))
 	includeNoise := q.Get("include_noise") == "1" || q.Get("include_noise") == "true" || q.Get("view") == "noise"
-	noiseStatus := status == "false_positive" || status == "ignored" || status == "duplicate" || status == "fixed" || status == "resolved"
+	qualification := normFilter(q.Get("qualification"))
+	noiseStatus := status == "false_positive" || status == "ignored" || status == "duplicate" || status == "fixed" || status == "resolved" || status == "sealed"
 	return db.FindingFilter{
 		Severity:           normFilter(q.Get("severity")),
 		Status:             status,
 		ReportState:        normFilter(q.Get("report_state")),
 		VerificationStatus: verification,
 		FunnelVerdict:      funnel,
+		Qualification:      qualification,
 		ValueTier:          strings.ToUpper(normFilter(q.Get("value_tier"))),
 		VulnClass:          normFilter(q.Get("vulnclass")),
 		FindingCategory:    normFilter(q.Get("finding_category")),
@@ -51,7 +53,7 @@ func findingFilterFromQuery(q url.Values) db.FindingFilter {
 		Company: strings.TrimSpace(q.Get("company")),
 		// False positives and findings that lost value stay out of the default
 		// Findings view; explicit noise filters or include_noise=1 reveal them.
-		ExcludeNoise: !includeNoise && !noiseStatus && verification != "false_positive" && funnel != "rejected",
+		ExcludeNoise: !includeNoise && !noiseStatus && verification != "false_positive" && funnel != "rejected" && qualification != "sealed" && qualification != "qualified" && qualification != "unverified",
 		// The dismissed view also surfaces trashed findings so they can be restored.
 		IncludeDeleted: includeNoise,
 	}

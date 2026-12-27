@@ -253,13 +253,13 @@ func (r *maskResolver) forRow(cols []restoreCol) *maskResolver {
 var (
 	restoreAngleRe      = regexp.MustCompile(`<([A-Za-z0-9_.-]+)…([A-Za-z0-9_.-]+)>`)
 	restoreEllipsisRe   = regexp.MustCompile(`([A-Za-z0-9_.-]+)…([A-Za-z0-9_.-]+)`)
-	restoreMaskedGapRe  = regexp.MustCompile(`(sk-[A-Za-z0-9_-]+)(?:\*{2,}|\.{3,}|…|[（(][^）)]{0,8}[）)])+([A-Za-z0-9]{2,})`)
+	restoreMaskedGapRe  = regexp.MustCompile(`((?:sk-[A-Za-z0-9_-]+|AQ\.[A-Za-z0-9_-]+|ABSK[A-Za-z0-9+/]+|AIza[A-Za-z0-9_-]+|ya29\.[A-Za-z0-9_.-]+))(?:\*{2,}|\.{3,}|…|[（(][^）)]{0,8}[）)])+([A-Za-z0-9]{2,})`)
 	restoreDotsRe       = regexp.MustCompile(`([A-Za-z0-9_-]+)\.\.\.([A-Za-z0-9_-]+)`)
 	restoreTailDotsRe   = regexp.MustCompile(`([A-Za-z0-9_-]{8,})\.\.\.([^A-Za-z0-9_-]|$)`)
-	restoreTailEllipRe  = regexp.MustCompile(`((?:sk-|ya29\.|SG\.|EAA)[A-Za-z0-9_.-]+|[A-Za-z0-9_-]{8,})…`)
+	restoreTailEllipRe  = regexp.MustCompile(`((?:sk-|ya29\.|SG\.|EAA|AQ\.|ABSK|AIza|gsk_|hf_|xai-|pplx-|nvapi-|csk[-_]|r8_|tvly-|pcsk_|LTAI|dop_v1_|doo_v1_|dor_v1_|sntryu_|sntrys_|npm_|pypi-)[A-Za-z0-9_.-]+|[A-Za-z0-9_-]{8,})…`)
 	restoreHexTailRe    = regexp.MustCompile(`([0-9a-fA-F]{6,})…`)
 	restoreBrokenHashRe = regexp.MustCompile(`([0-9a-fA-F]{16})[\x{FFFD}]+`)
-	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-[A-Za-z0-9_\-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|glpat-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|ya29\.[A-Za-z0-9_.\-]{20,}|SG\.[A-Za-z0-9_.\-]{20,}|EAA[A-Za-z0-9]{30,}|[A-Za-z0-9_-]{32,}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})`)
+	restoreFullSecretRe = regexp.MustCompile(`(?:sk-ant-(?:admin01-|api\d+-)?[A-Za-z0-9_\-]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}|sk_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{24,}|xai-[A-Za-z0-9_\-]{24,}|hf_[A-Za-z0-9]{24,}|api_org_[A-Za-z0-9]{24,}|pplx-[A-Za-z0-9]{20,}|csk[-_][A-Za-z0-9_\-]{20,}|nvapi-[A-Za-z0-9_\-]{20,}|r8_[A-Za-z0-9]{20,}|tvly-[A-Za-z0-9_\-]{20,}|pcsk_[A-Za-z0-9_\-]{20,}|bce-v3/ALTAK-[A-Za-z0-9_\-/]{16,}|AQ\.[A-Za-z0-9_\-]{20,}|ABSK[A-Za-z0-9+/]{16,}={0,2}|bedrock-api-key-[A-Za-z0-9+/=]{24,}(?:&Version=[0-9]+)?|glpat-[A-Za-z0-9_\-]{18,}|glrt-[A-Za-z0-9_\-]{18,}|gldt-[A-Za-z0-9_\-]{18,}|glcbt-[A-Za-z0-9_\-]{18,}|gloas-[A-Za-z0-9_\-]{18,}|AIza[A-Za-z0-9_\-]{25,}|xox[baprs]-[0-9A-Za-z\-]{16,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9]|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9_.\-]{20,}|1//[0-9A-Za-z_\-]{24,}|SG\.[A-Za-z0-9_.\-]{20,}|EAA[A-Za-z0-9]{30,}|(?:dop_v1_|doo_v1_|dor_v1_)[a-f0-9]{32,}|LTAI[A-Za-z0-9]{12,24}|(?:sntryu_|sntrys_)[A-Za-z0-9+/=_-]{20,}|npm_[A-Za-z0-9]{24,}|pypi-AgEIcHlwaS5vcmc[\w-]{30,1000}|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}|[A-Za-z0-9_-]{32,}|[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})`)
 )
 
 func (r *maskResolver) addPoolText(s string) {
@@ -389,7 +389,7 @@ func uniqueMatch(pool map[string]int, prefix, suffix string) string {
 	return found
 }
 
-var vendorSecretPrefixes = []string{"sk-ant-", "sk-proj-", "sk-svcacct-", "sk-", "sk_", "gsk_", "glpat-", "AIza", "xox", "ghp_", "gho_", "ghs_", "github_pat_", "AKIA", "ya29.", "SG.", "EAA"}
+var vendorSecretPrefixes = []string{"sk-ant-", "sk-or-v1-", "sk-proj-", "sk-svcacct-", "sk-admin-", "sk-", "sk_", "gsk_", "xai-", "hf_", "api_org_", "pplx-", "csk-", "csk_", "nvapi-", "r8_", "tvly-", "pcsk_", "bce-v3/ALTAK-", "AQ.", "ABSK", "bedrock-api-key-", "glpat-", "glrt-", "gldt-", "glcbt-", "gloas-", "AIza", "xox", "xapp-", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "AKIA", "ASIA", "ABIA", "ACCA", "ya29.", "1//", "SG.", "EAA", "dop_v1_", "doo_v1_", "dor_v1_", "LTAI", "sntryu_", "sntrys_", "npm_", "pypi-", "glsa_"}
 
 // isBareVendorPrefix reports whether prefix names only the vendor format with
 // no key-specific characters, e.g. "sk-proj-". Resolving such a prefix by

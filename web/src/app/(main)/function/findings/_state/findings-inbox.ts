@@ -36,7 +36,9 @@ export function findingEvidenceChanged(
 export function reviewStep(finding: Finding) {
   if (findingEvidenceChanged(finding)) return "changed";
   if (finding.status === "confirmed" && finding.verification_status === "false_positive") return "conflict";
-  if (["resolved", "fixed", "false_positive", "ignored", "duplicate", "risk_accepted"].includes(finding.status)) {
+  if (
+    ["resolved", "fixed", "false_positive", "ignored", "duplicate", "risk_accepted", "sealed"].includes(finding.status)
+  ) {
     return "closed";
   }
   if (

@@ -487,13 +487,29 @@ var (
 	reSigHex       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
 	reSigBase64URL = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	reSigExtraKeys = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z_-]{8,}\b`),
+		regexp.MustCompile(`(?i)\b(?:sk|pk|rk)_(?:live|test|prod)_[0-9A-Za-z_-]{8,}\b`),
 		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
 		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
 		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
 		regexp.MustCompile(`\bnpm_[A-Za-z0-9]{16,}\b`),
 		regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
 		regexp.MustCompile(`(?i)\b(?:bearer|basic)[\s+:_-]+[A-Za-z0-9._~+/=-]{6,}`),
+		regexp.MustCompile(`\bAQ\.[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bABSK[A-Za-z0-9+/=]{16,}\b`),
+		regexp.MustCompile(`\bbedrock-api-key-[A-Za-z0-9+/=]{16,}`),
+		regexp.MustCompile(`\bgsk_[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bpplx-[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\bnvapi-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bcsk[-_][A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\br8_[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\btvly-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bpcsk_[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,24}\b`),
+		regexp.MustCompile(`\b(?:dop_v1_|doo_v1_|dor_v1_)[a-f0-9]{24,}\b`),
+		regexp.MustCompile(`\b(?:sntryu_|sntrys_)[A-Za-z0-9+/=_-]{20,}\b`),
+		regexp.MustCompile(`\bSG\.[A-Za-z0-9_.-]{20,}\b`),
+		regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b`),
 	}
 	reSigJWTInline = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
 	reSigKVRedact  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
@@ -1095,12 +1111,41 @@ type secretPattern struct {
 }
 
 var passiveSecretPatterns = []secretPattern{
-	{"aws_access_key", "high", []string{"AKIA"}, regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
-	{"github_token", "high", []string{"ghp_", "gho_", "ghu_", "ghs_", "github_pat_"}, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`)},
-	{"stripe_live_key", "high", []string{"sk_live_"}, regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{16,}\b`)},
-	{"slack_token", "high", []string{"xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"}, regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`)},
-	{"google_api_key", "info", []string{"AIza"}, regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`)},
-	{"private_key_pem", "high", []string{"PRIVATE KEY-----"}, regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`)},
+	{"aws_access_key", "high", []string{"AKIA", "ASIA", "ABIA", "ACCA"}, regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b`)},
+	{"aws_secret_access_key", "high", []string{"aws_secret_access_key", "AWS_SECRET_ACCESS_KEY", "secret_access_key"}, regexp.MustCompile(`(?i)(?:aws_secret_access_key|secret_access_key)\s*[:=]\s*['"]?([A-Za-z0-9/+=]{40})['"]?`)},
+	{"aws_bedrock_api_key", "high", []string{"ABSK"}, regexp.MustCompile(`\bABSK[A-Za-z0-9+/]{16,}={0,2}`)},
+	{"aws_bedrock_short_lived_key", "high", []string{"bedrock-api-key-"}, regexp.MustCompile(`\bbedrock-api-key-[A-Za-z0-9+/=_-]{24,}(?:&Version=[0-9]+)?`)},
+	{"anthropic_key", "high", []string{"sk-ant-"}, regexp.MustCompile(`\bsk-ant-(?:admin01-|api\d+-)?[A-Za-z0-9_-]{20,}\b`)},
+	{"openrouter_key", "high", []string{"sk-or-v1-"}, regexp.MustCompile(`\bsk-or-v1-[A-Za-z0-9]{20,}\b`)},
+	{"openai_key", "high", []string{"sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"}, regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`)},
+	{"groq_key", "high", []string{"gsk_"}, regexp.MustCompile(`\bgsk_[A-Za-z0-9]{24,}\b`)},
+	{"xai_key", "high", []string{"xai-"}, regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{24,}\b`)},
+	{"huggingface_token", "high", []string{"hf_", "api_org_"}, regexp.MustCompile(`\b(?:hf|api_org)_[A-Za-z0-9]{24,}\b`)},
+	{"vertex_api_key", "high", []string{"AQ."}, regexp.MustCompile(`\bAQ\.[A-Za-z0-9_-]{20,}\b`)},
+	{"google_api_key", "high", []string{"AIza"}, regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{25,}\b`)},
+	{"google_access_token", "medium", []string{"ya29."}, regexp.MustCompile(`\bya29\.[A-Za-z0-9_.\-]{20,}\b`)},
+	{"google_refresh_token", "medium", []string{"1//"}, regexp.MustCompile(`\b1//[0-9A-Za-z_\-]{24,}\b`)},
+	{"perplexity_key", "high", []string{"pplx-"}, regexp.MustCompile(`\bpplx-[A-Za-z0-9]{20,}\b`)},
+	{"cerebras_key", "high", []string{"csk-", "csk_"}, regexp.MustCompile(`\bcsk[-_][A-Za-z0-9_\-]{20,}\b`)},
+	{"nvidia_key", "high", []string{"nvapi-"}, regexp.MustCompile(`\bnvapi-[A-Za-z0-9_\-]{20,}\b`)},
+	{"replicate_token", "medium", []string{"r8_"}, regexp.MustCompile(`\br8_[A-Za-z0-9]{20,}\b`)},
+	{"tavily_key", "medium", []string{"tvly-"}, regexp.MustCompile(`\btvly-[A-Za-z0-9_\-]{20,}\b`)},
+	{"pinecone_key", "medium", []string{"pcsk_"}, regexp.MustCompile(`\bpcsk_[A-Za-z0-9_\-]{20,}\b`)},
+	{"qianfan_key", "medium", []string{"bce-v3/ALTAK-"}, regexp.MustCompile(`\bbce-v3/ALTAK-[A-Za-z0-9_\-/]{16,}\b`)},
+	{"github_token", "high", []string{"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "ghr_"}, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`)},
+	{"gitlab_token", "high", []string{"glpat-", "glrt-", "gldt-", "glcbt-", "gloas-"}, regexp.MustCompile(`\b(?:glpat|glrt|gldt|glcbt|gloas)-[A-Za-z0-9_\-]{18,}\b`)},
+	{"slack_token", "high", []string{"xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-", "xapp-"}, regexp.MustCompile(`\b(?:xox[baprs]-[0-9A-Za-z-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+)\b`)},
+	{"stripe_live_key", "high", []string{"sk_live_", "rk_live_", "sk_prod_", "rk_prod_"}, regexp.MustCompile(`\b(?:sk|rk)_(?:live|prod)_[0-9A-Za-z]{16,}\b`)},
+	{"cloudflare_token", "high", []string{"CLOUDFLARE_API_TOKEN", "CF_API_TOKEN", "CLOUDFLARE_API_KEY"}, regexp.MustCompile(`(?i)\b(?:CLOUDFLARE_API_TOKEN|CF_API_TOKEN|CLOUDFLARE_API_KEY)\s*[:=]\s*['"]?[A-Za-z0-9_\-]{20,}['"]?`)},
+	{"digitalocean_token", "high", []string{"dop_v1_", "doo_v1_", "dor_v1_"}, regexp.MustCompile(`\b(?:dop_v1_|doo_v1_|dor_v1_)[a-f0-9]{32,}\b`)},
+	{"alibaba_access_key", "high", []string{"LTAI"}, regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,24}\b`)},
+	{"sendgrid_key", "high", []string{"SG."}, regexp.MustCompile(`\bSG\.[A-Za-z0-9_\-\.]{32,}\.[A-Za-z0-9_\-\.]{8,}`)},
+	{"datadog_api_key", "medium", []string{"DD_API_KEY", "DATADOG_API_KEY"}, regexp.MustCompile(`(?i)\b(?:DD_API_KEY|DATADOG_API_KEY)\s*[:=]\s*['"]?[a-f0-9]{32}['"]?`)},
+	{"sentry_token", "medium", []string{"sntryu_", "sntrys_"}, regexp.MustCompile(`\b(?:sntryu_[a-f0-9]{32,}|sntrys_[A-Za-z0-9+/=_\-]{40,})`)},
+	{"npm_token", "medium", []string{"npm_"}, regexp.MustCompile(`\bnpm_[A-Za-z0-9]{24,}\b`)},
+	{"pypi_token", "medium", []string{"pypi-AgEI"}, regexp.MustCompile(`pypi-AgEIcHlwaS5vcmc[\w-]{30,1000}`)},
+	{"azure_ad_client_secret", "high", []string{"Q~"}, regexp.MustCompile(`\b[A-Za-z0-9_~.]{3}\dQ~[A-Za-z0-9_~.\-]{31,34}\b`)},
+	{"private_key_pem", "high", []string{"PRIVATE KEY-----"}, regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`)},
 }
 
 func hasAnyNeedle(s string, needles []string, fold bool) bool {
@@ -1121,17 +1166,29 @@ func redactSecretMatch(raw string) string {
 }
 
 func detectSecretLeaks(id, method, tmpl, respText string, emit func(PassiveSignal)) {
+	seenMatch := make(map[string]bool)
 	for _, pat := range passiveSecretPatterns {
 		if !hasAnyNeedle(respText, pat.needles, false) {
 			continue
 		}
-		if m := pat.re.FindString(respText); m != "" {
-			emit(PassiveSignal{
-				Kind: "secret_leak", Severity: pat.severity, Method: method, Template: tmpl,
-				Param: pat.name, Context: "response_body",
-				Detail: "response contains " + pat.name + " (" + redactSecretMatch(m) + ")", SampleID: id,
-			})
+		m := pat.re.FindString(respText)
+		if m == "" {
+			continue
 		}
+		// Label-anchored regexes include the key= prefix; extract only the
+		// captured value when the regex exposes a capture group.
+		if sub := pat.re.FindStringSubmatch(respText); len(sub) > 1 && sub[1] != "" {
+			m = sub[1]
+		}
+		if seenMatch[m] {
+			continue
+		}
+		seenMatch[m] = true
+		emit(PassiveSignal{
+			Kind: "secret_leak", Severity: pat.severity, Method: method, Template: tmpl,
+			Param: pat.name, Context: "response_body",
+			Detail: "response contains " + pat.name + " (" + redactSecretMatch(m) + ")", SampleID: id,
+		})
 	}
 }
 

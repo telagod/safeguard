@@ -77,6 +77,7 @@ const finding: Record<string, StatusMeta> = {
   ignored: { label: t("Ignored"), tone: "neutral" },
   duplicate: { label: t("Duplicate"), tone: "neutral" },
   risk_accepted: { label: t("Risk accepted"), tone: "violet" },
+  sealed: { label: t("Sealed"), tone: "slate" },
 };
 
 const engine: Record<string, StatusMeta> = {

@@ -3,7 +3,7 @@ name: Slack Bot / User Token Verifier
 domain: cloud-iam
 description: Verifies Slack xoxb-/xoxp-/xoxa- tokens via auth.test and extracts team, user, and bot identity.
 match:
-  secret_regex: "xox[baprs]-[0-9A-Za-z\\-]{16,}"
+  secret_regex: "(?:xox[baprs]-[0-9A-Za-z\\-]{16,}|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]+)"
   keywords: ["slack", "xoxb", "xoxp"]
   requires_secret: true
   requires_base_url: false

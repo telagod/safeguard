@@ -194,7 +194,7 @@ func TestReportFindingDuplicateCredentialDoesNotCreateSecondRow(t *testing.T) {
 
 	// Second report with a reworded summary and the same secret returns the
 	// existing ids and does not insert a row.
-	second := `{"kind":"credential","provider":"openai","secret":"` + key + `","vulnclass":"ai_key_leak","severity":"high","name":"Re-verified OpenAI credential","summary":"Confirmed again: leaked key works"}`
+	second := `{"kind":"credential","provider":"openai","secret":"` + key + `","vulnclass":"ai_key_leak","severity":"high","name":"Re-verified OpenAI credential","summary":"Confirmed again: leaked key works","evidence":"GET https://cdn.example.test/bundle.js contains ` + key + `"}`
 	res = callGuardTool(t, ts.addFinding(), second)
 	if res.IsError {
 		t.Fatalf("second credential report returned error: %s", res.Flatten())
@@ -207,6 +207,8 @@ func TestReportFindingDuplicateCredentialDoesNotCreateSecondRow(t *testing.T) {
 		DuplicateOfFindingID int64  `json:"duplicate_of_finding_id"`
 		DuplicateOfNodeID    int64  `json:"duplicate_of_finding_node_id"`
 		Fingerprint          string `json:"fingerprint"`
+		Aggregated           bool   `json:"aggregated"`
+		OccurrenceCount      int    `json:"occurrence_count"`
 	}
 	payload := text[strings.Index(text, "{"):]
 	if err := json.Unmarshal([]byte(payload), &ans); err != nil {
@@ -214,6 +216,13 @@ func TestReportFindingDuplicateCredentialDoesNotCreateSecondRow(t *testing.T) {
 	}
 	if ans.DuplicateOfFindingID != origFID || ans.DuplicateOfNodeID != origNID || ans.Fingerprint != "cred:"+verifier.SecretSHA16(key) {
 		t.Fatalf("suppression payload = %+v, want finding=%d node=%d", ans, origFID, origNID)
+	}
+	if !ans.Aggregated || ans.OccurrenceCount != 2 {
+		t.Fatalf("same-source duplicate must be merged into the canonical finding: %+v", ans)
+	}
+	f, err = d.GetFinding(origFID)
+	if err != nil || f == nil || f.OccurrenceCount != 2 || len(f.Sources) != 2 || !strings.Contains(f.Evidence, "cdn.example.test") {
+		t.Fatalf("canonical finding was not updated by aggregation: %+v err=%v", f, err)
 	}
 	if got := len(findingNodes(t, ts)); got != 1 {
 		t.Fatalf("expected still 1 finding after duplicate credential report, got %d", got)

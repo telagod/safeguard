@@ -49,7 +49,7 @@ func TestReorganizeLivingBriefingsOnceFiltersStoredLoot(t *testing.T) {
 		VerifierKey: "openai_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
 		Liveness: verifier.LivenessLive, ValueTier: "P0", Provider: "openai",
 		Summary: "Live OpenAI key confirmed", RequestSummary: "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
-		Metadata: map[string]any{"verified_secret_sha16": verifier.SecretSHA16(officialKey)},
+		Metadata: map[string]any{"verified_secret_sha16": verifier.SecretSHA16(officialKey), "spend_capacity_usd": 50.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "chat 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}

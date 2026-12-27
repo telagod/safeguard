@@ -131,3 +131,67 @@ func TestReconHTTPHelpersJSHarvestMPASpiderAndWayback(t *testing.T) {
 		t.Fatalf("QueryWaybackCDX output mismatch: %s", string(bCDX))
 	}
 }
+
+func TestReconExtractsExpandedCredentialFamilies(t *testing.T) {
+	raw := strings.Join([]string{
+		"const bedrock = 'ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y=';",
+		"const vertex = 'AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4';",
+		"const gemini = 'AIzaB9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG2kL';",
+		"const yandex = 'ya29.a0AfH6SMB9xK2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM4nQ8rT3vW6yB1cE5hJ0kD2sF';",
+		"const nvidia = 'nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL';",
+		"const generless = 'csk-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a';",
+		"const cf = 'CLOUDFLARE_API_TOKEN=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL';",
+	}, "\n")
+	res := ExtractRoutesAndSecrets(raw, "bundle.js")
+	want := map[string]bool{"aws_bedrock_api_key": false, "vertex_express": false, "gemini": false, "google_access_token": false, "nvidia": false, "cerebras": false, "cloudflare_token": false}
+	for _, tok := range res.TokenMatches {
+		if _, ok := want[tok.Kind]; ok {
+			want[tok.Kind] = true
+			if tok.Provider == "" || tok.Origin == "" {
+				t.Fatalf("token %q missing provider/origin classification: %+v", tok.Kind, tok)
+			}
+		}
+	}
+	for kind, seen := range want {
+		if !seen {
+			t.Fatalf("route_extract missed %q: %+v", kind, res.TokenMatches)
+		}
+	}
+}
+
+func TestReconJSHarvestAndSpiderReturnTokenMatches(t *testing.T) {
+	const key = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>App</title><script src="/app.js"></script></head><body>ok</body></html>`))
+	}))
+	defer srv.Close()
+	// Serve the key only from the script bundle for the JS harvest path.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><head><title>App</title><script src="` + srv.URL + `/app.js"></script></head><body>` + key + `</body></html>`))
+	})
+	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = w.Write([]byte(`const apiKey = "` + key + `";`))
+	})
+	srv.Config.Handler = mux
+
+	jsOut, err := HarvestJS(context.Background(), srv.Client(), srv.URL+"/", 3)
+	if err != nil {
+		t.Fatalf("HarvestJS: %v", err)
+	}
+	bJS, _ := json.Marshal(jsOut)
+	if !strings.Contains(string(bJS), key) || !strings.Contains(string(bJS), "vertex_express") {
+		t.Fatalf("HarvestJS missing vertex token match: %s", string(bJS))
+	}
+	spOut, err := SpiderMPA(context.Background(), srv.Client(), srv.URL+"/", 3, 1)
+	if err != nil {
+		t.Fatalf("SpiderMPA: %v", err)
+	}
+	bSp, _ := json.Marshal(spOut)
+	if !strings.Contains(string(bSp), key) || !strings.Contains(string(bSp), "token_matches") {
+		t.Fatalf("SpiderMPA missing token_matches: %s", string(bSp))
+	}
+}

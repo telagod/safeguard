@@ -688,6 +688,7 @@ var GoalInvalidatingFindingStatuses = []string{
 	FindingFalsePositive,
 	FindingDuplicate,
 	FindingIgnored,
+	FindingSealed,
 }
 
 // FindingStatusInvalidatesGoal reports whether a finding disposition means the

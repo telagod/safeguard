@@ -149,7 +149,7 @@ func (d *DB) RecordScheduledLaunchError(j *ScheduledJob, cause error) (*Schedule
 
 func loadScheduleFindings(tx *sql.Tx, id int64) ([]DiffFindingItem, error) {
 	rows, err := tx.Query(`SELECT id,vulnclass,COALESCE(NULLIF(name,''),summary),severity,asset_ids,status
- FROM findings WHERE task_id=$1 AND status NOT IN ('false_positive','duplicate','ignored')
+ FROM findings WHERE task_id=$1 AND status NOT IN ('false_positive','duplicate','ignored','sealed')
  ORDER BY id`, id)
 	if err != nil {
 		return nil, err

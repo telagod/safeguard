@@ -2301,7 +2301,14 @@ export const api = {
   deleteVerifier: (key: string) => del<{ deleted: boolean }>(`/verifiers/${encodeURIComponent(key)}`),
   testVerifier: (
     key: string,
-    body: { target_url?: string; secret?: string; secondary?: string; summary?: string; yaml_body?: string },
+    body: {
+      target_url?: string;
+      secret?: string;
+      secondary?: string;
+      session_token?: string;
+      summary?: string;
+      yaml_body?: string;
+    },
   ) =>
     post<{ outcome: Record<string, unknown>; gate1: Record<string, unknown> }>(
       `/verifiers/${encodeURIComponent(key)}/test`,

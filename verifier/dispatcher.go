@@ -126,7 +126,7 @@ func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, force
 	if cand.RawText == "" && (cand.Title != "" || cand.Summary != "" || cand.Secret != "" || cand.BaseURL != "") {
 		dec := EvaluateGate1(cand.FindingID, cand.TaskID, cand.AssetID, cand.VulnType, cand.Title, cand.Summary, cand.Secret+"\n"+cand.Secondary, cand.BaseURL)
 		if !dec.Pass && forceKey == "" {
-			return Outcome{
+			out := Outcome{
 				Matched:     true,
 				VerifierKey: "gate1",
 				Category:    dec.Context.Domain,
@@ -137,6 +137,8 @@ func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, force
 				Summary:     dec.Reason,
 				Metadata:    map[string]any{"gate1_code": dec.Code},
 			}
+			ApplyQualificationMetadata(&out, dec.Context.SecretKind)
+			return out
 		}
 		if dec.Context.Secret != "" && cand.Secret == "" {
 			cand = dec.Context
@@ -157,6 +159,7 @@ func (d *Dispatcher) VerifyNow(ctx context.Context, cand CandidateContext, force
 			sub.Secret = extra.Secret
 			sub.SecretKind = extra.SecretKind
 			sub.Secondary = extra.Secondary
+			sub.SessionToken = extra.SessionToken
 			if extra.BaseURL != "" {
 				sub.BaseURL = extra.BaseURL
 			}
@@ -208,7 +211,7 @@ func (d *Dispatcher) verifySingle(ctx context.Context, cand CandidateContext, fo
 	}
 
 	if builtinKey == "" && selectedYAML == nil {
-		return Outcome{
+		out := Outcome{
 			Matched:     false,
 			VerifierKey: force,
 			Category:    firstNonEmpty(cand.Domain, "general"),
@@ -218,6 +221,8 @@ func (d *Dispatcher) verifySingle(ctx context.Context, cand CandidateContext, fo
 			ValueTier:   "P2",
 			Summary:     "No matching Stage-2 verifier pack for this finding context",
 		}
+		ApplyQualificationMetadata(&out, cand.SecretKind)
+		return out
 	}
 
 	vKey := builtinKey
@@ -261,6 +266,9 @@ func (d *Dispatcher) verifySingle(ctx context.Context, cand CandidateContext, fo
 			meta["verified_secret_sha16"] = sha
 			out.Metadata = meta
 		}
+	}
+	if out.Matched {
+		ApplyQualificationMetadata(&out, cand.SecretKind)
 	}
 	if out.Matched && (out.Verdict == VerdictConfirmed || out.Verdict == VerdictRejected) {
 		d.putCache(cacheKey, out)

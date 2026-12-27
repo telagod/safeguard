@@ -26,9 +26,10 @@ func (d *DB) RecentFindingPreviews(ctx context.Context, companyID int64) ([]Find
 SELECT f.id, f.task_id, left(COALESCE(f.name,''),160), left(f.vulnclass,100),
        left(f.severity,24), left(f.summary,300), f.created_at, left(COALESCE(t.description,''),120)
 FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
-	const noise = `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved')
+	const noise = `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved','sealed')
   AND COALESCE(f.verification_status,'') <> 'false_positive'
-  AND COALESCE(f.funnel_verdict,'') <> 'rejected'`
+  AND COALESCE(f.funnel_verdict,'') <> 'rejected'
+  AND COALESCE(f.qualification,'unverified') <> 'sealed'`
 	var where string
 	var args []any
 	if companyID != 0 {

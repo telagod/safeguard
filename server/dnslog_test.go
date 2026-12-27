@@ -157,6 +157,31 @@ func TestDNSLogSettingsAndTools(t *testing.T) {
 func TestDNSLogToolBinding(t *testing.T) {
 	t.Setenv("ARTEX_DNSLOG_ALLOW_LOCAL", "1")
 	s, _, _ := trafficEvidenceServer(t)
+	// Other tests share this database and may leave extra dnslog bindings on
+	// the tools row; restore the canonical worker-only binding for this test.
+	var hadRow bool
+	var oldEnabled bool
+	var oldAgents []byte
+	if old, err := s.m.pg.GetTool("dnslog"); err == nil && old != nil {
+		hadRow = true
+		oldEnabled = old.Enabled
+		oldAgents, _ = json.Marshal(old.Agents)
+	} else {
+		oldAgents = []byte(`["worker"]`)
+	}
+	t.Cleanup(func() {
+		if hadRow {
+			_, _ = s.m.pg.Exec(`UPDATE tools SET agents=$2::jsonb, enabled=$3 WHERE key='dnslog'`, string(oldAgents), oldEnabled)
+		} else {
+			_, _ = s.m.pg.Exec(`DELETE FROM tools WHERE key='dnslog'`)
+		}
+	})
+	if _, err := s.m.pg.Exec(`UPDATE tools SET agents='["worker"]'::jsonb, enabled=true WHERE key='dnslog'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.seedDNSLog(); err != nil {
+		t.Fatal(err)
+	}
 	oldAugment, oldResolve := agent.ToolAugment(), agent.ToolResolve()
 	t.Cleanup(func() { agent.SetToolAugment(oldAugment); agent.SetToolResolve(oldResolve) })
 	for _, role := range []string{"worker", "planner", "pentest", "auto"} {

@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-level credential and finding qualification (sealed below the bar).** Migration `0071_qualification_and_aggregation.sql` adds `qualification` (`unverified | qualified | sealed`), `qualification_reason`, `qualification_detail`, `occurrence_count`, `first_seen_at`, `last_seen_at` and `sources` to findings. The deterministic gate in `verifier/qualification.go` counts an AI/LLM credential only when it is live, a real model call succeeds (1-token chat/generateContent/converse/messages 200, not `/models` alone), and observed spend capacity is strictly greater than $5 USD; cloud/SaaS credentials need liveness and value tier P0-P2; non-credential findings need reproducible proof (verified / POE ≥ 3 / bound proof traffic / deterministic confirmed live probe) and value tier P0-P2. Unknown spend, non-callable models, low-value or revoked/exhausted items are sealed (`status=sealed`) and excluded from usable loot, briefings, active counts, capability handles, leads and goal proof; transient unverified outcomes stay unverified and can be retried. Existing findings are backfilled once at startup. Builtin verifiers (OpenRouter, DeepSeek, Groq, xAI, Mistral, Cohere, Together, Vertex Express, AWS Bedrock, Azure OpenAI, Perplexity, Fireworks, DeepInfra, Cerebras, SambaNova, NVIDIA NIM, Replicate, Tavily, Pinecone, cloud/VCS tokens and more) now emit observed spend/model evidence, and the loot verifier prompt/skill requires observed `spend_capacity_usd`, `spend_evidence`, `model_callable` and `model_evidence`.
+- **Same-source aggregation of repeated findings.** Duplicate `report_finding` observations no longer create rows or get dropped: `db/finding_aggregation.go` merges them into the canonical finding (`sources` list, `occurrence_count`, `first_seen_at`/`last_seen_at`, appended evidence with `evidence_version` bump, severity/asset/metric merge, reopen of fixed/resolved rows), and the response returns `aggregated`, `occurrence_count`, `sources`, `evidence_changed` and `reopened`. The loot funnel, briefing loot extraction, results disposition (`sealed`), findings API/DTO (`qualification` filter, sources) and web UI (sealed/qualified badges, occurrence/source cards, qualification evidence) reflect the new state.
+- **Expanded credential coverage.** Gate 1 classification, passive traffic signals, recon extraction and compact clear-text secret restore now cover Vertex Express (`AQ.`), Google OAuth (`ya29.`/`1//`), AWS Bedrock (`ABSK`, `bedrock-api-key-`), NVIDIA NIM, Replicate, Tavily, Pinecone, Perplexity, Cerebras, Fireworks, DeepInfra, SambaNova, Moonshot, Zhipu, SiliconFlow, Volcengine, Qianfan, MiniMax, Cloudflare, DigitalOcean, Alibaba Cloud, Datadog, Twilio, npm, PyPI, Sentry and additional GitHub/GitLab/AWS key forms.
+
+### Fixed
+
+- **Credential verifiers probe a real model and spend balance.** OpenRouter and DeepSeek now record observed balance-derived spend capacity and run a 1-token chat probe; the generic OpenAI-compatible verifier requires a chat probe instead of trusting `/models`; Azure OpenAI attempts a deployments chat call. Silent cache entries still get qualification metadata re-applied.
+- **Briefing and report revisions stay stable.** Unchanged briefings keep their revision and read status, hand-edited reports detach from automatic refresh, and duplicate same-source rows are ranked before briefing scope limits.
+
 ## [0.8.0] - 2026-12-26
 
 ### Added

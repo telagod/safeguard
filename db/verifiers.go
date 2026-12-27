@@ -225,12 +225,6 @@ func (d *DB) RecordVerificationOutcome(findingID, taskID int64, out verifier.Out
 	if strings.TrimSpace(evidenceSnapshotID) != "" {
 		snapID = &evidenceSnapshotID
 	}
-	metaJSON := "{}"
-	if len(out.Metadata) > 0 {
-		if b, err := json.Marshal(out.Metadata); err == nil {
-			metaJSON = string(b)
-		}
-	}
 	verdict := string(out.Verdict)
 	if verdict == "" {
 		verdict = "inconclusive"
@@ -240,6 +234,96 @@ func (d *DB) RecordVerificationOutcome(findingID, taskID int64, out verifier.Out
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	// Multi-level qualification gate: compute BEFORE persisting the audit run so
+	// verification_runs.metadata carries the same deterministic verdict as the
+	// finding row. Only observed evidence is used.
+	qual := verifier.QualificationUnverified
+	qualReason := ""
+	qualDetail := verifier.QualificationResult{Status: qual}.DetailMap()
+	var disposition, currentVerification, currentTier, currentCategory string
+	var poe int
+	var gate1Code string
+	if out.Metadata != nil {
+		if c, ok := out.Metadata["gate1_code"].(string); ok {
+			gate1Code = c
+		}
+	}
+	if findingID > 0 {
+		if err := tx.QueryRow(`SELECT COALESCE(status,'pending'), COALESCE(verification_status,'unverified'), COALESCE(poe_level,0),
+       COALESCE(value_tier,''), COALESCE(finding_category,'')
+FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&disposition, &currentVerification, &poe, &currentTier, &currentCategory); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrFindingNotFound
+			}
+			return nil, err
+		}
+		tierForGate := out.ValueTier
+		if strings.TrimSpace(tierForGate) == "" {
+			tierForGate = currentTier
+		}
+		categoryForGate := out.Category
+		if strings.TrimSpace(categoryForGate) == "" {
+			categoryForGate = currentCategory
+		}
+		provider := out.Provider
+		isCred := verifier.IsCredentialCategory(categoryForGate, provider, "")
+		if isCred {
+			spend, known, spendEv := verifier.ExtractSpendCapacityUSD(out.Metadata, stringMetaAny(out.Metadata, "billing_tier"), stringMetaAny(out.Metadata, "quota_note"), out.ResponseExcerpt)
+			if f, ok := metaFloat(out.Metadata, "spend_capacity_usd"); ok {
+				spend, known = f, true
+				spendEv = firstNonEmptyLootStr(stringMetaAny(out.Metadata, "spend_evidence"), "reported")
+			}
+			modelCallable, modelEv := verifier.DeriveModelCallable(verifier.ModelCallableFromMetadata(out.Metadata), out.RequestSummary, out.ResponseExcerpt)
+			if ev := stringMetaAny(out.Metadata, "model_evidence"); ev != "" {
+				modelEv = ev
+			}
+			q := verifier.EvaluateCredentialQualification(string(out.Liveness), "", provider, categoryForGate, tierForGate, "", verdict, spend, known, spendEv, modelCallable, modelEv)
+			qual, qualReason, qualDetail = q.Status, q.Reason, q.DetailMap()
+		} else {
+			hasProof := evidenceSnapshotID != "" || out.Proof != nil
+			q := verifier.EvaluateVulnerabilityQualification(string(out.Liveness), verdict, tierForGate, currentVerification, poe, hasProof)
+			qual, qualReason, qualDetail = q.Status, q.Reason, q.DetailMap()
+		}
+		if out.Metadata == nil {
+			out.Metadata = map[string]any{}
+		}
+		out.Metadata["qualification"] = qual
+		if qualReason != "" {
+			out.Metadata["qualification_reason"] = qualReason
+		}
+		out.Metadata["qualification_detail"] = json.RawMessage(qualDetail)
+		// Persist the observed gate evidence top-level so loot funnel readers
+		// can re-derive and display the same numbers.
+		if detail, ok := out.Metadata["qualification_detail"].(json.RawMessage); ok && len(detail) > 0 {
+			var d struct {
+				SpendCapacityUSD   float64 `json:"spend_capacity_usd"`
+				SpendCapacityKnown bool    `json:"spend_capacity_known"`
+				SpendEvidence      string  `json:"spend_evidence"`
+				ModelCallable      bool    `json:"model_callable"`
+				ModelEvidence      string  `json:"model_evidence"`
+			}
+			if json.Unmarshal(detail, &d) == nil {
+				out.Metadata["spend_capacity_known"] = d.SpendCapacityKnown
+				if d.SpendCapacityKnown {
+					out.Metadata["spend_capacity_usd"] = d.SpendCapacityUSD
+				}
+				if d.SpendEvidence != "" {
+					out.Metadata["spend_evidence"] = d.SpendEvidence
+				}
+				out.Metadata["model_callable"] = d.ModelCallable
+				if d.ModelEvidence != "" {
+					out.Metadata["model_evidence"] = d.ModelEvidence
+				}
+			}
+		}
+	}
+	metaJSON := "{}"
+	if len(out.Metadata) > 0 {
+		if b, err := json.Marshal(out.Metadata); err == nil {
+			metaJSON = string(b)
+		}
+	}
 
 	var run VerificationRun
 	var rawMeta []byte
@@ -275,17 +359,6 @@ RETURNING id, finding_id, task_id, verifier_key, gate_stage, verdict, liveness, 
 		case verifier.VerdictRejected:
 			stage = -1
 		}
-		gate1Code := ""
-		if out.Metadata != nil {
-			if c, ok := out.Metadata["gate1_code"].(string); ok {
-				gate1Code = c
-			}
-		}
-		var disposition, currentVerification string
-		var poe int
-		if err := tx.QueryRow(`SELECT status,verification_status,poe_level FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&disposition, &currentVerification, &poe); err != nil {
-			return nil, err
-		}
 		if disposition == FindingPending {
 			switch {
 			case verdict == "confirmed":
@@ -301,9 +374,20 @@ UPDATE findings SET
     funnel_reason = $4,
     verifier_key = $5,
     value_tier = CASE WHEN $6 <> '' THEN $6 ELSE value_tier END,
+    qualification = $7,
+    qualification_reason = $8,
+    qualification_detail = $9::jsonb,
     verified_at = now()
-WHERE id = $1`, findingID, stage, verdict, out.Summary, out.VerifierKey, out.ValueTier); err != nil {
+WHERE id = $1`, findingID, stage, verdict, out.Summary, out.VerifierKey, out.ValueTier, qual, qualReason, string(qualDetail)); err != nil {
 			return nil, err
+		}
+		// Auto-seal live findings that failed the value/validation gate. Rejected
+		// findings keep the existing false_positive disposition (dead, not low-value).
+		if qual == verifier.QualificationSealed && verdict != "rejected" && out.Liveness != verifier.LivenessRevoked && out.Liveness != verifier.LivenessExhausted {
+			switch strings.ToLower(strings.TrimSpace(disposition)) {
+			case FindingPending, FindingConfirmed, FindingInProgress:
+				disposition = FindingSealed
+			}
 		}
 		var assessment string
 		switch {

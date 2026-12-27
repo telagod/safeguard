@@ -65,6 +65,7 @@ export const FINDING_STATUSES: FindingStatus[] = [
   "ignored",
   "duplicate",
   "risk_accepted",
+  "sealed",
 ];
 
 export const VERIFICATION_STATUSES: VerificationStatus[] = [
@@ -532,6 +533,16 @@ export function FindingsTable({
                       {f.funnel_verdict && (
                         <Badge variant="outline" className="font-mono text-[10px]">
                           {f.funnel_verdict}
+                        </Badge>
+                      )}
+                      {f.qualification === "sealed" && (
+                        <Badge variant="outline" className="text-[10px]" title={f.qualification_reason || undefined}>
+                          {t("Sealed")}
+                        </Badge>
+                      )}
+                      {(f.occurrence_count ?? 1) > 1 && (
+                        <Badge variant="secondary" className="font-mono text-[10px]">
+                          ×{f.occurrence_count}
                         </Badge>
                       )}
                     </div>

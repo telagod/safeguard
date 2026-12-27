@@ -195,13 +195,16 @@ func TestV3FunnelReactiveBus(t *testing.T) {
 	}
 
 	if _, err := s.persistVerificationOutcome(fidLive, taskID, verifier.Outcome{
-		Matched:     true,
-		VerifierKey: "openai_key",
-		GateStage:   2,
-		Verdict:     verifier.VerdictConfirmed,
-		Liveness:    verifier.LivenessLive,
-		ValueTier:   "P1",
-		Summary:     "Confirmed live OpenAI key with model access",
+		Matched:         true,
+		VerifierKey:     "openai_key",
+		GateStage:       2,
+		Verdict:         verifier.VerdictConfirmed,
+		Liveness:        verifier.LivenessLive,
+		ValueTier:       "P1",
+		Summary:         "Confirmed live OpenAI key with model access",
+		RequestSummary:  "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		ResponseExcerpt: "HTTP 200 gpt-4o-mini OK",
+		Metadata:        map[string]any{"spend_capacity_usd": 50.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "chat 200"},
 	}); err != nil {
 		t.Fatalf("persistVerificationOutcome(confirmed): %v", err)
 	}

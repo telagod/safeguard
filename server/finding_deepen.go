@@ -100,14 +100,14 @@ func DeepenPlaybookDescription(playbook string, finding *db.DBFinding) string {
 func mapGate1SecretKind(secretKind string) string {
 	k := strings.ToLower(strings.TrimSpace(secretKind))
 	switch {
-	case strings.Contains(k, "service_account"), strings.Contains(k, "gcp"):
+	case strings.Contains(k, "service_account"), strings.Contains(k, "gcp_iam"):
 		return "sa_json"
+	case strings.Contains(k, "private_key"), strings.Contains(k, "ssh"):
+		return "ssh_key"
 	case strings.Contains(k, "jwt"):
 		return "jwt"
 	case strings.Contains(k, "cookie"):
 		return "cookie"
-	case strings.Contains(k, "ssh"):
-		return "ssh_key"
 	default:
 		return "api_key"
 	}
@@ -237,7 +237,9 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 		firstAssetID = finding.AssetIDs[0]
 	}
 	dec := verifier.EvaluateGate1(finding.ID, taskID, firstAssetID, finding.VulnClass, finding.Name, finding.Summary, finding.Evidence, targetURL)
-	if len(handles) == 0 && dec.Pass && strings.TrimSpace(dec.Context.Secret) != "" {
+	if len(handles) == 0 && dec.Pass && strings.TrimSpace(dec.Context.Secret) != "" &&
+		!strings.EqualFold(strings.TrimSpace(finding.Qualification), db.QualificationSealed) &&
+		!strings.EqualFold(strings.TrimSpace(finding.Status), db.FindingSealed) {
 		var tidPtr *int64
 		if taskID > 0 {
 			var alive int
@@ -285,16 +287,20 @@ func (s *Server) BuildFindingContextCapsule(ctx context.Context, findingID int64
 		fCat = db.DeriveFindingCategory(finding.VulnClass, finding.Name, finding.Summary)
 	}
 	capsule := map[string]any{
-		"finding_id":          finding.ID,
-		"vulnclass":           finding.VulnClass,
-		"finding_category":    fCat,
-		"name":                finding.Name,
-		"severity":            finding.Severity,
-		"value_tier":          finding.ValueTier,
-		"verification_status": finding.VerificationStatus,
-		"funnel_verdict":      finding.FunnelVerdict,
-		"summary":             truncCapsuleRunes(finding.Summary, 1600),
-		"evidence":            truncCapsuleRunes(finding.Evidence, 4000),
+		"finding_id":           finding.ID,
+		"vulnclass":            finding.VulnClass,
+		"finding_category":     fCat,
+		"name":                 finding.Name,
+		"severity":             finding.Severity,
+		"value_tier":           finding.ValueTier,
+		"verification_status":  finding.VerificationStatus,
+		"funnel_verdict":       finding.FunnelVerdict,
+		"qualification":        finding.Qualification,
+		"qualification_reason": finding.QualificationReason,
+		"occurrence_count":     finding.OccurrenceCount,
+		"sources":              finding.Sources,
+		"summary":              truncCapsuleRunes(finding.Summary, 1600),
+		"evidence":             truncCapsuleRunes(finding.Evidence, 4000),
 	}
 	if targetURL != "" {
 		capsule["target_url"] = targetURL

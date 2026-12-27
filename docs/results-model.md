@@ -35,7 +35,45 @@ hold operator annotations; they are never set by the agent.
 
 `report_finding` checks live non-deleted findings with the same non-empty key
 (skipping dismissed statuses) before inserting, and returns the existing
-`finding_id` / `finding_node_id` on a hit. `force_register` bypasses the check.
+`finding_id` / `finding_node_id` on a hit. On a duplicate hit the new
+observation is merged into that canonical finding instead of being dropped:
+`findings.sources` appends a normalized source entry (repeat observations of the
+same source bump `seen_count` / `last_seen_at`), `findings.occurrence_count`
+increments, new evidence is appended with an observation header (bumping
+`evidence_version`), severity can escalate, additional assets are merged, and a
+fixed/resolved finding is reopened. The response keeps `duplicate_not_registered`
+and adds `aggregated`, `occurrence_count`, `sources`, `evidence_changed` and
+`reopened`. `force_register` bypasses the check and inserts a separate row.
+
+## Qualification (`findings.qualification`)
+
+Every finding carries a deterministic multi-level validation verdict:
+
+| qualification | meaning |
+|---|---|
+| `unverified` | not yet evaluated or a transient verification error |
+| `qualified` | passed every gate and counts as usable/confirmed |
+| `sealed` | evaluated and below the bar; preserved but excluded from usable loot, briefings, active counts and goal proof |
+
+Credential gate (strict): live (`live`/`limited`) **and** a real callable model
+probe (`model_callable: true` from a 1-token chat/generateContent/converse/messages
+200, not `/models` alone) **and** observed spend capacity strictly greater than
+$5 USD (`spend_capacity_usd`, parsed only from currency-marked observed
+balance/credit/limit fields; unknown spend seals with `spend_capacity_unknown`).
+Cloud/SaaS credentials require liveness and value tier `P0`/`P1`. Non-credential
+findings require reproducible proof (`verification_status=verified`, POE ≥ 3,
+bound proof traffic or a deterministic confirmed live probe) and value tier
+`P0`/`P1`/`P2`. Revoked/exhausted/rejected outcomes are sealed; transient
+unverified/unreachable outcomes stay `unverified`. Sealed live findings receive
+`status=sealed`; rejected findings keep `false_positive`. Both `status=sealed`
+and `qualification=sealed` are treated as noise/closed everywhere.
+
+The verdict is computed server-side by `verifier.EvaluateQualification` from
+observed evidence only — agents pass `spend_capacity_usd`, `spend_evidence`,
+`model_callable` and `model_evidence` to `record_loot_verification`, and the
+server re-evaluates. Per-key records store `qualification`,
+`qualification_reason` and `validation_levels`; `verification_runs.metadata`
+carries the same payload.
 
 ## State mapping
 
@@ -60,7 +98,12 @@ Disposition derives from `(findings.status, findings.report_state)`:
 | `status=fixed`/`resolved` | `fixed` |
 | `status=false_positive`/`ignored` | `ignored` |
 | `status=duplicate` | `duplicate` |
+| `status=sealed` | `sealed` (closed) |
 | `status=risk_accepted` | `accepted` |
+
+`sources` and `occurrence_count` are returned on each finding row; the list of
+findings supports a `qualification` filter (`unverified|qualified|sealed`), and a
+sealed row is hidden from the default findings view like other closed noise.
 
 Human PATCH mappings back onto the existing columns (status/report_state
 semantics are unchanged). "(kept)" means the current column value is preserved:

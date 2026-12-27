@@ -227,6 +227,38 @@ const PROVIDER_DEFS = new Map<string, Omit<LootProviderDef, "key">>([
       order: 18,
     },
   ],
+  [
+    "nvidia",
+    {
+      label: "NVIDIA NIM",
+      badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+      order: 18,
+    },
+  ],
+  [
+    "replicate",
+    {
+      label: "Replicate",
+      badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+      order: 18,
+    },
+  ],
+  [
+    "tavily",
+    {
+      label: "Tavily",
+      badgeClass: "border-teal-500/35 bg-teal-500/10 text-teal-600 dark:text-teal-300",
+      order: 18,
+    },
+  ],
+  [
+    "pinecone",
+    {
+      label: "Pinecone",
+      badgeClass: "border-lime-500/35 bg-lime-500/10 text-lime-600 dark:text-lime-300",
+      order: 18,
+    },
+  ],
 
   // ── AI Gateways & Apps ──
   [
@@ -436,6 +468,78 @@ const PROVIDER_DEFS = new Map<string, Omit<LootProviderDef, "key">>([
     {
       label: "Google OAuth",
       badgeClass: "border-blue-500/35 bg-blue-500/10 text-blue-600 dark:text-blue-300",
+      order: 33,
+    },
+  ],
+  [
+    "cloudflare",
+    {
+      label: "Cloudflare",
+      badgeClass: "border-orange-500/35 bg-orange-500/10 text-orange-600 dark:text-orange-300",
+      order: 33,
+    },
+  ],
+  [
+    "digitalocean",
+    {
+      label: "DigitalOcean",
+      badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+      order: 33,
+    },
+  ],
+  [
+    "alibaba_cloud",
+    {
+      label: "Alibaba Cloud",
+      badgeClass: "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-300",
+      order: 33,
+    },
+  ],
+  [
+    "sendgrid",
+    {
+      label: "SendGrid",
+      badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+      order: 33,
+    },
+  ],
+  [
+    "datadog",
+    {
+      label: "Datadog",
+      badgeClass: "border-violet-500/35 bg-violet-500/10 text-violet-600 dark:text-violet-300",
+      order: 33,
+    },
+  ],
+  [
+    "sentry",
+    {
+      label: "Sentry",
+      badgeClass: "border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-300",
+      order: 33,
+    },
+  ],
+  [
+    "npm",
+    {
+      label: "npm",
+      badgeClass: "border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-300",
+      order: 33,
+    },
+  ],
+  [
+    "pypi",
+    {
+      label: "PyPI",
+      badgeClass: "border-yellow-500/35 bg-yellow-500/10 text-yellow-700 dark:text-yellow-300",
+      order: 33,
+    },
+  ],
+  [
+    "grafana",
+    {
+      label: "Grafana",
+      badgeClass: "border-orange-500/35 bg-orange-500/10 text-orange-600 dark:text-orange-300",
       order: 33,
     },
   ],

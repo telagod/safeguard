@@ -36,6 +36,7 @@ const (
 	ResultDispositionFixed     = "fixed"
 	ResultDispositionIgnored   = "ignored"
 	ResultDispositionDuplicate = "duplicate"
+	ResultDispositionSealed    = "sealed"
 )
 
 // Result evidence states are derived from findings.verification_status.
@@ -67,7 +68,7 @@ func ValidResultDisposition(d string) bool {
 	switch strings.ToLower(strings.TrimSpace(d)) {
 	case ResultDispositionOpen, ResultDispositionConfirmed, ResultDispositionReported,
 		ResultDispositionAccepted, ResultDispositionRejected, ResultDispositionFixed,
-		ResultDispositionIgnored, ResultDispositionDuplicate:
+		ResultDispositionIgnored, ResultDispositionDuplicate, ResultDispositionSealed:
 		return true
 	}
 	return false
@@ -153,6 +154,8 @@ func ResultDispositionFor(status, reportState string) string {
 		return ResultDispositionIgnored
 	case FindingDuplicate:
 		return ResultDispositionDuplicate
+	case FindingSealed:
+		return ResultDispositionSealed
 	case FindingRiskAccepted:
 		return ResultDispositionAccepted
 	case FindingConfirmed:
@@ -188,6 +191,8 @@ func ResultDispositionToColumns(disposition string) (status, reportState string,
 		return FindingIgnored, FindingReportNone, true
 	case ResultDispositionDuplicate:
 		return FindingDuplicate, FindingReportNone, true
+	case ResultDispositionSealed:
+		return FindingSealed, FindingReportNone, true
 	}
 	return "", "", false
 }
@@ -251,6 +256,7 @@ const resultDispositionExpr = `CASE
 	WHEN COALESCE(f.report_state,'none') = 'rejected' THEN 'rejected'
 	WHEN COALESCE(f.report_state,'none') = 'duplicate' THEN 'duplicate'
 	WHEN COALESCE(f.status,'pending') IN ('fixed','resolved') THEN 'fixed'
+	WHEN COALESCE(f.status,'pending') = 'sealed' THEN 'sealed'
 	WHEN COALESCE(f.status,'pending') IN ('false_positive','ignored') THEN 'ignored'
 	WHEN COALESCE(f.status,'pending') = 'duplicate' THEN 'duplicate'
 	WHEN COALESCE(f.status,'pending') = 'risk_accepted' THEN 'accepted'
@@ -378,7 +384,7 @@ func (d *DB) ListResults(filter ResultFilter) (*ResultsResponse, error) {
 		count(*) FILTER (WHERE d = 'open'),
 		count(*) FILTER (WHERE d = 'confirmed'),
 		count(*) FILTER (WHERE d = 'reported'),
-		count(*) FILTER (WHERE d IN ('accepted','rejected','fixed','ignored','duplicate')),
+		count(*) FILTER (WHERE d IN ('accepted','rejected','fixed','ignored','duplicate','sealed')),
 		count(*)
 	FROM (SELECT ` + resultDispositionExpr + ` AS d FROM findings f WHERE ` + scopeSQL + `) s`
 	if err := d.QueryRow(summarySQL, args...).Scan(
@@ -393,10 +399,10 @@ func (d *DB) ListResults(filter ResultFilter) (*ResultsResponse, error) {
 	case "open", "confirmed", "reported":
 		resultConds = append(resultConds, resultDispositionExpr+" = '"+state+"'")
 	case "closed":
-		resultConds = append(resultConds, resultDispositionExpr+" IN ('accepted','rejected','fixed','ignored','duplicate')")
+		resultConds = append(resultConds, resultDispositionExpr+" IN ('accepted','rejected','fixed','ignored','duplicate','sealed')")
 	default:
 		if !filter.IncludeClosed {
-			resultConds = append(resultConds, resultDispositionExpr+" NOT IN ('accepted','rejected','fixed','ignored','duplicate')")
+			resultConds = append(resultConds, resultDispositionExpr+" NOT IN ('accepted','rejected','fixed','ignored','duplicate','sealed')")
 		}
 	}
 	resultArgs := append([]any{}, args...)

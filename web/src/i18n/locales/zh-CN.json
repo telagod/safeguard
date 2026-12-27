@@ -4196,5 +4196,16 @@
   "View report": "查看报告",
   "Search results...": "搜索战果...",
   "Show closed": "显示已关闭",
-  "Confirm goals and resume": "确认目标并恢复"
+  "Confirm goals and resume": "确认目标并恢复",
+  "Sealed": "已封存",
+  "Qualified": "达标",
+  "Sealed reason": "封存原因",
+  "Qualification: {reason}": "资格: {reason}",
+  "Validation & Source Aggregation": "验证与来源聚合",
+  "Occurrences": "出现次数",
+  "Spend capacity": "可消费额度",
+  "Model callable": "可调用模型",
+  "Sealed findings are preserved but excluded from usable loot and briefings.": "已封存的发现会保留，但不计入可用战利品与简报。",
+  "Yes": "是",
+  "No": "否"
 }

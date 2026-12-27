@@ -165,14 +165,14 @@ func TestOpenAIResponsesBriefingAndActionReportZhCN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.pg.Exec(`UPDATE findings SET status='confirmed', funnel_verdict='confirmed', verification_status='verified', verification_note='Live Google Gemini API key confirmed', value_tier='P1' WHERE id=$1`, recLive.FindingID); err != nil {
+	if _, err := m.pg.Exec(`UPDATE findings SET status='confirmed', funnel_verdict='confirmed', verification_status='verified', verification_note='Live Google Gemini API key confirmed', value_tier='P1', qualification='qualified', qualification_reason='' WHERE id=$1`, recLive.FindingID); err != nil {
 		t.Fatal(err)
 	}
 
 	// A disposition label alone is not verification provenance. Attach an
 	// entirely synthetic historical result scoped to this single test record.
-	if _, err := m.pg.Exec(`INSERT INTO verification_runs(task_id,finding_id,verifier_key,verdict,liveness,value_tier,provider,reason)
- VALUES($1,$2,'fixture','confirmed','live','P1','google','offline fixture')`, tid, recLive.FindingID); err != nil {
+	if _, err := m.pg.Exec(`INSERT INTO verification_runs(task_id,finding_id,verifier_key,verdict,liveness,value_tier,provider,reason,metadata)
+ VALUES($1,$2,'fixture','confirmed','live','P1','google','offline fixture','{"spend_capacity_usd":50,"spend_capacity_known":true,"model_callable":true}')`, tid, recLive.FindingID); err != nil {
 		t.Fatal(err)
 	}
 

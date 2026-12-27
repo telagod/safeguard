@@ -38,6 +38,18 @@ type KeyVerificationRecord struct {
 	VerifierKey       string `json:"verifier_key,omitempty"`
 	ConversationID    int64  `json:"conversation_id,omitempty"`
 	VerifiedAt        string `json:"verified_at,omitempty"`
+	// Multi-level qualification evidence. The server derives Qualification
+	// deterministically from liveness + model call + observed spend capacity;
+	// callers cannot force a qualified verdict.
+	SpendCapacityUSD    float64                    `json:"spend_capacity_usd,omitempty"`
+	SpendCapacityKnown  bool                       `json:"spend_capacity_known,omitempty"`
+	SpendEvidence       string                     `json:"spend_evidence,omitempty"`
+	ModelCallable       bool                       `json:"model_callable,omitempty"`
+	ModelEvidence       string                     `json:"model_evidence,omitempty"`
+	Qualification       string                     `json:"qualification,omitempty"`
+	QualificationReason string                     `json:"qualification_reason,omitempty"`
+	QualificationDetail map[string]any             `json:"qualification_detail,omitempty"`
+	ValidationLevels    []verifier.ValidationLevel `json:"validation_levels,omitempty"`
 	// EvidenceSnapshotID is only used when inserting the audit verification run;
 	// it is not persisted inside intel_meta key_verifications.
 	EvidenceSnapshotID string `json:"-"`
@@ -74,6 +86,8 @@ type LootFunnelSummary struct {
 	OfficialKeys    int `json:"official_keys"`
 	GatewayKeys     int `json:"gateway_keys"`
 	OfficialLive    int `json:"official_live"`
+	Qualified       int `json:"qualified"`
+	Sealed          int `json:"sealed"`
 }
 
 type LootProviderBucket struct {
@@ -100,35 +114,42 @@ type LootCategoryBucket struct {
 }
 
 type LootFunnelItem struct {
-	DedupKey          string  `json:"dedup_key"`
-	SecretSHA16       string  `json:"secret_sha16,omitempty"`
-	Category          string  `json:"category"`
-	Provider          string  `json:"provider"`
-	Origin            string  `json:"origin,omitempty"`
-	VulnClass         string  `json:"vulnclass"`
-	ValueTier         string  `json:"value_tier"`
-	Liveness          string  `json:"liveness"`
-	Stage             string  `json:"stage"`
-	Metric            string  `json:"metric"`
-	BillingTier       string  `json:"billing_tier,omitempty"`
-	ActualConcurrency string  `json:"actual_concurrency,omitempty"`
-	ActualRequest     string  `json:"actual_request,omitempty"`
-	ActualResponse    string  `json:"actual_response,omitempty"`
-	VerifiedBy        string  `json:"verified_by,omitempty"`
-	AgentConvID       int64   `json:"agent_conv_id,omitempty"`
-	Verifying         bool    `json:"verifying,omitempty"`
-	Target            string  `json:"target"`
-	SecretPlain       string  `json:"secret_plain,omitempty"`
-	SecretMasked      string  `json:"secret_masked,omitempty"`
-	SecretKind        string  `json:"secret_kind,omitempty"`
-	VerifyCmd         string  `json:"verify_cmd,omitempty"`
-	VerifierKey       string  `json:"verifier_key,omitempty"`
-	POECount          int     `json:"poe_count"`
-	FindingID         int64   `json:"finding_id"`
-	FindingIDs        []int64 `json:"finding_ids"`
-	TaskID            *int64  `json:"task_id,omitempty"`
-	FindingName       string  `json:"finding_name"`
-	UpdatedAt         string  `json:"updated_at"`
+	DedupKey            string  `json:"dedup_key"`
+	SecretSHA16         string  `json:"secret_sha16,omitempty"`
+	Category            string  `json:"category"`
+	Provider            string  `json:"provider"`
+	Origin              string  `json:"origin,omitempty"`
+	VulnClass           string  `json:"vulnclass"`
+	ValueTier           string  `json:"value_tier"`
+	Liveness            string  `json:"liveness"`
+	Stage               string  `json:"stage"`
+	Metric              string  `json:"metric"`
+	BillingTier         string  `json:"billing_tier,omitempty"`
+	ActualConcurrency   string  `json:"actual_concurrency,omitempty"`
+	ActualRequest       string  `json:"actual_request,omitempty"`
+	ActualResponse      string  `json:"actual_response,omitempty"`
+	VerifiedBy          string  `json:"verified_by,omitempty"`
+	AgentConvID         int64   `json:"agent_conv_id,omitempty"`
+	Verifying           bool    `json:"verifying,omitempty"`
+	Target              string  `json:"target"`
+	SecretPlain         string  `json:"secret_plain,omitempty"`
+	SecretMasked        string  `json:"secret_masked,omitempty"`
+	SecretKind          string  `json:"secret_kind,omitempty"`
+	VerifyCmd           string  `json:"verify_cmd,omitempty"`
+	VerifierKey         string  `json:"verifier_key,omitempty"`
+	POECount            int     `json:"poe_count"`
+	FindingID           int64   `json:"finding_id"`
+	FindingIDs          []int64 `json:"finding_ids"`
+	TaskID              *int64  `json:"task_id,omitempty"`
+	FindingName         string  `json:"finding_name"`
+	UpdatedAt           string  `json:"updated_at"`
+	Qualification       string  `json:"qualification,omitempty"`
+	QualificationReason string  `json:"qualification_reason,omitempty"`
+	SealReason          string  `json:"seal_reason,omitempty"`
+	SpendCapacityUSD    float64 `json:"spend_capacity_usd,omitempty"`
+	SpendCapacityKnown  bool    `json:"spend_capacity_known,omitempty"`
+	SpendEvidence       string  `json:"spend_evidence,omitempty"`
+	ModelCallable       bool    `json:"model_callable,omitempty"`
 }
 
 type LootFunnelResponse struct {
@@ -160,9 +181,9 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 		norm = strings.NewReplacer("-", "_", " ", "_").Replace(norm)
 		switch norm {
 		// ---- Official AI vendors ----
-		case "aistudio", "google_ai_studio", "gemini", "gemini_key", "google_gemini":
+		case "aistudio", "google_ai_studio", "gemini", "gemini_key", "google_gemini", "google_genai", "gemini_api_key":
 			return FindingCatAILLMKeys, "aistudio", verifier.KeyOriginOfficial, true
-		case "vertex_ai", "vertex", "vertex_express", "gcp_vertex", "vertex_ai_key":
+		case "vertex_ai", "vertex", "vertex_express", "gcp_vertex", "vertex_ai_key", "vertex_express_api_key", "vertex_api_key", "google_vertex":
 			return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
 		case "claude", "anthropic", "anthropic_key", "claude_key":
 			return FindingCatAILLMKeys, "claude", verifier.KeyOriginOfficial, true
@@ -170,7 +191,7 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 			return FindingCatAILLMKeys, "openai", verifier.KeyOriginOfficial, true
 		case "azure_openai", "azure_openai_key":
 			return FindingCatAILLMKeys, "azure_openai", verifier.KeyOriginOfficial, true
-		case "aws_bedrock", "bedrock", "bedrock_key":
+		case "aws_bedrock", "bedrock", "bedrock_key", "bedrock_api_key", "aws_bedrock_api_key", "bedrock_bearer", "aws_bedrock_bearer":
 			return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial, true
 		case "openrouter", "openrouter_key":
 			return FindingCatAILLMKeys, "openrouter", verifier.KeyOriginOfficial, true
@@ -192,8 +213,34 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 			return FindingCatAILLMKeys, "together", verifier.KeyOriginOfficial, true
 		case "perplexity", "perplexity_key":
 			return FindingCatAILLMKeys, "perplexity", verifier.KeyOriginOfficial, true
-		case "fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax":
-			return FindingCatAILLMKeys, norm, verifier.KeyOriginOfficial, true
+		case "fireworks", "fireworks_key", "fireworks_ai", "fireworks_token":
+			return FindingCatAILLMKeys, "fireworks", verifier.KeyOriginOfficial, true
+		case "deepinfra", "deepinfra_key":
+			return FindingCatAILLMKeys, "deepinfra", verifier.KeyOriginOfficial, true
+		case "cerebras", "cerebras_key":
+			return FindingCatAILLMKeys, "cerebras", verifier.KeyOriginOfficial, true
+		case "sambanova", "sambanova_key":
+			return FindingCatAILLMKeys, "sambanova", verifier.KeyOriginOfficial, true
+		case "nvidia", "nvidia_key", "nvidia_nim", "nim", "nvidia_nim_key":
+			return FindingCatAILLMKeys, "nvidia", verifier.KeyOriginOfficial, true
+		case "replicate", "replicate_token", "replicate_api_token":
+			return FindingCatAILLMKeys, "replicate", verifier.KeyOriginOfficial, true
+		case "tavily", "tavily_key", "tavily_api_key":
+			return FindingCatAILLMKeys, "tavily", verifier.KeyOriginOfficial, true
+		case "pinecone", "pinecone_key", "pinecone_api_key":
+			return FindingCatAILLMKeys, "pinecone", verifier.KeyOriginOfficial, true
+		case "moonshot", "moonshot_key", "kimi":
+			return FindingCatAILLMKeys, "moonshot", verifier.KeyOriginOfficial, true
+		case "zhipu", "zhipu_key", "zhipuai", "bigmodel", "bigmodel_key":
+			return FindingCatAILLMKeys, "zhipu", verifier.KeyOriginOfficial, true
+		case "siliconflow", "siliconflow_key":
+			return FindingCatAILLMKeys, "siliconflow", verifier.KeyOriginOfficial, true
+		case "volcengine", "volcengine_key", "volcengine_ark", "volc_ark", "ark":
+			return FindingCatAILLMKeys, "volcengine", verifier.KeyOriginOfficial, true
+		case "qianfan", "qianfan_key", "baidu_qianfan":
+			return FindingCatAILLMKeys, "qianfan", verifier.KeyOriginOfficial, true
+		case "minimax", "minimax_key", "minimaxi":
+			return FindingCatAILLMKeys, "minimax", verifier.KeyOriginOfficial, true
 		case "other_llm":
 			return FindingCatAILLMKeys, "other_llm", verifier.KeyOriginUnknown, true
 		// ---- Self-hosted gateways ----
@@ -224,7 +271,7 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 		case "fastgpt", "langflow", "flowise", "n8n", "coze", "lobechat", "librechat", "anythingllm", "agentgoat", "chatnio", "comfyui", "gradio":
 			return FindingCatAILLMEndpoints, norm, verifier.KeyOriginAgentPlatform, true
 		// ---- Cloud / VCS / IAM ----
-		case "aws_iam", "aws", "aws_access_key", "aws_aksk", "aws_sts_identity", "aws_secret_access_key":
+		case "aws_iam", "aws", "aws_access_key", "aws_aksk", "aws_sts_identity", "aws_secret_access_key", "aws_session_token":
 			if strings.Contains(h, "bedrock") || norm == "aws_bedrock" {
 				return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial, true
 			}
@@ -234,7 +281,7 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 				return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
 			}
 			return FindingCatCloudIAMVCS, "gcp_iam", verifier.KeyOriginCloudIAM, true
-		case "google_oauth", "google_oauth_token":
+		case "google_oauth", "google_oauth_token", "google_access_token", "google_refresh_token", "google_external_account", "google_client_secret":
 			if strings.Contains(h, "vertex") || strings.Contains(h, "aiplatform") {
 				return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial, true
 			}
@@ -247,8 +294,34 @@ func NormalizeLootProviderDetailed(rawProvider, verifierKey, secretKind, hay str
 			return FindingCatCloudIAMVCS, "stripe", verifier.KeyOriginCloudIAM, true
 		case "slack", "slack_token", "slack_token_liveness":
 			return FindingCatCloudIAMVCS, "slack", verifier.KeyOriginCloudIAM, true
-		case "twilio", "firebase", "azure_cloud":
+		case "twilio", "twilio_api_key", "firebase", "azure_cloud", "azure_ad_client_secret":
+			if norm == "twilio_api_key" {
+				return FindingCatCloudIAMVCS, "twilio", verifier.KeyOriginCloudIAM, true
+			}
+			if norm == "azure_ad_client_secret" {
+				return FindingCatCloudIAMVCS, "azure_cloud", verifier.KeyOriginCloudIAM, true
+			}
 			return FindingCatCloudIAMVCS, norm, verifier.KeyOriginCloudIAM, true
+		case "cloudflare", "cloudflare_token", "cf_api_token":
+			return FindingCatCloudIAMVCS, "cloudflare", verifier.KeyOriginCloudIAM, true
+		case "digitalocean", "digitalocean_token", "digitalocean_pat":
+			return FindingCatCloudIAMVCS, "digitalocean", verifier.KeyOriginCloudIAM, true
+		case "alibaba_cloud", "alibaba_access_key", "alibaba_secret_key", "alibaba_cloud_aksk", "aliyun", "aliyun_access_key":
+			return FindingCatCloudIAMVCS, "alibaba_cloud", verifier.KeyOriginCloudIAM, true
+		case "sendgrid", "sendgrid_key", "sendgrid_api_key":
+			return FindingCatCloudIAMVCS, "sendgrid", verifier.KeyOriginCloudIAM, true
+		case "datadog", "datadog_api_key", "datadog_app_key":
+			return FindingCatCloudIAMVCS, "datadog", verifier.KeyOriginCloudIAM, true
+		case "sentry", "sentry_token":
+			return FindingCatCloudIAMVCS, "sentry", verifier.KeyOriginCloudIAM, true
+		case "npm", "npm_token":
+			return FindingCatCloudIAMVCS, "npm", verifier.KeyOriginCloudIAM, true
+		case "pypi", "pypi_token":
+			return FindingCatCloudIAMVCS, "pypi", verifier.KeyOriginCloudIAM, true
+		case "grafana", "grafana_token":
+			return FindingCatCloudIAMVCS, "grafana", verifier.KeyOriginCloudIAM, true
+		case "private_key":
+			return FindingCatCloudIAMVCS, "cloud_other", verifier.KeyOriginCloudIAM, true
 		case "cloud_other":
 			return FindingCatCloudIAMVCS, "cloud_other", verifier.KeyOriginCloudIAM, true
 		// ---- Data / infra ----
@@ -337,7 +410,8 @@ func isOfficialLootAIProvider(p string) bool {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case "aistudio", "vertex_ai", "claude", "openai", "azure_openai", "aws_bedrock", "openrouter", "deepseek",
 		"groq", "xai", "huggingface", "dashscope", "mistral", "cohere", "together", "perplexity",
-		"fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax":
+		"fireworks", "deepinfra", "cerebras", "sambanova", "moonshot", "zhipu", "siliconflow", "volcengine", "qianfan", "minimax",
+		"nvidia", "replicate", "tavily", "pinecone":
 		return true
 	}
 	return false
@@ -469,7 +543,9 @@ func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *Verificati
 			verifiedSHA, _ := latestRun.Metadata["verified_secret_sha16"].(string)
 			sha := verifier.SecretSHA16(sec.Secret)
 			runMatches := verifiedSHA != "" && verifiedSHA == sha
-			cloudKind := sec.SecretKind == "gcp_service_account" || sec.SecretKind == "google_oauth" || sec.SecretKind == "aws_access_key"
+			cloudKind := sec.SecretKind == "gcp_service_account" || sec.SecretKind == "google_oauth" || sec.SecretKind == "aws_access_key" ||
+				sec.SecretKind == "google_access_token" || sec.SecretKind == "google_refresh_token" || sec.SecretKind == "aws_secret_access_key" ||
+				sec.SecretKind == "aws_bedrock_api_key" || sec.SecretKind == "alibaba_access_key" || sec.SecretKind == "alibaba_cloud_aksk"
 			if runMatches || verifiedSHA == "" || cloudKind {
 				if rc, rp, ro := NormalizeLootProviderDetailed(latestRun.Provider, latestRun.VerifierKey, "", hay); rp != "" {
 					if runProviderShouldOverride(cls, rc, rp, ro, runMatches, hay) {
@@ -544,12 +620,12 @@ func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *Verificati
 	switch {
 	case strings.Contains(hay, "firestore"):
 		return FindingCatDataInfraUnauth, "firestore", verifier.KeyOriginInfrastructure
-	case containsAnySub(hay, "vertex ai", "aiplatform", "vertex express"):
+	case containsAnySub(hay, "vertex ai", "aiplatform", "vertex express", "vertex_ai"):
 		if baseCat == FindingCatAILLMEndpoints || containsAnySub(hay, "proxy", "gateway", "cloud run", "endpoint") {
 			return FindingCatAILLMEndpoints, "vertex_proxy", verifier.KeyOriginGateway
 		}
 		return FindingCatAILLMKeys, "vertex_ai", verifier.KeyOriginOfficial
-	case containsAnySub(hay, "aws bedrock", "bedrock"):
+	case containsAnySub(hay, "aws bedrock", "bedrock-runtime", "bedrock", "absk", "bedrock-api-key"):
 		return FindingCatAILLMKeys, "aws_bedrock", verifier.KeyOriginOfficial
 	case containsAnySub(hay, "azure openai", "openai.azure.com", "cognitiveservices.azure.com"):
 		return FindingCatAILLMKeys, "azure_openai", verifier.KeyOriginOfficial
@@ -557,6 +633,14 @@ func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *Verificati
 		if !containsAnySub(hay, "proxy", "gateway", "endpoint") || baseCat == FindingCatAILLMKeys {
 			return FindingCatAILLMKeys, "aistudio", verifier.KeyOriginOfficial
 		}
+	case containsAnySub(hay, "integrate.api.nvidia.com", "nvidia nim", "nvapi-"):
+		return FindingCatAILLMKeys, "nvidia", verifier.KeyOriginOfficial
+	case containsAnySub(hay, "replicate.com", "r8_"):
+		return FindingCatAILLMKeys, "replicate", verifier.KeyOriginOfficial
+	case containsAnySub(hay, "tavily", "tvly-"):
+		return FindingCatAILLMKeys, "tavily", verifier.KeyOriginOfficial
+	case containsAnySub(hay, "pinecone", "pcsk_"):
+		return FindingCatAILLMKeys, "pinecone", verifier.KeyOriginOfficial
 	}
 
 	if baseCat == FindingCatAILLMKeys {
@@ -585,6 +669,34 @@ func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *Verificati
 			return baseCat, "together", verifier.KeyOriginOfficial
 		case containsAnySub(hay, "perplexity"):
 			return baseCat, "perplexity", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "fireworks"):
+			return baseCat, "fireworks", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "deepinfra"):
+			return baseCat, "deepinfra", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "cerebras", "csk-", "csk_"):
+			return baseCat, "cerebras", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "sambanova"):
+			return baseCat, "sambanova", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "moonshot", "kimi"):
+			return baseCat, "moonshot", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "zhipu", "bigmodel"):
+			return baseCat, "zhipu", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "siliconflow"):
+			return baseCat, "siliconflow", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "volcengine", "volces", "doubao"):
+			return baseCat, "volcengine", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "qianfan", "baidubce", "bce-v3/altak"):
+			return baseCat, "qianfan", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "minimax"):
+			return baseCat, "minimax", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "nvidia", "nvapi-"):
+			return baseCat, "nvidia", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "replicate", "r8_"):
+			return baseCat, "replicate", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "tavily", "tvly-"):
+			return baseCat, "tavily", verifier.KeyOriginOfficial
+		case containsAnySub(hay, "pinecone", "pcsk_"):
+			return baseCat, "pinecone", verifier.KeyOriginOfficial
 		default:
 			return baseCat, "other_llm", verifier.KeyOriginUnknown
 		}
@@ -620,17 +732,33 @@ func ClassifyLootProviderAndCategoryDetailed(f *DBFinding, latestRun *Verificati
 	}
 	if baseCat == FindingCatCloudIAMVCS {
 		switch {
-		case containsAnySub(hay, "oauth", "authorized_user"):
+		case containsAnySub(hay, "oauth", "authorized_user", "ya29.", "gocspx-"):
 			return baseCat, "google_oauth", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "gcp", "service_account", "google cloud"):
 			return baseCat, "gcp_iam", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "aws", "iam", "sts", "s3://"):
 			return baseCat, "aws_iam", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "cloudflare", "cf_api_token"):
+			return baseCat, "cloudflare", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "digitalocean", "dop_v1_", "doo_v1_", "dor_v1_"):
+			return baseCat, "digitalocean", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "alibaba cloud", "aliyun", "ltai"):
+			return baseCat, "alibaba_cloud", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "sendgrid", "sg."):
+			return baseCat, "sendgrid", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "datadog", "dd_api_key", "dd_app_key"):
+			return baseCat, "datadog", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "sentry", "sntryu_", "sntrys_"):
+			return baseCat, "sentry", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "npm_", "npm token", "npm registry"):
+			return baseCat, "npm", verifier.KeyOriginCloudIAM
+		case containsAnySub(hay, "pypi-ageichlwas5vcmc", "pypi token", "pypi.org"):
+			return baseCat, "pypi", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "azure"):
 			return baseCat, "azure_cloud", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "github", "ghp_", "gho_"):
 			return baseCat, "github", verifier.KeyOriginCloudIAM
-		case containsAnySub(hay, "gitlab", "glpat-"):
+		case containsAnySub(hay, "gitlab", "glpat-", "glrt-", "gldt-"):
 			return baseCat, "gitlab", verifier.KeyOriginCloudIAM
 		case containsAnySub(hay, "stripe"):
 			return baseCat, "stripe", verifier.KeyOriginCloudIAM
@@ -874,6 +1002,13 @@ func buildDeterministicVerifyCmd(provider, secret, target string, tr trafficSumm
 		switch provider {
 		case "aistudio":
 			return fmt.Sprintf("curl -sS https://generativelanguage.googleapis.com/v1beta/models -H %q", "x-goog-api-key: "+sec)
+		case "vertex_ai":
+			return fmt.Sprintf("curl -sS -X POST https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent -H %q -H 'Content-Type: application/json' -d '{\"contents\":[{\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"maxOutputTokens\":1}}'", "x-goog-api-key: "+sec)
+		case "aws_bedrock":
+			if strings.HasPrefix(sec, "AKIA") || strings.HasPrefix(sec, "ASIA") {
+				return "aws sts get-caller-identity --output json"
+			}
+			return fmt.Sprintf("curl -sS https://bedrock.us-east-1.amazonaws.com/foundation-models -H %q", "Authorization: Bearer "+sec)
 		case "openai":
 			return fmt.Sprintf("curl -sS https://api.openai.com/v1/models -H %q", "Authorization: Bearer "+sec)
 		case "claude":
@@ -902,6 +1037,50 @@ func buildDeterministicVerifyCmd(provider, secret, target string, tr trafficSumm
 			return fmt.Sprintf("curl -sS https://api.stripe.com/v1/account -H %q", "Authorization: Bearer "+sec)
 		case "slack":
 			return fmt.Sprintf("curl -sS -X POST https://slack.com/api/auth.test -H %q", "Authorization: Bearer "+sec)
+		case "perplexity":
+			return fmt.Sprintf("curl -sS https://api.perplexity.ai/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "fireworks":
+			return fmt.Sprintf("curl -sS https://api.fireworks.ai/inference/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "deepinfra":
+			return fmt.Sprintf("curl -sS https://api.deepinfra.com/v1/openai/models -H %q", "Authorization: Bearer "+sec)
+		case "cerebras":
+			return fmt.Sprintf("curl -sS https://api.cerebras.ai/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "sambanova":
+			return fmt.Sprintf("curl -sS https://api.sambanova.ai/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "moonshot":
+			return fmt.Sprintf("curl -sS https://api.moonshot.cn/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "zhipu":
+			return fmt.Sprintf("curl -sS https://open.bigmodel.cn/api/paas/v4/models -H %q", "Authorization: Bearer "+sec)
+		case "siliconflow":
+			return fmt.Sprintf("curl -sS https://api.siliconflow.cn/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "volcengine":
+			return fmt.Sprintf("curl -sS https://ark.cn-beijing.volces.com/api/v3/models -H %q", "Authorization: Bearer "+sec)
+		case "qianfan":
+			return fmt.Sprintf("curl -sS https://qianfan.baidubce.com/v2/models -H %q", "Authorization: Bearer "+sec)
+		case "minimax":
+			return fmt.Sprintf("curl -sS https://api.minimax.chat/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "nvidia":
+			return fmt.Sprintf("curl -sS https://integrate.api.nvidia.com/v1/models -H %q", "Authorization: Bearer "+sec)
+		case "replicate":
+			return fmt.Sprintf("curl -sS https://api.replicate.com/v1/account -H %q", "Authorization: Bearer "+sec)
+		case "tavily":
+			return fmt.Sprintf("curl -sS https://api.tavily.com/usage -H %q", "Authorization: Bearer "+sec)
+		case "pinecone":
+			return fmt.Sprintf("curl -sS https://api.pinecone.io/indexes -H %q", "Authorization: Bearer "+sec)
+		case "cloudflare":
+			return fmt.Sprintf("curl -sS https://api.cloudflare.com/client/v4/user/tokens/verify -H %q", "Authorization: Bearer "+sec)
+		case "digitalocean":
+			return fmt.Sprintf("curl -sS https://api.digitalocean.com/v2/account -H %q", "Authorization: Bearer "+sec)
+		case "sendgrid":
+			return fmt.Sprintf("curl -sS https://api.sendgrid.com/v3/scopes -H %q", "Authorization: Bearer "+sec)
+		case "sentry":
+			return fmt.Sprintf("curl -sS https://sentry.io/api/0/ -H %q", "Authorization: Bearer "+sec)
+		case "npm":
+			return fmt.Sprintf("curl -sS https://registry.npmjs.org/-/whoami -H %q", "Authorization: Bearer "+sec)
+		case "google_oauth":
+			if strings.HasPrefix(sec, "ya29.") {
+				return fmt.Sprintf("curl -sS %q", "https://oauth2.googleapis.com/tokeninfo?access_token="+sec)
+			}
 		}
 	}
 	if strings.TrimSpace(tr.URL) != "" {
@@ -978,6 +1157,26 @@ func lootStageForLiveness(lv string) string {
 	}
 }
 
+// lootStageForQualification maps a qualification verdict onto the funnel stage.
+// Only a qualified item counts as usable; a sealed item is preserved but not
+// counted; unqualified items fall back to their liveness stage.
+func lootStageForQualification(lv, qualification string) string {
+	if base := lootStageForLiveness(lv); base == "rejected" {
+		return "rejected"
+	}
+	switch strings.ToLower(strings.TrimSpace(qualification)) {
+	case "sealed":
+		return "sealed"
+	case "qualified":
+		return "usable"
+	default:
+		// Only an explicit qualified verdict counts as usable loot. A missing
+		// or unverified qualification stays unverified so it cannot be mistaken
+		// for confirmed value.
+		return "unverified"
+	}
+}
+
 func livenessRank(lv string) int {
 	switch lv {
 	case "live":
@@ -994,6 +1193,17 @@ func livenessRank(lv string) int {
 		return 1
 	case "revoked":
 		return 0
+	default:
+		return 2
+	}
+}
+
+func qualificationRank(q string) int {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case "qualified":
+		return 3
+	case "sealed":
+		return 1
 	default:
 		return 2
 	}
@@ -1018,6 +1228,63 @@ func normalizeDedupTarget(target string) string {
 		return strings.ToLower(u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/"))
 	}
 	return strings.ToLower(strings.TrimSpace(target))
+}
+
+func runVerdictFor(f *DBFinding, run *VerificationRun) string {
+	if run != nil && strings.TrimSpace(run.Verdict) != "" {
+		return run.Verdict
+	}
+	if f != nil {
+		return f.FunnelVerdict
+	}
+	return ""
+}
+
+// effectiveLootQualification resolves the deterministic qualification for one
+// loot item from its per-key record, run metadata or derived evidence.
+func effectiveLootQualification(f *DBFinding, run *VerificationRun, kv *KeyVerificationRecord, liveness, verdict, tier, category, provider, origin, secretKind string, hasProof bool, poe int) (string, string, map[string]any, float64, bool, string, bool) {
+	if kv != nil {
+		if q := strings.ToLower(strings.TrimSpace(kv.Qualification)); q == "qualified" || q == "sealed" || q == "unverified" {
+			return q, kv.QualificationReason, kv.QualificationDetail, kv.SpendCapacityUSD, kv.SpendCapacityKnown, kv.SpendEvidence, kv.ModelCallable
+		}
+	}
+	if run != nil {
+		if q, ok := verifier.QualificationFromMetadata(run.Metadata, verifier.IsCredentialCategory(category, provider, secretKind), liveness, origin, provider, category, tier); ok {
+			return q.Status, q.Reason, qualificationDetailMap(q), q.SpendCapacityUSD, q.SpendCapacityKnown, q.SpendEvidence, q.ModelCallable
+		}
+	}
+	if f != nil {
+		if q := strings.ToLower(strings.TrimSpace(f.Qualification)); q == "qualified" || q == "sealed" {
+			return q, f.QualificationReason, f.QualificationDetail, 0, false, "", false
+		}
+	}
+	isCred := verifier.IsCredentialCategory(category, provider, secretKind)
+	var res verifier.QualificationResult
+	if isCred {
+		spend, known, spendEv := 0.0, false, ""
+		modelCallable, modelEv := false, ""
+		if run != nil {
+			spend, known, spendEv = verifier.ExtractSpendCapacityUSD(run.Metadata, stringMetaAny(run.Metadata, "billing_tier"), stringMetaAny(run.Metadata, "quota_note"), run.ResponseExcerpt)
+			modelCallable, modelEv = verifier.DeriveModelCallable(verifier.ModelCallableFromMetadata(run.Metadata), run.RequestSummary, run.ResponseExcerpt)
+		}
+		res = verifier.EvaluateCredentialQualification(liveness, origin, provider, category, tier, secretKind, verdict, spend, known, spendEv, modelCallable, modelEv)
+	} else {
+		verStatus := ""
+		if f != nil {
+			verStatus = f.VerificationStatus
+		}
+		res = verifier.EvaluateVulnerabilityQualification(liveness, verdict, tier, verStatus, poe, hasProof)
+	}
+	return res.Status, res.Reason, qualificationDetailMap(res), res.SpendCapacityUSD, res.SpendCapacityKnown, res.SpendEvidence, res.ModelCallable
+}
+
+func qualificationDetailMap(q verifier.QualificationResult) map[string]any {
+	var out map[string]any
+	if len(q.DetailMap()) == 0 {
+		return nil
+	}
+	_ = json.Unmarshal(q.DetailMap(), &out)
+	return out
 }
 
 // BuildLootFunnel aggregates findings, Stage-2 verification runs, traffic POE,
@@ -1120,6 +1387,13 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			if it.AgentConvID > 0 {
 				ex.AgentConvID = it.AgentConvID
 			}
+			ex.Qualification = it.Qualification
+			ex.QualificationReason = it.QualificationReason
+			ex.SealReason = it.SealReason
+			ex.SpendCapacityUSD = it.SpendCapacityUSD
+			ex.SpendCapacityKnown = it.SpendCapacityKnown
+			ex.SpendEvidence = it.SpendEvidence
+			ex.ModelCallable = it.ModelCallable
 			ex.FindingID = it.FindingID
 			ex.FindingName = it.FindingName
 			ex.UpdatedAt = it.UpdatedAt
@@ -1144,6 +1418,16 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			}
 			if ex.AgentConvID == 0 && it.AgentConvID > 0 {
 				ex.AgentConvID = it.AgentConvID
+			}
+			if qualificationRank(it.Qualification) > qualificationRank(ex.Qualification) {
+				ex.Qualification = it.Qualification
+				ex.QualificationReason = it.QualificationReason
+				ex.SealReason = it.SealReason
+				ex.SpendCapacityUSD = it.SpendCapacityUSD
+				ex.SpendCapacityKnown = it.SpendCapacityKnown
+				ex.SpendEvidence = it.SpendEvidence
+				ex.ModelCallable = it.ModelCallable
+				ex.Stage = it.Stage
 			}
 		}
 	}
@@ -1207,36 +1491,48 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 				}
 
 				billingTier = sanitizeLootBillingTier(billingTier, origin)
+				runVerdict := runVerdictFor(f, runForItem)
+				qual, qualReason, qualDetail, spendUSD, spendKnown, spendEv, modelCallable := effectiveLootQualification(
+					f, runForItem, kv, lv, runVerdict, tier, cat, prov, origin, secCopy.SecretKind, poeCount > 0, poeCount,
+				)
 				dedupKey := fmt.Sprintf("sec:%s", sha16)
 				item := LootFunnelItem{
-					DedupKey:          dedupKey,
-					SecretSHA16:       sha16,
-					Category:          cat,
-					Provider:          prov,
-					Origin:            origin,
-					VulnClass:         DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary),
-					ValueTier:         tier,
-					Liveness:          lv,
-					Stage:             lootStageForLiveness(lv),
-					Metric:            metric,
-					BillingTier:       billingTier,
-					ActualConcurrency: valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
-					ActualRequest:     actualReq,
-					ActualResponse:    actualResp,
-					VerifiedBy:        verifiedBy,
-					AgentConvID:       agentConvID,
-					Target:            target,
-					SecretPlain:       secCopy.Secret,
-					SecretMasked:      secCopy.Secret,
-					SecretKind:        secCopy.SecretKind,
-					VerifyCmd:         vcmd,
-					VerifierKey:       vkey,
-					POECount:          poeCount,
-					FindingID:         f.ID,
-					TaskID:            f.TaskID,
-					FindingName:       truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
-					UpdatedAt:         f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+					DedupKey:            dedupKey,
+					SecretSHA16:         sha16,
+					Category:            cat,
+					Provider:            prov,
+					Origin:              origin,
+					VulnClass:           DeriveCanonicalVulnClass(f.VulnClass, f.Name, f.Summary),
+					ValueTier:           tier,
+					Liveness:            lv,
+					Stage:               lootStageForQualification(lv, qual),
+					Metric:              metric,
+					BillingTier:         billingTier,
+					ActualConcurrency:   valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
+					ActualRequest:       actualReq,
+					ActualResponse:      actualResp,
+					VerifiedBy:          verifiedBy,
+					AgentConvID:         agentConvID,
+					Target:              target,
+					SecretPlain:         secCopy.Secret,
+					SecretMasked:        secCopy.Secret,
+					SecretKind:          secCopy.SecretKind,
+					VerifyCmd:           vcmd,
+					VerifierKey:         vkey,
+					POECount:            poeCount,
+					FindingID:           f.ID,
+					TaskID:              f.TaskID,
+					FindingName:         truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
+					UpdatedAt:           f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+					Qualification:       qual,
+					QualificationReason: qualReason,
+					SealReason:          qualReason,
+					SpendCapacityUSD:    spendUSD,
+					SpendCapacityKnown:  spendKnown,
+					SpendEvidence:       spendEv,
+					ModelCallable:       modelCallable,
 				}
+				_ = qualDetail
 				mergeItem(item)
 			}
 			continue
@@ -1264,30 +1560,41 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		}
 
 		billingTier = sanitizeLootBillingTier(billingTier, origin)
+		runVerdict := runVerdictFor(f, run)
+		qual, qualReason, _, spendUSD, spendKnown, spendEv, modelCallable := effectiveLootQualification(
+			f, run, kv, lv, runVerdict, tier, cat, prov, origin, "", poeCount > 0 || f.PoELevel >= 3, poeCount,
+		)
 		item := LootFunnelItem{
-			DedupKey:          dedupKey,
-			Category:          cat,
-			Provider:          prov,
-			Origin:            origin,
-			VulnClass:         canonVuln,
-			ValueTier:         tier,
-			Liveness:          lv,
-			Stage:             lootStageForLiveness(lv),
-			Metric:            metric,
-			BillingTier:       billingTier,
-			ActualConcurrency: valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
-			ActualRequest:     actualReq,
-			ActualResponse:    actualResp,
-			VerifiedBy:        verifiedBy,
-			AgentConvID:       agentConvID,
-			Target:            target,
-			VerifyCmd:         vcmd,
-			VerifierKey:       vkey,
-			POECount:          poeCount,
-			FindingID:         f.ID,
-			TaskID:            f.TaskID,
-			FindingName:       truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
-			UpdatedAt:         f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			DedupKey:            dedupKey,
+			Category:            cat,
+			Provider:            prov,
+			Origin:              origin,
+			VulnClass:           canonVuln,
+			ValueTier:           tier,
+			Liveness:            lv,
+			Stage:               lootStageForQualification(lv, qual),
+			Metric:              metric,
+			BillingTier:         billingTier,
+			ActualConcurrency:   valueOrEmpty(kv, func(r *KeyVerificationRecord) string { return r.ActualConcurrency }),
+			ActualRequest:       actualReq,
+			ActualResponse:      actualResp,
+			VerifiedBy:          verifiedBy,
+			AgentConvID:         agentConvID,
+			Target:              target,
+			VerifyCmd:           vcmd,
+			VerifierKey:         vkey,
+			POECount:            poeCount,
+			FindingID:           f.ID,
+			TaskID:              f.TaskID,
+			FindingName:         truncateStr(firstNonEmptyLootStr(f.Name, f.VulnClass), 80),
+			UpdatedAt:           f.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+			Qualification:       qual,
+			QualificationReason: qualReason,
+			SealReason:          qualReason,
+			SpendCapacityUSD:    spendUSD,
+			SpendCapacityKnown:  spendKnown,
+			SpendEvidence:       spendEv,
+			ModelCallable:       modelCallable,
 		}
 		mergeItem(item)
 	}
@@ -1325,17 +1632,23 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		switch it.Liveness {
 		case "live":
 			summary.VerifiedLive++
-			summary.UsableTotal++
 		case "limited":
 			summary.VerifiedLimited++
-			summary.UsableTotal++
 		case "observed":
 			summary.Observed++
-			summary.UsableTotal++
 		case "revoked", "exhausted":
 			summary.RejectedDead++
 		default:
 			summary.Unverified++
+		}
+		if it.Stage == "usable" {
+			summary.UsableTotal++
+		}
+		switch strings.ToLower(strings.TrimSpace(it.Qualification)) {
+		case "qualified":
+			summary.Qualified++
+		case "sealed":
+			summary.Sealed++
 		}
 		if it.Category == FindingCatAILLMKeys && it.Origin == verifier.KeyOriginOfficial {
 			summary.OfficialKeys++
@@ -1363,25 +1676,23 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 		switch it.Liveness {
 		case "live":
 			cb.Live++
-			cb.Usable++
 			pb.Live++
-			pb.Usable++
 		case "limited":
 			cb.Limited++
-			cb.Usable++
 			pb.Limited++
-			pb.Usable++
 		case "observed":
 			cb.Observed++
-			cb.Usable++
 			pb.Observed++
-			pb.Usable++
 		case "revoked", "exhausted":
 			cb.Rejected++
 			pb.Rejected++
 		default:
 			cb.Unverified++
 			pb.Unverified++
+		}
+		if it.Stage == "usable" {
+			cb.Usable++
+			pb.Usable++
 		}
 
 		if filter.Category != "" && filter.Category != "all" && it.Category != filter.Category {
@@ -1410,6 +1721,14 @@ func (d *DB) BuildLootFunnel(filter LootFunnelFilter) (*LootFunnelResponse, erro
 			}
 		case "rejected":
 			if it.Stage != "rejected" {
+				continue
+			}
+		case "sealed":
+			if it.Stage != "sealed" && strings.ToLower(strings.TrimSpace(it.Qualification)) != "sealed" {
+				continue
+			}
+		case "qualified":
+			if strings.ToLower(strings.TrimSpace(it.Qualification)) != "qualified" {
 				continue
 			}
 		}
@@ -1518,6 +1837,12 @@ func verdictForLootLiveness(lv string) string {
 	default:
 		return "inconclusive"
 	}
+}
+
+// LookupKeyVerification returns the stored per-key verification record from a
+// finding's intel_meta, or nil when absent.
+func LookupKeyVerification(intelMeta map[string]any, keyID string) *KeyVerificationRecord {
+	return lookupKeyVerification(intelMeta, keyID)
 }
 
 func lookupKeyVerification(intelMeta map[string]any, keyID string) *KeyVerificationRecord {
@@ -1719,7 +2044,7 @@ func LooksMaskedSecretText(s string) bool {
 	return maskedAbbrevRe.MatchString(s)
 }
 
-var maskedAbbrevRe = regexp.MustCompile(`<[^<>\s]+(?:…|\.\.\.)[^<>\s]+>|\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[baprs]|AIza|ya29)[A-Za-z0-9_.-]*…[A-Za-z0-9_.-]+\b|\b[0-9a-fA-F]{6,}…[0-9a-fA-F]{2,}\b`)
+var maskedAbbrevRe = regexp.MustCompile(`<[^<>\s]+(?:…|\.\.\.)[^<>\s]+>|\b(?:sk|pk|rk|ghp|gho|ghs|ghu|ghr|github_pat|glpat|glrt|gldt|glcbt|gloas|xox[baprs]|xapp|AIza|ya29|AQ\.|ABSK|bedrock-api-key|gsk|hf_|api_org|xai|pplx|csk[-_]|nvapi|r8_|tvly|pcsk|LTAI|dop_v1|doo_v1|dor_v1|sntryu|sntrys|npm_|pypi-|SG\.|bce-v3)[A-Za-z0-9_./-]*…[A-Za-z0-9_./-]+\b|\b[0-9a-fA-F]{6,}…[0-9a-fA-F]{2,}\b`)
 
 // RecordLootKeyVerification atomically persists per-key verification metadata
 // into findings.intel_meta["key_verifications"][rec.KeyID], reconciles overall
@@ -1820,6 +2145,37 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 	rec.VerifierKey = strings.TrimSpace(rec.VerifierKey)
 	rec.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
 
+	// Multi-level qualification: deterministic from observed evidence only.
+	spendUSD, spendKnown, spendEv := rec.SpendCapacityUSD, rec.SpendCapacityKnown, rec.SpendEvidence
+	if !spendKnown {
+		spendUSD, spendKnown, spendEv = verifier.ExtractSpendCapacityUSD(nil, rec.BillingTier, rec.ModelsSummary, rec.ActualResponse, rec.ActualRequest)
+	}
+	if spendEv == "" {
+		spendEv = rec.SpendEvidence
+	}
+	modelCallable, modelEv := verifier.DeriveModelCallable(rec.ModelCallable, rec.ActualRequest, rec.ActualResponse)
+	if rec.ModelEvidence != "" {
+		modelEv = rec.ModelEvidence
+	}
+	if rec.Origin == verifier.KeyOriginCloudIAM && !verifier.IsAIModelCategory(rec.Category, rec.Provider, "") {
+		if strings.TrimSpace(rec.ActualRequest) != "" || rec.Liveness == "live" || rec.Liveness == "limited" {
+			modelCallable, modelEv = true, firstNonEmptyLootStr(modelEv, "not required")
+		}
+	}
+	qualRes := verifier.EvaluateCredentialQualification(rec.Liveness, rec.Origin, rec.Provider, rec.Category, rec.ValueTier, "", verdictForLootLiveness(rec.Liveness), spendUSD, spendKnown, spendEv, modelCallable, modelEv)
+	if rec.Origin == verifier.KeyOriginGateway || rec.Origin == verifier.KeyOriginAgentPlatform {
+		// Gateway/platform keys never count as official usable loot; seal them
+		// with a stable reason so the UI shows why they are excluded.
+		qualRes.Status = verifier.QualificationSealed
+		qualRes.Reason = "gateway_not_official"
+		qualRes.Reasons = append([]string{"gateway_not_official"}, qualRes.Reasons...)
+	}
+	rec.SpendCapacityUSD, rec.SpendCapacityKnown, rec.SpendEvidence = qualRes.SpendCapacityUSD, qualRes.SpendCapacityKnown, qualRes.SpendEvidence
+	rec.ModelCallable, rec.ModelEvidence = qualRes.ModelCallable, qualRes.ModelEvidence
+	rec.Qualification, rec.QualificationReason = qualRes.Status, qualRes.Reason
+	rec.ValidationLevels = qualRes.Levels
+	_ = json.Unmarshal(qualRes.DetailMap(), &rec.QualificationDetail)
+
 	meta := map[string]any{}
 	if curMetaRaw != "" {
 		_ = json.Unmarshal([]byte(curMetaRaw), &meta)
@@ -1841,6 +2197,9 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 	bestTierRank := -1
 	best := rec
 	anyUsable := false
+	anyQualified := false
+	anySealed := false
+	anyUnverified := false
 	allRejected := len(kvMap) > 0
 	for _, rawEntry := range kvMap {
 		eb, merr := json.Marshal(rawEntry)
@@ -1852,20 +2211,47 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 			continue
 		}
 		itemLv := normalizeAgentLiveness(itemRec.Liveness)
-		st := lootStageForLiveness(itemLv)
+		itemQual := strings.ToLower(strings.TrimSpace(itemRec.Qualification))
+		st := lootStageForQualification(itemLv, itemQual)
+		switch itemQual {
+		case "qualified":
+			anyQualified = true
+		case "sealed":
+			anySealed = true
+		case "unverified":
+			anyUnverified = true
+		}
 		if st == "usable" {
 			anyUsable = true
 		}
-		if st != "rejected" {
+		if itemLv != "revoked" && itemLv != "exhausted" {
 			allRejected = false
 		}
 		lr := livenessRank(itemLv)
 		tr := valueTierRank(itemRec.ValueTier)
-		if lr > bestRank || (lr == bestRank && tr > bestTierRank) {
+		qr := qualificationRank(itemQual)
+		br := qualificationRank(best.Qualification)
+		if lr > bestRank || (lr == bestRank && tr > bestTierRank) ||
+			(lr == bestRank && tr == bestTierRank && qr > br) {
 			bestRank = lr
 			bestTierRank = tr
 			best = itemRec
 		}
+	}
+	findingQual := verifier.QualificationUnverified
+	findingQualReason := ""
+	switch {
+	case anyQualified:
+		findingQual = verifier.QualificationQualified
+	case anyUsable:
+		findingQual = verifier.QualificationQualified
+	case anyUnverified && !anySealed:
+		findingQual = verifier.QualificationUnverified
+	case anySealed:
+		findingQual = verifier.QualificationSealed
+		findingQualReason = best.QualificationReason
+	case len(kvMap) > 0:
+		findingQual = verifier.QualificationUnverified
 	}
 
 	if best.BillingTier != "" {
@@ -1891,6 +2277,13 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 	if best.ValueTier != "" {
 		nextTier = best.ValueTier
 	}
+	qualDetailRaw := map[string]any{}
+	if len(best.QualificationDetail) > 0 {
+		qualDetailRaw = best.QualificationDetail
+	} else if d := (verifier.QualificationResult{Status: findingQual, Reason: findingQualReason, SpendCapacityUSD: best.SpendCapacityUSD, SpendCapacityKnown: best.SpendCapacityKnown, SpendEvidence: best.SpendEvidence, ModelCallable: best.ModelCallable, ModelEvidence: best.ModelEvidence, Levels: best.ValidationLevels}).DetailMap(); len(d) > 0 {
+		_ = json.Unmarshal(d, &qualDetailRaw)
+	}
+	qualDetailJSON, _ := json.Marshal(qualDetailRaw)
 	nextVerifier := curVerifierKey
 	if bp := firstNonEmptyLootStr(best.Provider, rec.Provider); bp != "" {
 		switch {
@@ -1911,7 +2304,7 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 		nextFunnelVerdict = "confirmed"
 		nextFunnelStage = 3
 		nextVerStatus = "verified"
-		if strings.EqualFold(curStatus, FindingPending) || strings.EqualFold(curStatus, FindingFalsePositive) {
+		if strings.EqualFold(curStatus, FindingPending) || strings.EqualFold(curStatus, FindingFalsePositive) || strings.EqualFold(curStatus, FindingSealed) {
 			nextStatus = FindingConfirmed
 		}
 	} else if allRejected {
@@ -1920,11 +2313,19 @@ FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(
 		if strings.EqualFold(curVerStatus, "unverified") {
 			nextVerStatus = "false_positive"
 		}
-		if strings.EqualFold(curStatus, FindingPending) {
+		if strings.EqualFold(curStatus, FindingPending) || strings.EqualFold(curStatus, FindingSealed) {
 			nextStatus = FindingFalsePositive
 		}
 	} else {
 		nextFunnelVerdict = verdictForLootLiveness(best.Liveness)
+		if findingQual == verifier.QualificationSealed {
+			// Live/limited but below the value bar: preserve as sealed instead of
+			// counting it as confirmed loot.
+			nextStatus = FindingSealed
+			if nextFunnelVerdict == "confirmed" {
+				nextFunnelStage = 2
+			}
+		}
 	}
 
 	if _, err := tx.Exec(`
@@ -1936,11 +2337,14 @@ UPDATE findings SET
     funnel_reason = $6,
     verifier_key = $7,
     value_tier = CASE WHEN $8 <> '' THEN $8 ELSE value_tier END,
+    qualification = $9,
+    qualification_reason = $10,
+    qualification_detail = $11::jsonb,
     verified_at = now()
 WHERE id = $1`,
 		findingID, string(metaBytes), nextCat, nextFunnelStage, nextFunnelVerdict,
 		firstNonEmptyLootStr(best.ModelsSummary, best.BillingTier, best.ActualRequest),
-		nextVerifier, nextTier,
+		nextVerifier, nextTier, findingQual, findingQualReason, string(qualDetailJSON),
 	); err != nil {
 		return nil, nil, err
 	}
@@ -1961,12 +2365,22 @@ WHERE id = $1`,
 		"billing_tier":          rec.BillingTier,
 		"actual_concurrency":    rec.ActualConcurrency,
 		"actual_request":        rec.ActualRequest,
+		"actual_response":       rec.ActualResponse,
 		"models_summary":        rec.ModelsSummary,
 		"verified_by":           rec.VerifiedBy,
 		"verified_secret_sha16": rec.KeyID,
 		"conversation_id":       rec.ConversationID,
 		"origin":                rec.Origin,
 		"verifier_key":          rec.VerifierKey,
+		"qualification":         rec.Qualification,
+		"qualification_reason":  rec.QualificationReason,
+		"qualification_detail":  rec.QualificationDetail,
+		"spend_capacity_usd":    rec.SpendCapacityUSD,
+		"spend_capacity_known":  rec.SpendCapacityKnown,
+		"spend_evidence":        rec.SpendEvidence,
+		"model_callable":        rec.ModelCallable,
+		"model_evidence":        rec.ModelEvidence,
+		"validation_levels":     rec.ValidationLevels,
 	})
 	reasonSummary := firstNonEmptyLootStr(
 		strings.Trim(strings.Join([]string{rec.BillingTier, rec.ActualConcurrency, rec.ModelsSummary}, " · "), " ·"),

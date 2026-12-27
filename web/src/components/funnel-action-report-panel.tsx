@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { snapshotLabel, useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { formatShortDateTime } from "@/lib/format";
 import { OUTPUT_LANGUAGE_OPTIONS, type ReportLanguageSetting } from "@/lib/output-languages";
 import {
   canLocalizeReport,
@@ -177,6 +178,16 @@ function FindingReports({ finding, onUpdated }: PanelProps) {
             {verdictLabel(finding.funnel_verdict)}
           </Badge>
           {finding.value_tier && <Badge variant="secondary">{finding.value_tier}</Badge>}
+          {finding.qualification && (
+            <Badge variant={finding.qualification === "qualified" ? "secondary" : "outline"}>
+              {finding.qualification === "qualified"
+                ? t("Qualified")
+                : finding.qualification === "sealed"
+                  ? t("Sealed")
+                  : t("Unverified")}
+              {finding.qualification_reason ? ` · ${finding.qualification_reason}` : ""}
+            </Badge>
+          )}
           {finding.verifier_key && <Badge variant="outline">{finding.verifier_key}</Badge>}
         </CardContent>
       </Card>
@@ -288,6 +299,7 @@ function FindingReports({ finding, onUpdated }: PanelProps) {
                   </Button>
                 </div>
               </div>
+              <ReportVersions report={rep} />
               <div className="max-h-64 min-w-0 overflow-auto rounded bg-muted/30 p-3 text-xs">
                 <Markdown text={rep.body_md} />
               </div>
@@ -295,6 +307,43 @@ function FindingReports({ finding, onUpdated }: PanelProps) {
           ))}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+export function ReportVersions({
+  report,
+}: {
+  report: Pick<ActionReport, "revision" | "status" | "updated_at" | "history">;
+}) {
+  return (
+    <div className="space-y-1 text-muted-foreground text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        {report.status === "archived" && <Badge variant="outline">{t("Archived")}</Badge>}
+        {report.revision && (
+          <span>
+            {t("Revision")} {report.revision}
+          </span>
+        )}
+        <time dateTime={report.updated_at}>{formatShortDateTime(report.updated_at, { year: true })}</time>
+      </div>
+      {report.history && report.history.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">
+            {t("Version history")} ({report.history.length})
+          </summary>
+          <ol className="mt-1 space-y-1 border-l pl-3">
+            {report.history.toReversed().map((entry) => (
+              <li key={entry.revision} className="flex flex-wrap gap-x-2">
+                <span className="font-medium text-foreground">
+                  v{entry.revision} · {entry.title}
+                </span>
+                <time dateTime={entry.updated_at}>{formatShortDateTime(entry.updated_at, { year: true })}</time>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </div>
   );
 }

@@ -64,6 +64,7 @@ const DISPOSITION_META: Record<ResultDisposition, { label: () => string; tone: T
   fixed: { label: () => t("Fixed"), tone: "green" },
   ignored: { label: () => t("Ignored"), tone: "slate" },
   duplicate: { label: () => t("Duplicate"), tone: "slate" },
+  sealed: { label: () => t("Sealed"), tone: "slate" },
 };
 
 const ACTIONS: { disposition: ResultDisposition; label: () => string }[] = [
@@ -74,6 +75,7 @@ const ACTIONS: { disposition: ResultDisposition; label: () => string }[] = [
   { disposition: "fixed", label: () => t("Mark fixed") },
   { disposition: "accepted", label: () => t("Accept") },
   { disposition: "rejected", label: () => t("Reject") },
+  { disposition: "sealed", label: () => t("Sealed") },
 ];
 
 const STATE_FILTERS: { value: "open" | "confirmed" | "reported" | "closed"; label: () => string }[] = [

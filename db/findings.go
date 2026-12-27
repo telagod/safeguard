@@ -53,6 +53,45 @@ type DBFinding struct {
 	VerifierKey         string
 	ValueTier           string
 	VerifiedAt          *time.Time
+	Qualification       string
+	QualificationReason string
+	QualificationDetail map[string]any
+	OccurrenceCount     int
+	FirstSeenAt         *time.Time
+	LastSeenAt          *time.Time
+	Sources             []FindingSource
+}
+
+// FindingSource is one normalized observation merged into a canonical finding
+// (same result_key). Repeated observations of the same source bump SeenCount /
+// LastSeenAt instead of creating a duplicate finding row.
+type FindingSource struct {
+	Key          string `json:"key,omitempty"`
+	TaskID       int64  `json:"task_id,omitempty"`
+	URL          string `json:"url,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Summary      string `json:"summary,omitempty"`
+	Severity     string `json:"severity,omitempty"`
+	EvidenceHash string `json:"evidence_hash,omitempty"`
+	SeenCount    int    `json:"seen_count,omitempty"`
+	FirstSeenAt  string `json:"first_seen_at,omitempty"`
+	LastSeenAt   string `json:"last_seen_at,omitempty"`
+}
+
+// Finding qualification states (findings.qualification).
+const (
+	QualificationUnverified = "unverified"
+	QualificationQualified  = "qualified"
+	QualificationSealed     = "sealed"
+)
+
+// ValidQualification reports whether q is a known qualification state.
+func ValidQualification(q string) bool {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case QualificationUnverified, QualificationQualified, QualificationSealed:
+		return true
+	}
+	return false
 }
 
 // Finding triage states (findings.status).
@@ -66,13 +105,14 @@ const (
 	FindingIgnored       = "ignored"        // Ignored
 	FindingDuplicate     = "duplicate"      // Duplicate
 	FindingRiskAccepted  = "risk_accepted"  // Risk accepted
+	FindingSealed        = "sealed"         // Sealed: below the validation/value bar, preserved but not counted
 )
 
 // ValidFindingStatus reports whether s is a known triage state.
 func ValidFindingStatus(s string) bool {
 	switch s {
 	case FindingPending, FindingInProgress, FindingConfirmed, FindingResolved, FindingFixed,
-		FindingFalsePositive, FindingIgnored, FindingDuplicate, FindingRiskAccepted:
+		FindingFalsePositive, FindingIgnored, FindingDuplicate, FindingRiskAccepted, FindingSealed:
 		return true
 	}
 	return false
@@ -168,7 +208,10 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.f
 	       f.counterevidence, f.confidence_rationale,
 	       COALESCE(f.funnel_stage, 0), COALESCE(f.funnel_verdict, 'unverified'), COALESCE(f.funnel_reason, ''),
 	       COALESCE(f.verifier_key, ''), COALESCE(f.value_tier, ''), f.verified_at,
- (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
+ (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
+	       COALESCE(f.qualification, 'unverified'), COALESCE(f.qualification_reason, ''),
+	       COALESCE(f.qualification_detail, '{}'::jsonb), COALESCE(f.occurrence_count, 1),
+	       f.first_seen_at, f.last_seen_at, COALESCE(f.sources, '[]'::jsonb)`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -180,26 +223,53 @@ func scanFindings(rows interface {
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON, intelJSON string
-		var verifiedAt sql.NullTime
+		var verifiedAt, firstSeen, lastSeen sql.NullTime
+		var qualDetailJSON, sourcesJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
-			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount); err != nil {
+			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount,
+			&f.Qualification, &f.QualificationReason, &qualDetailJSON, &f.OccurrenceCount, &firstSeen, &lastSeen, &sourcesJSON); err != nil {
 			return nil, err
 		}
-		if verifiedAt.Valid {
-			t := verifiedAt.Time
-			f.VerifiedAt = &t
-		}
-		if f.FindingCategory == "" {
-			f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
-		}
-		if intelJSON != "" {
-			_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
-		}
-		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		applyFindingScanExtras(f, verifiedAt, firstSeen, lastSeen, intelJSON, aidsJSON, qualDetailJSON, sourcesJSON)
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// applyFindingScanExtras fills the post-scan derived fields shared by every
+// finding row scanner.
+func applyFindingScanExtras(f *DBFinding, verifiedAt, firstSeen, lastSeen sql.NullTime, intelJSON, aidsJSON, qualDetailJSON, sourcesJSON string) {
+	if verifiedAt.Valid {
+		t := verifiedAt.Time
+		f.VerifiedAt = &t
+	}
+	if firstSeen.Valid {
+		t := firstSeen.Time
+		f.FirstSeenAt = &t
+	}
+	if lastSeen.Valid {
+		t := lastSeen.Time
+		f.LastSeenAt = &t
+	}
+	if f.Qualification == "" {
+		f.Qualification = QualificationUnverified
+	}
+	if f.FindingCategory == "" {
+		f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
+	}
+	if intelJSON != "" {
+		_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
+	}
+	if qualDetailJSON != "" && qualDetailJSON != "{}" {
+		_ = json.Unmarshal([]byte(qualDetailJSON), &f.QualificationDetail)
+	}
+	if aidsJSON != "" {
+		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	}
+	if sourcesJSON != "" && sourcesJSON != "[]" {
+		_ = json.Unmarshal([]byte(sourcesJSON), &f.Sources)
+	}
 }
 
 // ListFindings returns all findings (newest first), joined with task description.
@@ -231,6 +301,7 @@ type FindingFilter struct {
 	ReportState        string `json:"report_state"`        // none | submitted | accepted | rejected | duplicate
 	VerificationStatus string `json:"verification_status"` // verified | unverified | blocked | not_assessed | false_positive
 	FunnelVerdict      string `json:"funnel_verdict"`      // unverified | confirmed | rejected | inconclusive | error
+	Qualification      string `json:"qualification"`       // unverified | qualified | sealed
 	ValueTier          string `json:"value_tier"`          // P0 | P1 | P2 | P3
 	VulnClass          string `json:"vulnclass"`
 	FindingCategory    string `json:"finding_category"`
@@ -285,9 +356,10 @@ func (f FindingFilter) where() (string, []any) {
 		conds = append(conds, "f.deleted_at IS NULL")
 	}
 	if f.ExcludeNoise {
-		conds = append(conds, `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved')
+		conds = append(conds, `COALESCE(f.status,'pending') NOT IN ('false_positive','ignored','duplicate','fixed','resolved','sealed')
 			AND COALESCE(f.verification_status,'') <> 'false_positive'
-			AND COALESCE(f.funnel_verdict,'') <> 'rejected'`)
+			AND COALESCE(f.funnel_verdict,'') <> 'rejected'
+			AND COALESCE(f.qualification,'unverified') <> 'sealed'`)
 	}
 	add := func(col, val string) {
 		if val == "" {
@@ -301,6 +373,7 @@ func (f FindingFilter) where() (string, []any) {
 	add("report_state", f.ReportState)
 	add("verification_status", f.VerificationStatus)
 	add("funnel_verdict", f.FunnelVerdict)
+	add("qualification", f.Qualification)
 	add("value_tier", f.ValueTier)
 	add("vulnclass", f.VulnClass)
 	add("finding_category", f.FindingCategory)
@@ -694,25 +767,16 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	var out []*DBFinding
 	for rows.Next() {
 		f := &DBFinding{}
-		var aidsJSON, intelJSON string
-		var verifiedAt sql.NullTime
+		var aidsJSON, intelJSON, qualDetailJSON, sourcesJSON string
+		var verifiedAt, firstSeen, lastSeen sql.NullTime
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
-			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report); err != nil {
+			&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount,
+			&f.Qualification, &f.QualificationReason, &qualDetailJSON, &f.OccurrenceCount, &firstSeen, &lastSeen, &sourcesJSON, &f.Report); err != nil {
 			return nil, err
 		}
-		if verifiedAt.Valid {
-			t := verifiedAt.Time
-			f.VerifiedAt = &t
-		}
-		if f.FindingCategory == "" {
-			f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
-		}
-		if intelJSON != "" {
-			_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
-		}
-		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+		applyFindingScanExtras(f, verifiedAt, firstSeen, lastSeen, intelJSON, aidsJSON, qualDetailJSON, sourcesJSON)
 		out = append(out, f)
 	}
 	return out, rows.Err()
@@ -799,7 +863,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 		return nil, err
 	}
 
-	crows, err := d.Query(`SELECT COALESCE(NULLIF(f.finding_category,''), 'network_other'), COUNT(*)`+from+and+`COALESCE(f.status,'pending') NOT IN ('false_positive','duplicate','ignored') GROUP BY 1`, args...)
+	crows, err := d.Query(`SELECT COALESCE(NULLIF(f.finding_category,''), 'network_other'), COUNT(*)`+from+and+`COALESCE(f.status,'pending') NOT IN ('false_positive','duplicate','ignored','sealed') GROUP BY 1`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -879,8 +943,8 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 	f := &DBFinding{}
-	var aidsJSON, intelJSON string
-	var verifiedAt sql.NullTime
+	var aidsJSON, intelJSON, qualDetailJSON, sourcesJSON string
+	var verifiedAt, firstSeen, lastSeen sql.NullTime
 	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
@@ -888,24 +952,15 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.FindingCategory, &intelJSON, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.VerificationSource, &f.VerificationClaim, &f.VerificationEvidenceVersion, &f.VerificationRevision, &f.Counterevidence, &f.ConfidenceRationale,
-		&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount, &f.Report)
+		&f.FunnelStage, &f.FunnelVerdict, &f.FunnelReason, &f.VerifierKey, &f.ValueTier, &verifiedAt, &f.TrafficCount,
+		&f.Qualification, &f.QualificationReason, &qualDetailJSON, &f.OccurrenceCount, &firstSeen, &lastSeen, &sourcesJSON, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if verifiedAt.Valid {
-		t := verifiedAt.Time
-		f.VerifiedAt = &t
-	}
-	if f.FindingCategory == "" {
-		f.FindingCategory = DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)
-	}
-	if intelJSON != "" {
-		_ = json.Unmarshal([]byte(intelJSON), &f.IntelMeta)
-	}
-	_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
+	applyFindingScanExtras(f, verifiedAt, firstSeen, lastSeen, intelJSON, aidsJSON, qualDetailJSON, sourcesJSON)
 	return f, nil
 }
 
@@ -1401,6 +1456,8 @@ type FindingMeta struct {
 type FindingQuality struct {
 	FindingMeta
 
+	Qualification               string
+	QualificationReason         string
 	PoeLevel                    int
 	VerificationStatus          string
 	VerificationSource          string
@@ -1476,6 +1533,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		return out, nil
 	}
 	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+			COALESCE(qualification,'unverified'), COALESCE(qualification_reason,''),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''),COALESCE(verification_source,'legacy'),COALESCE(verification_claim,''),verification_evidence_version,COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1489,6 +1547,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var q FindingQuality
 		var aidsJSON string
 		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+			&q.Qualification, &q.QualificationReason,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.VerificationSource, &q.VerificationClaim, &q.VerificationEvidenceVersion, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err

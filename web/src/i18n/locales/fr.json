@@ -4196,5 +4196,16 @@
   "View report": "Voir le rapport",
   "Search results...": "Rechercher des résultats...",
   "Show closed": "Afficher les clos",
-  "Confirm goals and resume": "Confirmer les objectifs et reprendre"
+  "Confirm goals and resume": "Confirmer les objectifs et reprendre",
+  "Sealed": "Scellé",
+  "Qualified": "Qualifié",
+  "Sealed reason": "Raison du scellement",
+  "Qualification: {reason}": "Qualification : {reason}",
+  "Validation & Source Aggregation": "Validation et agrégation des sources",
+  "Occurrences": "Occurrences",
+  "Spend capacity": "Capacité de dépense",
+  "Model callable": "Modèle appelable",
+  "Sealed findings are preserved but excluded from usable loot and briefings.": "Les constats scellés sont conservés mais exclus du butin exploitable et des briefings.",
+  "Yes": "Oui",
+  "No": "Non"
 }

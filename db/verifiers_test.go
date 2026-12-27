@@ -116,7 +116,7 @@ steps:
 		ResponseStatus:  200,
 		ResponseExcerpt: `{"data":[]}`,
 		DurationMS:      42,
-		Metadata:        map[string]any{"models": 12},
+		Metadata:        map[string]any{"models": 12, "spend_capacity_usd": 25.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "chat 200"},
 	}, snapID)
 	if err != nil {
 		t.Fatalf("RecordVerificationOutcome confirmed: %v", err)

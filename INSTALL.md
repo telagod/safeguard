@@ -267,7 +267,7 @@ does not reset an existing password.
 ### The GHCR image cannot be pulled
 
 Check registry access and the selected tag. The GHCR Compose file defaults to
-`0.7.1`. Verify that the selected panel, runner, worker and proxy images implement
+`0.8.0`. Verify that the selected panel, runner, worker and proxy images implement
 the same protocol before starting. If a matching release cannot be verified,
 build the whole set from one checkout using [Option 2](#option-2-docker-compose-manual).
 

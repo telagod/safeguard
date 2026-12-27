@@ -4196,5 +4196,16 @@
   "View report": "Ver relatório",
   "Search results...": "Pesquisar resultados...",
   "Show closed": "Mostrar encerrados",
-  "Confirm goals and resume": "Confirmar metas e retomar"
+  "Confirm goals and resume": "Confirmar metas e retomar",
+  "Sealed": "Selado",
+  "Qualified": "Qualificado",
+  "Sealed reason": "Motivo do selamento",
+  "Qualification: {reason}": "Qualificação: {reason}",
+  "Validation & Source Aggregation": "Validação e agregação de fontes",
+  "Occurrences": "Ocorrências",
+  "Spend capacity": "Capacidade de gasto",
+  "Model callable": "Modelo chamável",
+  "Sealed findings are preserved but excluded from usable loot and briefings.": "Achados selados são preservados, mas excluídos do loot utilizável e dos briefings.",
+  "Yes": "Sim",
+  "No": "Não"
 }

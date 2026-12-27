@@ -52,7 +52,7 @@ func TestLootFunnelEndpoint(t *testing.T) {
 		ValueTier:   "P0",
 		Provider:    "aistudio",
 		Summary:     "Live AI Studio key",
-		Metadata:    map[string]any{"quota_note": "40 models · live"},
+		Metadata:    map[string]any{"quota_note": "40 models · live", "spend_capacity_usd": 40.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "generateContent 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +210,65 @@ func TestGetTaskBlackboardToolAndPermissions(t *testing.T) {
 	}
 	if !strings.Contains(flat, "OpenAI Live") || !strings.Contains(flat, "Check flagship models") || !strings.Contains(flat, `"has_password":true`) {
 		t.Fatalf("unexpected get_task_blackboard output: %s", flat)
+	}
+}
+
+func TestSealedLootDoesNotCreateCapabilityHandleOrBriefingLoot(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	m.traffic, err = traffic.Open(filepath.Join(m.dir, "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("sealed loot test", "gate", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() {
+		_, _ = m.pg.Exec(`DELETE FROM exploration_leads WHERE task_id=$1`, tid)
+		_, _ = m.pg.Exec(`DELETE FROM capability_handles WHERE task_id=$1`, tid)
+		_, _ = m.pg.Exec(`DELETE FROM verification_runs WHERE task_id=$1`, tid)
+		_, _ = m.pg.DeleteFindingsByTask(tid)
+		_ = m.pg.DeleteTask(tid)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+
+	const key = "sk-proj-SealedNoSpend1234567890AbCdEfGh"
+	fid, err := m.pg.AddFinding(tid, 0, "ai_key_leak", "Live key with unknown balance", "high",
+		"OpenAI key confirmed live but balance is not observable", "OPENAI_API_KEY="+key, "w-test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.persistVerificationOutcome(fid, tid, verifier.Outcome{
+		Matched: true, VerifierKey: "openai_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
+		Liveness: verifier.LivenessLive, ValueTier: "P0", Provider: "openai", Category: "ai-llm",
+		Summary: "Live OpenAI key", RequestSummary: "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		ResponseExcerpt: `{"choices":[{"message":{"content":"ok"}}]}`,
+		Metadata:        map[string]any{"model_callable": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := m.pg.GetFinding(fid)
+	if err != nil || f == nil || f.Qualification != db.QualificationSealed || f.Status != db.FindingSealed {
+		t.Fatalf("expected sealed finding, got %+v err=%v", f, err)
+	}
+	handles, err := m.pg.ListCapabilityHandlesByFinding(fid)
+	if err != nil || len(handles) != 0 {
+		t.Fatalf("sealed key must not create a capability handle, got %+v err=%v", handles, err)
+	}
+	leads, err := m.pg.ListExplorationLeads(tid, "open", 20)
+	if err != nil || len(leads) != 0 {
+		t.Fatalf("sealed key must not create a hunt lead, got %+v err=%v", leads, err)
+	}
+	loot := db.ExtractDeterministicLootLang([]*db.DBFinding{f}, map[int64]*db.VerificationRun{}, map[int64][]db.FindingTrafficBinding{}, "en")
+	if len(loot) != 0 {
+		t.Fatalf("sealed key must not appear in briefing loot, got %+v", loot)
 	}
 }

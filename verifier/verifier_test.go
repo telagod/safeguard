@@ -182,6 +182,303 @@ func TestGate1MultiSecretAndNewVendors(t *testing.T) {
 	}
 }
 
+func TestGate1ExtractsCloudBedrockAndGoogleCredentialFamilies(t *testing.T) {
+	absk := "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="
+	shortBedrock := "bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29tP1gtQW16LURhdGU9MjAyNjEyMjdUMDAwMDAwWiZYLUFtei1FeHBpcmVzPTM2MDAmWC1BbXotU2lnbmF0dXJlPTl4SzJtUDdxUjR2Tjh3WjNiWTZjVDFoSjVmRDBzRzJhTDlvWDdwTTRuUThyVDN2VzZ5QjFjRTVoSjBrRDJzRg=="
+	awsSecret := "wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8w"
+	awsSecret = awsSecret[:40]
+	awsSession := "IQoJb3JpZ2luX2VjEJr9xK2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM4nQ8rT3vW6yB1cE5"
+	raw := strings.Join([]string{
+		"AWS_BEARER_TOKEN_BEDROCK=" + absk,
+		"short=" + shortBedrock,
+		"AWS_ACCESS_KEY_ID=ASIAK9M3PQ7VR2NL8WZ3",
+		"AWS_SECRET_ACCESS_KEY=" + awsSecret,
+		"AWS_SESSION_TOKEN=" + awsSession,
+		"VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4",
+		"GOOGLE_API_KEY=AIzaB9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG2kL",
+		"GOOGLE_ACCESS_TOKEN=ya29.a0AfH6SMB9xK2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM4nQ8rT3vW6yB1cE5hJ0kD2sF",
+		"ALIBABA_ACCESS_KEY_ID=LTAI5t9K2mP7qR4vN8wZ3bY6",
+		"ALIBABA_ACCESS_KEY_SECRET=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0",
+		"NVIDIA_API_KEY=nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL",
+		"CEREBRAS_API_KEY=csk-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a",
+		"FIREWORKS_API_KEY=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM",
+		"SAMBANOVA_API_KEY=7pM4nQ8rT3vW6yB1cE5hJ0kD2sF9xK2mP7qR4vN8",
+		`{"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/x","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","credential_source":{"file":"/tmp/x"}}`,
+	}, "\n")
+
+	dec := EvaluateGate1(56, 1, 0, "cloud_credential_leak", "Cloud credential bundle", "Leaked cloud and AI SDK credentials", raw, "")
+	if !dec.Pass {
+		t.Fatalf("expected Gate1 pass, got %+v", dec)
+	}
+	all := append([]SecretCandidate{{
+		Secret: dec.Context.Secret, SecretKind: dec.Context.SecretKind, Secondary: dec.Context.Secondary,
+		SessionToken: dec.Context.SessionToken, Provider: dec.Context.Provider, Origin: dec.Context.Origin,
+	}}, dec.Context.ExtraSecrets...)
+	byKind := map[string][]SecretCandidate{}
+	for _, c := range all {
+		byKind[c.SecretKind] = append(byKind[c.SecretKind], c)
+	}
+	for _, want := range []string{"aws_bedrock_api_key", "aws_access_key", "vertex_express", "gemini", "google_access_token", "alibaba_access_key", "nvidia", "cerebras", "fireworks", "sambanova", "google_external_account"} {
+		if len(byKind[want]) == 0 {
+			t.Fatalf("expected extraction of %q, got kinds=%v", want, keysOfCandidateMap(byKind))
+		}
+	}
+	if got := byKind["aws_bedrock_api_key"]; len(got) < 2 {
+		t.Fatalf("expected both long-lived ABSK and short-lived bedrock-api-key, got %+v", got)
+	}
+	for _, c := range byKind["aws_bedrock_api_key"] {
+		if c.Provider != "aws_bedrock" || c.Origin != KeyOriginOfficial {
+			t.Fatalf("bedrock bearer key classification = %+v", c)
+		}
+	}
+	var paired *SecretCandidate
+	for i := range byKind["aws_access_key"] {
+		if strings.HasPrefix(byKind["aws_access_key"][i].Secret, "ASIA") {
+			paired = &byKind["aws_access_key"][i]
+		}
+	}
+	if paired == nil || paired.Secondary != awsSecret || paired.SessionToken != awsSession {
+		t.Fatalf("expected ASIA key paired with secret + session token, got %+v (secret=%q session=%q)", paired, awsSecret, awsSession)
+	}
+	if len(byKind["aws_secret_access_key"]) != 0 {
+		t.Fatalf("paired SecretAccessKey should be de-duplicated from standalone candidates, got %+v", byKind["aws_secret_access_key"])
+	}
+	var pairedAlibaba *SecretCandidate
+	for i := range byKind["alibaba_access_key"] {
+		if byKind["alibaba_access_key"][i].Secret == "LTAI5t9K2mP7qR4vN8wZ3bY6" {
+			pairedAlibaba = &byKind["alibaba_access_key"][i]
+		}
+	}
+	if pairedAlibaba == nil || pairedAlibaba.Secondary != "9K2mP7qR4vN8wZ3bY6cT1hJ5fD0" {
+		t.Fatalf("expected paired Alibaba AccessKey, got %+v", byKind["alibaba_access_key"])
+	}
+}
+
+func keysOfCandidateMap(m map[string][]SecretCandidate) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestGate1AzureTopLevelAuthKeyWithBedrockAndVertexTieBreakers(t *testing.T) {
+	// Bedrock context upgrades AWS IAM keys to aws_bedrock while keeping cloud_iam origin.
+	raw := "AWS_ACCESS_KEY_ID=AKIAK9M3pQ7vR2nL8wZ\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8x\nbedrock-runtime.us-east-1.amazonaws.com"
+	dec := EvaluateGate1(57, 1, 0, "cloud_iam_leak", "AWS key for Bedrock", "Bedrock runtime credentials", raw, "https://bedrock-runtime.us-east-1.amazonaws.com")
+	if !dec.Pass || dec.Context.Provider != "aws_bedrock" || dec.Context.Origin != KeyOriginCloudIAM {
+		t.Fatalf("expected aws_bedrock cloud_iam classification, got %+v", dec)
+	}
+	// Standalone SecretAccessKey is kept as an unverified cloud IAM candidate.
+	onlySecret := EvaluateGate1(58, 1, 0, "cloud_iam_leak", "AWS secret only", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8x", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8x", "")
+	if !onlySecret.Pass || onlySecret.Context.SecretKind != "aws_secret_access_key" || onlySecret.Context.Provider != "aws_iam" {
+		t.Fatalf("expected standalone aws_secret_access_key classification, got %+v", onlySecret)
+	}
+}
+
+func TestSelectBuiltinVerifierCoversNewCredentialFamilies(t *testing.T) {
+	cases := []struct {
+		name string
+		cand CandidateContext
+		want string
+	}{
+		{"vertex AQ key", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "vertex_ai_key"},
+		{"bedrock ABSK bearer", CandidateContext{Secret: "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="}, "bedrock_api_key"},
+		{"bedrock short-lived", CandidateContext{Secret: "bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29tP1gtQW16LURhdGU9MjAyNjEyMjdUMDAwMDAwWiZYLUFtei1FeHBpcmVzPTM2MDAmWC1BbXotU2lnbmF0dXJlPTl4SzJtUDdxUjR2Tjh3WjNiWTZjVDFoSjVmRDBzRzJhTDlvWDdwTTRuUThyVDN2VzZ5QjFjRTVoSjBrRDJzRg=="}, "bedrock_api_key"},
+		{"bedrock IAM key stays STS", CandidateContext{Secret: "AKIAK9M3pQ7vR2nL8wZ", RawText: "bedrock"}, "aws_sts_identity"},
+		{"google access token", CandidateContext{Secret: "ya29.a0AfH6SMB9xK2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM4nQ8rT3vW6yB1cE5hJ0kD2sF"}, "google_access_token"},
+		{"cerebras", CandidateContext{Secret: "csk-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a"}, "cerebras_key"},
+		{"nvidia", CandidateContext{Secret: "nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "nvidia_key"},
+		{"perplexity", CandidateContext{Secret: "pplx-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "perplexity_key"},
+		{"replicate", CandidateContext{Secret: "r8_9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9"}, "replicate_token"},
+		{"cloudflare", CandidateContext{Secret: "cf9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL", SecretKind: "cloudflare_token"}, "cloudflare_token"},
+		{"digitalocean", CandidateContext{Secret: "dop_v1_00000000000000000000000000000000"}, "digitalocean_token"},
+		{"alibaba access key", CandidateContext{Secret: "LTAI5t9K2mP7qR4vN8wZ3bY6"}, "alibaba_cloud_key"},
+		{"standalone aws secret key does not select STS", CandidateContext{Secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8x", SecretKind: "aws_secret_access_key"}, ""},
+		{"bedrock secret key does not select STS", CandidateContext{Secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCY9xK2mP7qR4vN8x", SecretKind: "aws_secret_access_key", RawText: "aws bedrock"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SelectBuiltinVerifier(tc.cand, nil); got != tc.want {
+				t.Fatalf("SelectBuiltinVerifier(%+v) = %q, want %q", tc.cand, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyVertexExpressKeyOutcomes(t *testing.T) {
+	const key = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		wantLive Liveness
+		wantTier string
+	}{
+		{"live", 200, LivenessLive, "P0"},
+		{"quota", 429, LivenessLimited, "P2"},
+		{"revoked", 401, LivenessRevoked, "P3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("x-goog-api-key") != key {
+					t.Errorf("missing x-goog-api-key header")
+				}
+				if !strings.Contains(r.URL.Path, "/v1/publishers/google/models/") || !strings.HasSuffix(r.URL.Path, ":generateContent") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status == 401 {
+					w.WriteHeader(401)
+					_, _ = w.Write([]byte(`{"error":{"code":401,"message":"API key not valid. Please pass a valid API key.","status":"UNAUTHENTICATED"}}`))
+					return
+				}
+				if tc.status == 429 {
+					w.WriteHeader(429)
+					_, _ = w.Write([]byte(`{"error":{"code":429,"message":"Resource exhausted"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
+			}))
+			defer srv.Close()
+			out := RunBuiltinVerifier(context.Background(), "vertex_ai_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+			if out.Provider != "vertex_ai" || out.Category != "ai-llm" || out.Liveness != tc.wantLive || out.ValueTier != tc.wantTier {
+				t.Fatalf("Vertex outcome = %+v, want live=%s tier=%s", out, tc.wantLive, tc.wantTier)
+			}
+		})
+	}
+}
+
+func TestVerifyBedrockBearerKeyOutcomes(t *testing.T) {
+	const key = "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="
+	t.Run("foundation models live", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				t.Errorf("missing bearer header")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"modelSummaries":[{"modelId":"anthropic.claude-3-5-sonnet"},{"modelId":"amazon.nova-pro-v1:0"}]}`))
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "bedrock_api_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Provider != "aws_bedrock" || out.Category != "ai-llm" || out.Liveness != LivenessLive || out.ValueTier != "P0" {
+			t.Fatalf("bedrock bearer outcome = %+v", out)
+		}
+		if out.Metadata["bedrock_models"] != 2 {
+			t.Fatalf("expected 2 bedrock models, got %+v", out.Metadata)
+		}
+	})
+	t.Run("runtime converse fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/foundation-models" {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"message":"AccessDeniedException"}`))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/converse") {
+				_, _ = w.Write([]byte(`{"output":{"message":{"content":[{"text":"ok"}]}}}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "bedrock_api_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Provider != "aws_bedrock" || out.Liveness != LivenessLive {
+			t.Fatalf("expected live bedrock via runtime converse, got %+v", out)
+		}
+	})
+	t.Run("invalid format revoked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"Message":"Invalid API Key format: Must start with pre-defined prefix"}`))
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "bedrock_api_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Provider != "aws_bedrock" || out.Liveness != LivenessRevoked {
+			t.Fatalf("expected revoked bedrock key, got %+v", out)
+		}
+	})
+}
+
+func TestVerifyNewCloudProvidersAndOpenAICompat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/tokeninfo":
+			if r.URL.Query().Get("access_token") == "" {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"expires_in":"3600","scope":"https://www.googleapis.com/auth/cloud-platform"}`))
+		case "/client/v4/user/tokens/verify":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"status":"active"}}`))
+		case "/v2/account":
+			_, _ = w.Write([]byte(`{"account":{"email":"ops@example.test","status":"active"}}`))
+		case "/v3/scopes":
+			_, _ = w.Write([]byte(`{"scopes":["mail.send"]}`))
+		case "/api/0/":
+			_, _ = w.Write([]byte(`{}`))
+		case "/-/whoami":
+			_, _ = w.Write([]byte(`{"username":"ci-bot"}`))
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"sonar"}]}`))
+		case "/chat/completions", "/v1/chat/completions", "/v1/openai/chat/completions", "/inference/v1/chat/completions", "/api/paas/v4/chat/completions", "/api/v3/chat/completions", "/v2/chat/completions":
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		case "/inference/v1/models", "/v1/openai/models", "/api/paas/v4/models", "/api/v3/models", "/v2/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"model-a"}]}`))
+		default:
+			w.WriteHeader(401)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		}
+	}))
+	defer srv.Close()
+
+	checkLive := func(name, key string, cand CandidateContext, wantProvider string) {
+		t.Helper()
+		cand.BaseURL = srv.URL
+		cand.Secret = key
+		out := RunBuiltinVerifier(context.Background(), key, cand, nil, true, false)
+		if out.Provider != wantProvider || out.Liveness != LivenessLive {
+			t.Fatalf("%s outcome = %+v, want provider=%s live", name, out, wantProvider)
+		}
+	}
+	checkLive("google_access_token", "google_access_token", CandidateContext{Secret: "ya29.a0AfH6SMB9xK2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL9oX7pM4nQ8rT3vW6yB1cE5hJ0kD2sF"}, "google_oauth")
+	checkLive("cloudflare_token", "cloudflare_token", CandidateContext{Secret: "cf9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "cloudflare")
+	checkLive("digitalocean_token", "digitalocean_token", CandidateContext{Secret: "dop_v1_00000000000000000000000000000000"}, "digitalocean")
+	checkLive("sendgrid_key", "sendgrid_key", CandidateContext{Secret: "SG.9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a.9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "sendgrid")
+	checkLive("sentry_token", "sentry_token", CandidateContext{Secret: "sntryu_00000000000000000000000000000000"}, "sentry")
+	checkLive("npm_token", "npm_token", CandidateContext{Secret: "npm_9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "npm")
+	checkLive("perplexity_key", "perplexity_key", CandidateContext{Secret: "pplx-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "perplexity")
+	checkLive("cerebras_key", "cerebras_key", CandidateContext{Secret: "csk-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a"}, "cerebras")
+	checkLive("nvidia_key", "nvidia_key", CandidateContext{Secret: "nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"}, "nvidia")
+}
+
+func TestVerifyAlibabaCloudAccessKeySTS(t *testing.T) {
+	const accessKey = "LTAI5t9K2mP7qR4vN8wZ3bY6"
+	const secret = "9K2mP7qR4vN8wZ3bY6cT1hJ5fD0"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("Action") != "GetCallerIdentity" || r.URL.Query().Get("AccessKeyId") != accessKey || r.URL.Query().Get("Signature") == "" {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"Code":"InvalidParameter"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"AccountId":"123456789012","Arn":"acs:ram::123456789012:root","RequestId":"req-1"}`))
+	}))
+	defer srv.Close()
+	out := RunBuiltinVerifier(context.Background(), "alibaba_cloud_key", CandidateContext{Secret: accessKey, Secondary: secret, BaseURL: srv.URL}, nil, true, false)
+	if out.Provider != "alibaba_cloud" || out.Category != "cloud-iam" || out.Liveness != LivenessLive {
+		t.Fatalf("alibaba Cloud outcome = %+v", out)
+	}
+	bad := RunBuiltinVerifier(context.Background(), "alibaba_cloud_key", CandidateContext{Secret: accessKey}, nil, true, false)
+	if bad.Liveness != LivenessUnverified || bad.Verdict == VerdictConfirmed {
+		t.Fatalf("expected unverified without companion secret, got %+v", bad)
+	}
+}
+
 func TestVerifyGeminiLiveVsQuotaLimitedAndMultiRetry(t *testing.T) {
 	liveKey := "AIzaSyLiveTokenHighEntropy1234567890AbCdEf"
 	limitedKey := "AIzaSyLimitedTokenHighEntropy987654321ZyXw"

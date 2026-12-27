@@ -329,7 +329,8 @@ func buildLootVerifierUserPrompt(item db.LootFunnelItem, finding *db.DBFinding) 
 		"2) Identify exact billing_tier ONLY from observed balance/credits/quota/rate-limit/metadata; leave billing_tier empty if not observed — never guess paid/free tier.\n"+
 		"3) If live, measure actual_concurrency safely via probe_loot_http (concurrency=3 then up to 5).\n"+
 		"4) Capture exact actual_request, actual_response, and verify_cmd.\n"+
-		"5) Call record_loot_verification with finding_id=%d and secret_sha16=%q.", item.FindingID, keyID)
+		"5) Qualification gate (strict): a key counts only when it is live, a real model call succeeded (model_callable=true with observed model_evidence), and remaining spend/credit capacity is clearly greater than $5 USD (pass spend_capacity_usd and spend_evidence from observed balance/credit fields). Otherwise it is sealed.\n"+
+		"6) Call record_loot_verification with finding_id=%d and secret_sha16=%q.", item.FindingID, keyID)
 	return b.String()
 }
 
@@ -552,6 +553,21 @@ func lootFunnelItemSummary(it *db.LootFunnelItem, includeSecretPlain bool) map[s
 	if strings.TrimSpace(it.UpdatedAt) != "" {
 		entry["updated_at"] = it.UpdatedAt
 	}
+	entry["qualification"] = firstNonEmptyStr(it.Qualification, "unverified")
+	if it.QualificationReason != "" {
+		entry["qualification_reason"] = it.QualificationReason
+	}
+	if it.SealReason != "" {
+		entry["seal_reason"] = it.SealReason
+	}
+	if it.SpendCapacityKnown {
+		entry["spend_capacity_usd"] = it.SpendCapacityUSD
+		entry["spend_capacity_known"] = true
+	}
+	if it.SpendEvidence != "" {
+		entry["spend_evidence"] = it.SpendEvidence
+	}
+	entry["model_callable"] = it.ModelCallable
 	for k, v := range map[string]string{
 		"billing_tier":       it.BillingTier,
 		"actual_concurrency": it.ActualConcurrency,
@@ -578,7 +594,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				"task_id":         map[string]any{"type": "integer", "description": "Optional task ID filter"},
 				"finding_id":      map[string]any{"type": "integer", "description": "Optional finding ID filter; defaults stage=all"},
 				"secret_sha16":    strParam("Optional 16-char secret SHA256 prefix to narrow to one key (with finding_id)"),
-				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable; all when finding_id is set)"},
+				"stage":           map[string]any{"type": "string", "enum": []string{"usable", "qualified", "sealed", "live", "unverified", "rejected", "all"}, "description": "Funnel stage filter (default usable; all when finding_id is set). usable = qualified only; sealed = evaluated but below the value bar"},
 				"category":        strParam("Optional category filter (e.g. ai_llm_keys, ai_llm_endpoints, cloud_iam_vcs, data_infra_unauth, web_app_vuln, network_other)"),
 				"provider":        strParam("Optional provider/vendor filter (e.g. openai, aistudio, claude, aws_bedrock, vertex_ai, litellm, new_api, dify)"),
 				"origin":          strParam("Optional key origin filter: official | gateway | agent_platform | cloud_iam | infrastructure | unknown"),
@@ -902,7 +918,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 			objSchema(map[string]any{
 				"finding_id":         map[string]any{"type": "integer", "description": "Finding ID"},
 				"secret_sha16":       strParam("16-char secret SHA256 prefix, or 'default'"),
-				"provider":           strParam("Normalized vendor key (aistudio|vertex_ai|claude|openai|azure_openai|aws_bedrock|openrouter|deepseek|groq|xai|huggingface|dashscope|aws_iam|gcp_iam|github|redis|...)"),
+				"provider":           strParam("Normalized vendor key (aistudio|vertex_ai|claude|openai|azure_openai|aws_bedrock|openrouter|deepseek|groq|xai|huggingface|dashscope|perplexity|fireworks|cerebras|nvidia|replicate|tavily|pinecone|aws_iam|gcp_iam|google_oauth|cloudflare|digitalocean|alibaba_cloud|github|gitlab|redis|...)"),
 				"category":           map[string]any{"type": "string", "enum": db.OrderedFindingCategories, "description": "Optional top-level category override"},
 				"liveness":           map[string]any{"type": "string", "enum": []string{"live", "limited", "observed", "exhausted", "revoked", "unreachable", "unverified"}, "description": "Observed liveness state"},
 				"value_tier":         map[string]any{"type": "string", "enum": []string{"P0", "P1", "P2", "P3"}, "description": "Assessed value tier"},
@@ -914,26 +930,34 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				"models_summary":     strParam("Accessible models/roles summary"),
 				"secret_plain":       strParam("Confirmed live secret for CapabilityHandle reuse"),
 				"target_scope":       strParam("Optional endpoint/domain scope"),
+				"spend_capacity_usd": map[string]any{"type": "number", "description": "Observed remaining spend/credit capacity in USD (e.g. OpenRouter limit_remaining or DeepSeek total_balance converted). Only from observed provider responses; omit if not observed."},
+				"spend_evidence":     strParam("The exact observed field/value proving spend capacity (e.g. limit_remaining=42.50, total_balance=120 CNY, max_budget-spend=80)"),
+				"model_callable":     map[string]any{"type": "boolean", "description": "True only when a real minimal inference request succeeded (chat/generateContent/converse/messages 200), not /models listing alone"},
+				"model_evidence":     strParam("Observed request/response proving the model call succeeded"),
 			}, "finding_id", "provider", "liveness", "value_tier", "billing_tier", "actual_concurrency", "actual_request"),
 			func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				if s.m == nil || s.m.pg == nil {
 					return actool.Errorf("database unavailable"), nil
 				}
 				var a struct {
-					FindingID         int64  `json:"finding_id"`
-					SecretSHA16       string `json:"secret_sha16"`
-					Provider          string `json:"provider"`
-					Category          string `json:"category"`
-					Liveness          string `json:"liveness"`
-					ValueTier         string `json:"value_tier"`
-					BillingTier       string `json:"billing_tier"`
-					ActualConcurrency string `json:"actual_concurrency"`
-					ActualRequest     string `json:"actual_request"`
-					ActualResponse    string `json:"actual_response"`
-					VerifyCmd         string `json:"verify_cmd"`
-					ModelsSummary     string `json:"models_summary"`
-					SecretPlain       string `json:"secret_plain"`
-					TargetScope       string `json:"target_scope"`
+					FindingID         int64    `json:"finding_id"`
+					SecretSHA16       string   `json:"secret_sha16"`
+					Provider          string   `json:"provider"`
+					Category          string   `json:"category"`
+					Liveness          string   `json:"liveness"`
+					ValueTier         string   `json:"value_tier"`
+					BillingTier       string   `json:"billing_tier"`
+					ActualConcurrency string   `json:"actual_concurrency"`
+					ActualRequest     string   `json:"actual_request"`
+					ActualResponse    string   `json:"actual_response"`
+					VerifyCmd         string   `json:"verify_cmd"`
+					ModelsSummary     string   `json:"models_summary"`
+					SecretPlain       string   `json:"secret_plain"`
+					TargetScope       string   `json:"target_scope"`
+					SpendCapacityUSD  *float64 `json:"spend_capacity_usd"`
+					SpendEvidence     string   `json:"spend_evidence"`
+					ModelCallable     *bool    `json:"model_callable"`
+					ModelEvidence     string   `json:"model_evidence"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf("invalid input: " + err.Error()), nil
@@ -956,6 +980,9 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 						existingFinding.Evidence, a.TargetScope, a.ActualRequest,
 					}, " "))
 					classHay = hay
+					// An unqualified input used to invoke its own 1-token chat
+					// probe; let it report model_callable from evidence without
+					// a second agent turn.
 					if strings.TrimSpace(a.SecretPlain) != "" {
 						cls := verifier.ClassifySecret(a.SecretPlain, "", a.TargetScope, hay)
 						if cls.Origin == verifier.KeyOriginGateway || cls.Origin == verifier.KeyOriginAgentPlatform {
@@ -999,6 +1026,15 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					ModelsSummary:     a.ModelsSummary,
 					VerifiedBy:        "agent",
 					ConversationID:    convID,
+					SpendEvidence:     strings.TrimSpace(a.SpendEvidence),
+					ModelEvidence:     strings.TrimSpace(a.ModelEvidence),
+				}
+				if a.SpendCapacityUSD != nil {
+					rec.SpendCapacityUSD = *a.SpendCapacityUSD
+					rec.SpendCapacityKnown = true
+				}
+				if a.ModelCallable != nil {
+					rec.ModelCallable = *a.ModelCallable
 				}
 				if nc, np, no := db.NormalizeLootProviderDetailed(rec.Provider, "", "", classHay); np != "" {
 					rec.Provider = np
@@ -1016,12 +1052,18 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
+				if persisted := db.LookupKeyVerification(updated.IntelMeta, rec.KeyID); persisted != nil {
+					rec = *persisted
+				} else {
+					rec.Qualification = updated.Qualification
+					rec.QualificationReason = updated.QualificationReason
+				}
 				effTaskID := int64(0)
 				if updated.TaskID != nil {
 					effTaskID = *updated.TaskID
 				}
 				var handleIDPtr *int64
-				if (rec.Liveness == "live" || rec.Liveness == "limited" || rec.Liveness == "observed") &&
+				if rec.Qualification == verifier.QualificationQualified &&
 					(strings.TrimSpace(a.SecretPlain) != "" || strings.TrimSpace(a.TargetScope) != "") {
 					var tidPtr *int64
 					if effTaskID > 0 {
@@ -1056,7 +1098,7 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 						handleIDPtr = &hid
 					}
 				}
-				if rec.Liveness == "live" || rec.Liveness == "limited" || rec.Liveness == "observed" {
+				if rec.Qualification == verifier.QualificationQualified {
 					if effTaskID > 0 {
 						if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
 							if mode := db.NormalizeEngagementMode(t.EngagementMode); mode == db.ModeHunt || mode == db.ModeDeepen {
@@ -1096,24 +1138,35 @@ func (s *Server) lootVerifierTools() []actool.CoreTool {
 					if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
 						t.Notify()
 					}
+				} else if rec.Qualification == verifier.QualificationSealed && effTaskID > 0 {
+					if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+						t.NotifyFinding(0, fmt.Sprintf("[Loot Sealed] finding #%d (%s/%s · %s): %s", updated.ID, rec.Provider, rec.ValueTier, firstNonEmptyStr(rec.QualificationReason, "below value bar"), firstNonEmptyStr(rec.BillingTier, rec.ActualRequest)))
+					}
 				}
 				if (rec.Origin == verifier.KeyOriginOfficial || rec.Origin == verifier.KeyOriginCloudIAM) &&
-					(rec.Liveness == "live" || rec.Liveness == "limited") && effTaskID > 0 {
+					rec.Qualification == verifier.QualificationQualified && effTaskID > 0 {
 					s.scheduleAutoBriefingSync(effTaskID)
 				}
 				s.onFindingIntelUpdated(effTaskID, a.FindingID)
 				return jsonResult(map[string]any{
-					"saved":              true,
-					"finding_id":         a.FindingID,
-					"secret_sha16":       rec.KeyID,
-					"provider":           rec.Provider,
-					"origin":             rec.Origin,
-					"category":           rec.Category,
-					"liveness":           updated.FunnelVerdict,
-					"value_tier":         updated.ValueTier,
-					"billing_tier":       rec.BillingTier,
-					"actual_concurrency": rec.ActualConcurrency,
-					"actual_request":     rec.ActualRequest,
+					"saved":                 true,
+					"finding_id":            a.FindingID,
+					"secret_sha16":          rec.KeyID,
+					"provider":              rec.Provider,
+					"origin":                rec.Origin,
+					"category":              rec.Category,
+					"liveness":              updated.FunnelVerdict,
+					"value_tier":            updated.ValueTier,
+					"billing_tier":          rec.BillingTier,
+					"actual_concurrency":    rec.ActualConcurrency,
+					"actual_request":        rec.ActualRequest,
+					"qualification":         rec.Qualification,
+					"qualification_reason":  rec.QualificationReason,
+					"spend_capacity_usd":    rec.SpendCapacityUSD,
+					"spend_capacity_known":  rec.SpendCapacityKnown,
+					"model_callable":        rec.ModelCallable,
+					"finding_qualification": updated.Qualification,
+					"finding_status":        updated.Status,
 				})
 			}),
 	}

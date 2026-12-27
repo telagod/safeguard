@@ -2063,7 +2063,7 @@ func deriveFindingName(summary string) string {
 }
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeTool("report_finding", "Record one confirmed result with verifiable proof (command output/logs; pass current intent_id in a task). Classify at report time: choose kind (credential|access|data|vulnerability) and pass only that kind's fields — credential: provider + secret (or the exact secret in evidence), origin if known; access: resource + privilege; data: resource + data_type + scope; vulnerability: vulnclass + severity + reproducible PoC. Call report_finding ONCE per kind + root cause: a duplicate report returns the existing finding_id/finding_node_id instead of creating a second row. Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
+	return writeTool("report_finding", "Record one confirmed result with verifiable proof (command output/logs; pass current intent_id in a task). Classify at report time: choose kind (credential|access|data|vulnerability) and pass only that kind's fields — credential: provider + secret (or the exact secret in evidence), origin if known; access: resource + privilege; data: resource + data_type + scope; vulnerability: vulnclass + severity + reproducible PoC. Call report_finding ONCE per kind + root cause: a duplicate report returns the existing finding_id/finding_node_id instead of creating a second row and merges the new observation (evidence, source, occurrence count) into that canonical finding. Returns finding_id (standalone ID) and finding_node_id (graph node ID). HTTP findings need matching bound traffic before prove_goal accepts them.", obj(map[string]any{
 		"vulnclass": str("canonical weakness class (MUST be one of the 23 built-in keys: ai_key_leak, ai_endpoint_exposure, cloud_iam_leak, credential_exposure, secrets_config_leak, unauth_access, auth_bypass, broken_access_control, idor, rce, sqli, ssrf, xss, csrf, cors, path_traversal, file_upload, xxe, open_redirect, storage_misconfig, info_disclosure, rate_limit_dos, misconfiguration). Never pass negative checks or process notes."), "name": str("weakness name"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
 		"kind":      map[string]any{"type": "string", "enum": []string{"credential", "access", "data", "vulnerability"}, "description": "Result kind, classified at report time. Omit only when vulnclass makes it unambiguous."},
 		"provider":  str("credential kind only: service/vendor/product the credential belongs to (e.g. openai, aws, elasticsearch)."),
@@ -2192,36 +2192,43 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if a.ForceRegister {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
 		} else if dupSource != "" {
+			agg := t.aggregateDuplicate(ctx, dup.FindingID, input)
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,
 				"dedup_source":                 dupSource,
 				"fingerprint":                  dup.Fingerprint,
 				"evidence_status":              "duplicate_not_registered",
-				"note": fmt.Sprintf("Result key (%s) matched already registered finding_id %d (exploration node %d), so no new finding was created. "+
-					"To extend that finding with new evidence, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
+				"aggregated":                   agg != nil,
+				"note": fmt.Sprintf("Same-source observation merged into existing finding_id %d (exploration node %d); no new finding row was created. "+
+					"New evidence, source references and occurrence count were appended to the canonical finding. "+
+					"To rewrite its report, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect or credential (different root cause), call report_finding again with force_register=true.",
-					dup.Fingerprint, dup.FindingID, dup.NodeID, dup.NodeID),
+					dup.FindingID, dup.NodeID, dup.NodeID),
 			}
+			attachAggregateResult(res, agg)
 			raw, _ := json.Marshal(res)
 			label := "key"
 			if dupSource == "fingerprint" {
 				label = "fingerprint"
 			}
-			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s %s) — not registered again\n%s", dup.FindingID, dup.NodeID, label, dup.Fingerprint, raw)), nil
+			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, %s %s) — merged as same-source observation\n%s", dup.FindingID, dup.NodeID, label, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
+			agg := t.aggregateDuplicate(ctx, ans.DuplicateOf, input)
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,
 				"duplicate_of_finding_node_id": ans.DuplicateOfNode,
 				"triage_confidence":            ans.Confidence,
 				"evidence_status":              "duplicate_not_registered",
-				"note": fmt.Sprintf("Triage matched this finding to already registered finding_id %d (exploration node %d), so no new finding was created. "+
-					"To extend that finding, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
+				"aggregated":                   agg != nil,
+				"note": fmt.Sprintf("Triage matched this finding to already registered finding_id %d (exploration node %d); the observation was merged into that canonical finding instead of creating a new row. "+
+					"To rewrite its report, call update_finding_report with finding_id=%d (it addresses the NODE id, not the findings-table id). "+
 					"If the new evidence is in fact a distinct defect (different endpoint, parameter or root cause), call report_finding again with force_register=true.",
 					ans.DuplicateOf, ans.DuplicateOfNode, ans.DuplicateOfNode),
 			}
+			attachAggregateResult(res, agg)
 			raw, _ := json.Marshal(res)
-			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — not registered again\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
+			return actool.Text(fmt.Sprintf("finding matched to existing finding_id %d (node %d, triage confidence %.2f) — merged as same-source observation\n%s", ans.DuplicateOf, ans.DuplicateOfNode, ans.Confidence, raw)), nil
 		}
 		var recorded *db.RecordedFinding
 		if t.findingRecorder != nil {
@@ -2272,6 +2279,34 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		raw, _ := json.Marshal(result)
 		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
 	})
+}
+
+// aggregateDuplicate merges a same-source observation into the canonical finding
+// so duplicate reports continuously update one record instead of creating a new
+// row or dropping the new evidence. Returns nil when the merge could not run.
+func (t *ToolSet) aggregateDuplicate(ctx context.Context, findingID int64, in db.RecordFindingInput) *db.AggregateObservationResult {
+	if t == nil || t.ts == nil || findingID <= 0 {
+		return nil
+	}
+	if in.TaskID <= 0 {
+		in.TaskID = t.taskID
+	}
+	agg, err := t.ts.AggregateFindingObservation(ctx, findingID, in)
+	if err != nil {
+		slog.Warn("[dedup] same-source aggregation skipped", "finding_id", findingID, "err", err)
+		return nil
+	}
+	return agg
+}
+
+func attachAggregateResult(res map[string]any, agg *db.AggregateObservationResult) {
+	if agg == nil {
+		return
+	}
+	res["occurrence_count"] = agg.OccurrenceCount
+	res["sources"] = agg.Sources
+	res["evidence_changed"] = agg.EvidenceChanged
+	res["reopened"] = agg.Reopened
 }
 
 // recordFact writes a general exploration RESULT/conclusion (not a weakness, not a

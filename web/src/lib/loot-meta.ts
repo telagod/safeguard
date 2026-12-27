@@ -130,3 +130,37 @@ export function lootOriginBadge(origin?: string) {
     }
   );
 }
+
+const QUALIFICATION_META = new Map<string, { label: () => string; badgeClass: string }>([
+  [
+    "qualified",
+    {
+      label: () => t("Qualified"),
+      badgeClass: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300",
+    },
+  ],
+  [
+    "sealed",
+    {
+      label: () => t("Sealed"),
+      badgeClass: "border-slate-500/40 bg-slate-500/10 text-slate-600 dark:text-slate-300",
+    },
+  ],
+  [
+    "unverified",
+    {
+      label: () => t("Unverified"),
+      badgeClass: "border-border bg-muted text-muted-foreground",
+    },
+  ],
+]);
+
+export function lootQualificationBadge(qualification?: string) {
+  const norm = (qualification ?? "").trim().toLowerCase();
+  return (
+    QUALIFICATION_META.get(norm) ?? {
+      label: () => norm || t("Unverified"),
+      badgeClass: "border-border bg-muted text-muted-foreground",
+    }
+  );
+}

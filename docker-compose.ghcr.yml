@@ -8,11 +8,10 @@
 # which the runner needs per task. Shared pool routing is opt-in (see .env.example).
 # A plain pull skips workers/proxy, and the first task then fails with "No such image".
 #
-# Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
-# explicit SAFEGUARD_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
-# SAFEGUARD_IMAGE_TAG=latest to opt back into floating images). The image carries the
-# built-in /app/skills; this file does not mount a host skills/ directory. To use
-# custom skills, copy them into a host directory and add
+# Set POSTGRES_PASSWORD in .env. The images default to 0.8.0. Set
+# SAFEGUARD_IMAGE_TAG to select another version or use latest to follow releases.
+# The image includes the built-in skills under /app/skills. To use custom
+# skills, copy them into a host directory and add
 # `- ./skills:/app/skills` to the safeguard volumes.
 # Log rotation for the long-running services: Docker's default json-file driver
 # keeps container logs without a size limit, so a chatty task can fill the disk
@@ -52,7 +51,7 @@ services:
     restart: unless-stopped
 
   safeguard:
-    image: ghcr.io/telagod/safeguard:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -122,7 +121,7 @@ services:
     restart: unless-stopped
 
   safeguard-runner:
-    image: ghcr.io/telagod/safeguard-runner:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard-runner:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     networks:
       - runner-net
     volumes:
@@ -136,8 +135,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_RUNNER_TOKEN:?Please set SAFEGUARD_RUNNER_TOKEN in .env}
-      SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_WORKER_IMAGE:-ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.7.1}}
-      SAFEGUARD_EGRESS_PROXY_IMAGE: ${SAFEGUARD_EGRESS_PROXY_IMAGE:-ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.7.1}}
+      SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_WORKER_IMAGE:-ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.8.0}}
+      SAFEGUARD_EGRESS_PROXY_IMAGE: ${SAFEGUARD_EGRESS_PROXY_IMAGE:-ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.8.0}}
       SAFEGUARD_DEPLOYMENT_ID: ${SAFEGUARD_DEPLOYMENT_ID:-}
       SAFEGUARD_RUN_ISOLATION: ${SAFEGUARD_RUN_ISOLATION:-required}
       SAFEGUARD_WORKSPACE_ROOT: /app/data/tasks
@@ -162,22 +161,22 @@ services:
   # Images the runner instantiates per task. They are pulled with
   # `docker compose -f docker-compose.ghcr.yml --profile build-only pull`.
   safeguard-worker:
-    image: ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard-worker:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     profiles: ["build-only"]
 
   # Optional full worker (bbot, Impacket, Hashcat/Hydra/John, Node/Playwright).
   # Pull with: docker compose -f docker-compose.ghcr.yml --profile worker-full pull
   # Then set SAFEGUARD_WORKER_IMAGE=ghcr.io/telagod/safeguard-worker-full:<tag>.
   safeguard-worker-full:
-    image: ghcr.io/telagod/safeguard-worker-full:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard-worker-full:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     profiles: ["worker-full"]
 
   safeguard-egress-proxy:
-    image: ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard-egress-proxy:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     profiles: ["build-only"]
 
   safeguard-egress-router:
-    image: ghcr.io/telagod/safeguard-egress-router:${SAFEGUARD_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/telagod/safeguard-egress-router:${SAFEGUARD_IMAGE_TAG:-0.8.0}
     profiles: ["egress-router"]
     networks:
       - egress-net

@@ -4196,5 +4196,16 @@
   "View report": "Raporu görüntüle",
   "Search results...": "Sonuçlarda ara...",
   "Show closed": "Kapatılanları göster",
-  "Confirm goals and resume": "Hedefleri onayla ve devam et"
+  "Confirm goals and resume": "Hedefleri onayla ve devam et",
+  "Sealed": "Mühürlendi",
+  "Qualified": "Nitelikli",
+  "Sealed reason": "Mühürleme nedeni",
+  "Qualification: {reason}": "Nitelik: {reason}",
+  "Validation & Source Aggregation": "Doğrulama ve kaynak birleştirme",
+  "Occurrences": "Görülme",
+  "Spend capacity": "Harcama kapasitesi",
+  "Model callable": "Model çağrılabilir",
+  "Sealed findings are preserved but excluded from usable loot and briefings.": "Mühürlenen bulgular korunur ancak kullanılabilir ganimet ve brifinglerden hariç tutulur.",
+  "Yes": "Evet",
+  "No": "Hayır"
 }

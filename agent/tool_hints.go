@@ -30,7 +30,7 @@ var toolHints = map[string]toolHint{
 		SkillNote: "load it for the evidence contract, confidence/source rules, and examples.",
 	},
 	"report_finding": {
-		Routing:   "Report one confirmed result (credential|access|data|vulnerability) classified at report time — pass only that kind's fields; call once per kind + root cause (duplicates return the existing id). Use record_fact for observations, update_finding_intel to enrich an existing finding, and update_finding_report to write its report.",
+		Routing:   "Report one confirmed result (credential|access|data|vulnerability) classified at report time — pass only that kind's fields; call once per kind + root cause (duplicates merge into the existing id as a same-source observation, bumping occurrence_count/sources). Use record_fact for observations, update_finding_intel to enrich an existing finding, and update_finding_report to write its report.",
 		Skill:     "finding-evidence",
 		SkillNote: "load it for the classification table, proof, traffic binding, and triage rules.",
 	},

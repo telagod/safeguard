@@ -67,10 +67,17 @@ func (d *DB) scopedBriefingFindings(in *BriefingInputs, taskID, companyID int64,
 	// Apply the requested IDs and scope in the same query. A company report
 	// cannot include material from a mixed-company finding. Only fall back to
 	// the task's company scope when no linked asset still exists.
-	rows, err := tx.Query(`SELECT f.id,(lower(trim(f.status)) IN ('false_positive','ignored','fixed')
- OR lower(f.funnel_verdict)='rejected')
+	// Keep the latest active observation per task, kind and stable result key.
+	// Rank inside the selection, before the size limit. Unkeyed or orphaned
+	// findings have no shared source identity and remain separate.
+	rows, err := tx.Query(`WITH scoped AS (
+ SELECT f.id, f.task_id, f.result_kind, NULLIF(btrim(f.result_key),'') AS result_key,
+        f.severity, f.created_at,
+        (lower(trim(f.status)) IN ('false_positive','ignored','fixed','resolved','duplicate','sealed')
+         OR f.report_state='duplicate' OR f.verification_status='false_positive'
+         OR lower(f.funnel_verdict)='rejected' OR lower(COALESCE(f.qualification,''))='sealed') AS excluded
  FROM findings f LEFT JOIN tasks t ON t.id=f.task_id
- WHERE ($1::bigint=0 OR f.task_id=$1) AND t.deleted_at IS NULL
+ WHERE ($1::bigint=0 OR f.task_id=$1) AND t.deleted_at IS NULL AND f.deleted_at IS NULL
  AND ($2::bigint=0 OR (
      (t.company_id IS NULL OR t.company_id=$2)
      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(f.asset_ids) a(id)
@@ -79,7 +86,13 @@ func (d *DB) scopedBriefingFindings(in *BriefingInputs, taskID, companyID int64,
       JOIN assets x ON x.id=a.id::bigint WHERE x.company_id=$2)
       OR EXISTS(SELECT 1 FROM task_scope s WHERE s.task_id=f.task_id AND s.kind='company' AND s.company_id=$2))
  ))
- AND ($3::bigint[] IS NULL OR f.id=ANY($3)) ORDER BY `+(FindingFilter{Sort: "severity"}).orderBy(), taskID, companyID, ids)
+ AND ($3::bigint[] IS NULL OR f.id=ANY($3))
+)
+SELECT f.id, f.excluded OR row_number() OVER (
+ PARTITION BY f.task_id, f.result_kind, f.result_key,
+              CASE WHEN f.task_id IS NULL OR f.result_key IS NULL THEN f.id END
+ ORDER BY f.excluded, f.created_at DESC, f.id DESC
+) > 1 FROM scoped f ORDER BY `+(FindingFilter{Sort: "severity"}).orderBy(), taskID, companyID, ids)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/telagod/safeguard/verifier"
 )
 
 // Machine-checked verification state of a finding (S1). Kept apart from
@@ -70,6 +73,70 @@ func recordVerificationTx(tx *sql.Tx, id int64, r verificationRecord) (bool, err
 	if current == VerificationFalsePositive && r.Source == "retest" {
 		apply = false
 	}
+	// The same multi-level qualification rule covers non-credential findings:
+	// a human/agent-verified reproducible finding (POE >= 3) with high value
+	// counts; a verified but low-value or unproven one is sealed. Rejected /
+	// false-positive rows keep their disposition but record the sealed flag.
+	var qualStatus, qualReason string
+	var qualDetail []byte = []byte("{}")
+	if apply {
+		var fcat, tier, funnel, curQual, curQualReason, curQualDetail string
+		if qerr := tx.QueryRow(`SELECT COALESCE(finding_category,''), COALESCE(value_tier,''), COALESCE(funnel_verdict,'unverified'),
+       COALESCE(qualification,'unverified'), COALESCE(qualification_reason,''), COALESCE(qualification_detail,'{}')::text
+FROM findings WHERE id=$1`, id).Scan(&fcat, &tier, &funnel, &curQual, &curQualReason, &curQualDetail); qerr != nil {
+			return false, qerr
+		}
+		// Credential findings already carry the full multi-level verdict computed
+		// from observed model-call/spend evidence (RecordVerificationOutcome /
+		// RecordLootKeyVerification); a plain report or retest must not overwrite
+		// it with the non-credential rule.
+		if verifier.IsCredentialCategory(fcat, "", "") {
+			if curQual == verifier.QualificationQualified || curQual == verifier.QualificationSealed {
+				qualStatus, qualReason, qualDetail = curQual, curQualReason, []byte(curQualDetail)
+			} else {
+				// A credential finding needs observed model-call and spend evidence;
+				// a plain report does not supply it, so the strict credential gate
+				// applies instead of the non-credential rule.
+				liveness := "unverified"
+				if r.Status == VerificationVerified {
+					liveness = "live"
+				}
+				q := verifier.EvaluateCredentialQualification(liveness, "", "", fcat, strings.ToUpper(strings.TrimSpace(tier)), "", "", 0, false, "", false, "")
+				qualStatus, qualReason, qualDetail = q.Status, q.Reason, q.DetailMap()
+				if qualStatus == verifier.QualificationSealed && r.Status == VerificationVerified && r.Claim != "fixed" {
+					switch strings.ToLower(strings.TrimSpace(r.Source)) {
+					case "report", "assessment", "verifier", "retest":
+						if _, err := tx.Exec(`UPDATE findings SET status=$2 WHERE id=$1 AND COALESCE(status,'pending') IN ('pending','in_progress','confirmed')`, id, FindingSealed); err != nil {
+							return false, err
+						}
+					}
+				}
+			}
+		} else {
+			poeForGate := 0
+			if r.POE != nil {
+				poeForGate = *r.POE
+			} else if r.Status == VerificationVerified {
+				poeForGate = 3
+			}
+			hasProof := r.Status == VerificationVerified || r.Source == "retest"
+			liveness := "observed"
+			if r.Status == VerificationVerified {
+				liveness = "live"
+			}
+			q := verifier.EvaluateVulnerabilityQualification(liveness, funnel, strings.ToUpper(strings.TrimSpace(tier)), r.Status, poeForGate, hasProof)
+			qualStatus, qualReason, qualDetail = q.Status, q.Reason, q.DetailMap()
+			// Sealing applies to verified-but-low-value findings (not retests marking fixed).
+			if qualStatus == verifier.QualificationSealed && r.Status == VerificationVerified && r.Claim != "fixed" {
+				switch strings.ToLower(strings.TrimSpace(r.Source)) {
+				case "report", "assessment", "verifier", "retest":
+					if _, err := tx.Exec(`UPDATE findings SET status=$2 WHERE id=$1 AND COALESCE(status,'pending') IN ('pending','in_progress','confirmed')`, id, FindingSealed); err != nil {
+						return false, err
+					}
+				}
+			}
+		}
+	}
 	var updated int64
 	err = tx.QueryRow(`UPDATE findings SET
         verification_history=COALESCE(verification_history,'[]'::jsonb) ||
@@ -86,8 +153,11 @@ func recordVerificationTx(tx *sql.Tx, id int64, r verificationRecord) (bool, err
         verification_status=CASE WHEN $9 THEN $4 ELSE verification_status END,
         verification_note=CASE WHEN $9 THEN $5 ELSE verification_note END,
         verification_evidence_version=CASE WHEN $9 THEN $6 ELSE verification_evidence_version END,
-        poe_level=CASE WHEN $9 THEN COALESCE($7,poe_level) ELSE poe_level END
-        WHERE id=$1 RETURNING id`, id, r.Source, r.Claim, r.Status, r.Note, r.EvidenceVersion, r.POE, r.Reference, apply).Scan(&updated)
+        poe_level=CASE WHEN $9 THEN COALESCE($7,poe_level) ELSE poe_level END,
+        qualification=CASE WHEN $9 AND $10 <> '' THEN $10 ELSE qualification END,
+        qualification_reason=CASE WHEN $9 AND $10 <> '' THEN $11 ELSE qualification_reason END,
+        qualification_detail=CASE WHEN $9 AND $10 <> '' THEN $12::jsonb ELSE qualification_detail END
+        WHERE id=$1 RETURNING id`, id, r.Source, r.Claim, r.Status, r.Note, r.EvidenceVersion, r.POE, r.Reference, apply, qualStatus, qualReason, string(qualDetail)).Scan(&updated)
 	return apply, err
 }
 

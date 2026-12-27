@@ -166,19 +166,28 @@ func TestPhase3SARIFActionReportsEvolutionDelegationAndRollback(t *testing.T) {
 	}
 	defer func(id int64) { _ = m.pg.DeleteActionReport(id) }(b1.ID)
 
+	if _, err := m.pg.AddFinding(tid, 0, "test", "Another finding", "low", "second observation", "", "test", nil); err != nil {
+		t.Fatal(err)
+	}
 	wGen2 := req(http.MethodPost, "/api/action-reports/generate", `{"task_id":`+task.ID+`,"use_llm":false}`)
 	if wGen2.Code != 201 {
 		t.Fatalf("POST /api/action-reports/generate v2 failed: %d %s", wGen2.Code, wGen2.Body.String())
 	}
 	var b2 db.ActionReport
 	_ = json.Unmarshal(wGen2.Body.Bytes(), &b2)
-	if b2.ID != b1.ID || b2.Revision != 2 || len(b2.History) != 1 || b2.Status != "unread" {
+	if b2.ID != b1.ID || b2.Revision != 2 || b2.FindingCount != b1.FindingCount+1 || len(b2.History) != 1 || b2.Status != "unread" {
 		t.Fatalf("expected v1->v2 living briefing update on same id, got: %+v", b2)
 	}
 
 	wPatch := req(http.MethodPatch, "/api/action-reports/"+strconv.FormatInt(b2.ID, 10)+"/status", `{"status":"read"}`)
 	if wPatch.Code != 200 || !strings.Contains(wPatch.Body.String(), `"status":"read"`) {
 		t.Fatalf("PATCH status failed: %d %s", wPatch.Code, wPatch.Body.String())
+	}
+	repeat := req(http.MethodPost, "/api/action-reports/generate", `{"task_id":`+task.ID+`,"use_llm":false}`)
+	var same db.ActionReport
+	if repeat.Code != 201 || json.Unmarshal(repeat.Body.Bytes(), &same) != nil ||
+		same.ID != b2.ID || same.Revision != b2.Revision || same.Status != "read" {
+		t.Fatalf("unchanged briefing was rewritten: id=%d revision=%d status=%s", same.ID, same.Revision, same.Status)
 	}
 
 	wCats := req(http.MethodGet, "/api/assets/categories", "")

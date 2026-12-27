@@ -381,6 +381,13 @@ type FindingDTO struct {
 	VerifierKey                 string                     `json:"verifier_key,omitempty"`
 	ValueTier                   string                     `json:"value_tier,omitempty"`
 	VerifiedAt                  string                     `json:"verified_at,omitempty"`
+	Qualification               string                     `json:"qualification,omitempty"`
+	QualificationReason         string                     `json:"qualification_reason,omitempty"`
+	QualificationDetail         map[string]any             `json:"qualification_detail,omitempty"`
+	OccurrenceCount             int                        `json:"occurrence_count,omitempty"`
+	FirstSeenAt                 string                     `json:"first_seen_at,omitempty"`
+	LastSeenAt                  string                     `json:"last_seen_at,omitempty"`
+	Sources                     []db.FindingSource         `json:"sources,omitempty"`
 
 	ID              string         `json:"id"`
 	FindingID       string         `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
@@ -539,6 +546,8 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		FunnelStage: f.FunnelStage, FunnelVerdict: f.FunnelVerdict, FunnelReason: f.FunnelReason,
 		VerifierKey: f.VerifierKey, ValueTier: f.ValueTier,
+		Qualification: f.Qualification, QualificationReason: f.QualificationReason, QualificationDetail: f.QualificationDetail,
+		OccurrenceCount: f.OccurrenceCount, Sources: f.Sources,
 		VulnClass:       f.VulnClass,
 		FindingCategory: firstNonEmptyStr(f.FindingCategory, db.DeriveFindingCategory(f.VulnClass, f.Name, f.Summary)),
 		IntelMeta:       f.IntelMeta,
@@ -561,6 +570,12 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 	}
 	if f.VerifiedAt != nil && !f.VerifiedAt.IsZero() {
 		d.VerifiedAt = rfc3339(*f.VerifiedAt)
+	}
+	if f.FirstSeenAt != nil && !f.FirstSeenAt.IsZero() {
+		d.FirstSeenAt = rfc3339(*f.FirstSeenAt)
+	}
+	if f.LastSeenAt != nil && !f.LastSeenAt.IsZero() {
+		d.LastSeenAt = rfc3339(*f.LastSeenAt)
 	}
 	return d
 }

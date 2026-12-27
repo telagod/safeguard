@@ -26,7 +26,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { priorityTierClass } from "@/lib/finding-taxonomy-meta";
-import { lootLivenessBadge, lootOriginBadge, normalizeLootTier } from "@/lib/loot-meta";
+import { lootLivenessBadge, lootOriginBadge, lootQualificationBadge, normalizeLootTier } from "@/lib/loot-meta";
 import { lootProviderMeta } from "@/lib/loot-providers";
 import type { Conversation, LootFunnelItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -196,6 +196,7 @@ export function FindingLootChatsPanel({
           {!loading &&
             lootItems.map((it) => {
               const lv = lootLivenessBadge(it.liveness);
+              const qm = lootQualificationBadge(it.qualification);
               const pmeta = lootProviderMeta(it.provider, it.category);
               let displayValue = it.target || it.finding_name;
               if (it.secret_plain) {
@@ -215,6 +216,19 @@ export function FindingLootChatsPanel({
                       </Badge>
                       <Badge variant="outline" className={cn("text-[10px]", lv.badgeClass)}>
                         {lv.label()}
+                      </Badge>
+                      <Badge
+                        variant="outline"
+                        className={cn("text-[10px]", qm.badgeClass)}
+                        title={
+                          it.seal_reason || it.qualification_reason
+                            ? t("Qualification: {reason}", {
+                                reason: it.seal_reason || it.qualification_reason || "",
+                              })
+                            : undefined
+                        }
+                      >
+                        {qm.label()}
                       </Badge>
                       <Badge variant="outline" className={cn("text-[10px]", pmeta.badgeClass)}>
                         {pmeta.label}
@@ -312,6 +326,11 @@ export function FindingLootChatsPanel({
                     </div>
                   </div>
 
+                  {it.seal_reason && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {t("Sealed reason")}: <span className="font-mono">{it.seal_reason}</span>
+                    </p>
+                  )}
                   {(billingText || it.actual_concurrency || it.actual_request) && (
                     <div className="grid gap-1.5 rounded-md bg-muted/30 px-2.5 py-1.5 text-[11px] sm:grid-cols-3">
                       <div className="flex min-w-0 items-center gap-1.5">

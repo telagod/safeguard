@@ -4196,5 +4196,16 @@
   "View report": "Xem báo cáo",
   "Search results...": "Tìm kiếm kết quả...",
   "Show closed": "Hiện các mục đã đóng",
-  "Confirm goals and resume": "Xác nhận mục tiêu và tiếp tục"
+  "Confirm goals and resume": "Xác nhận mục tiêu và tiếp tục",
+  "Sealed": "Đã niêm phong",
+  "Qualified": "Đạt chuẩn",
+  "Sealed reason": "Lý do niêm phong",
+  "Qualification: {reason}": "Điều kiện: {reason}",
+  "Validation & Source Aggregation": "Xác thực và gộp nguồn",
+  "Occurrences": "Số lần xuất hiện",
+  "Spend capacity": "Khả năng chi tiêu",
+  "Model callable": "Gọi được mô hình",
+  "Sealed findings are preserved but excluded from usable loot and briefings.": "Các phát hiện đã niêm phong được giữ lại nhưng bị loại khỏi loot khả dụng và bản tóm tắt.",
+  "Yes": "Có",
+  "No": "Không"
 }

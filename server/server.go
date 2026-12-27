@@ -444,6 +444,17 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if _, rerr := m.pg.RestoreMaskedSecretsOnce(); rerr != nil {
 			log.Printf("[secrets] plaintext restore warning: %v", rerr)
 		}
+		// One-time gate evaluation for findings that predate migration 0071.
+		// It runs after initVerificationFunnel and briefing reorg below? Keep it
+		// synchronous here so the first request sees the same sealed/qualified
+		// state as a fresh server.
+		backfillCtx := s.ctx
+		if backfillCtx == nil {
+			backfillCtx = context.Background()
+		}
+		if qerr := m.pg.BackfillFindingQualification(backfillCtx); qerr != nil {
+			log.Printf("[qualification] backfill warning: %v", qerr)
+		}
 		s.initVerificationFunnel()
 		s.reorganizeLivingBriefingsOnce()
 	}

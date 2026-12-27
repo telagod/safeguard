@@ -11,16 +11,18 @@ func TestActionReportAndBriefingI18n(t *testing.T) {
 	t.Cleanup(lang.Reset)
 
 	f := &DBFinding{
-		ID:            42,
-		VulnClass:     "api-key-leak",
-		Name:          "Exposed OpenAI Key",
-		Severity:      "high",
-		Status:        FindingConfirmed,
-		FunnelVerdict: "confirmed",
-		ValueTier:     "P0",
-		Summary:       "Found sk-proj-secret1234567890abcdef in JS bundle",
-		Evidence:      "https://api.example.test/app.js -> sk-proj-secret1234567890abcdef",
-		PoELevel:      3,
+		ID:                  42,
+		VulnClass:           "api-key-leak",
+		Name:                "Exposed OpenAI Key",
+		Severity:            "high",
+		Status:              FindingConfirmed,
+		FunnelVerdict:       "confirmed",
+		ValueTier:           "P0",
+		Summary:             "Found sk-proj-secret1234567890abcdef in JS bundle",
+		Evidence:            "https://api.example.test/app.js -> sk-proj-secret1234567890abcdef",
+		PoELevel:            3,
+		Qualification:       QualificationQualified,
+		QualificationReason: "",
 	}
 
 	enRep := BuildActionReportFromFindingLang(f, nil, nil, "blue_team", lang.EN)
@@ -87,6 +89,7 @@ func TestExtractDeterministicLootFiltersDeadAndLocalizesProof(t *testing.T) {
 		FunnelVerdict:      "confirmed",
 		VerificationStatus: "verified",
 		ValueTier:          "P1",
+		Qualification:      QualificationQualified,
 		Summary:            "Live free-tier Gemini key https://generativelanguage.googleapis.com/v1beta/models",
 		Evidence:           "AIzaSyK9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG",
 		VerificationNote:   "Live Google Gemini API key confirmed",

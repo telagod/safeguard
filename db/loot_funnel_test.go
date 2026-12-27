@@ -79,7 +79,7 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 		ValueTier:   "P0",
 		Provider:    "aistudio",
 		Summary:     "Live Google AI Studio key",
-		Metadata:    map[string]any{"quota_note": "38 models · live"},
+		Metadata:    map[string]any{"quota_note": "38 models · live", "spend_capacity_usd": 40.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "chat 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 		ValueTier:   "P0",
 		Provider:    "aws_bedrock",
 		Summary:     "Live AWS Bedrock access",
-		Metadata:    map[string]any{"quota_note": "Bedrock · 24 models"},
+		Metadata:    map[string]any{"quota_note": "Bedrock · 24 models", "spend_capacity_usd": 120.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "converse 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 		ValueTier:   "P0",
 		Provider:    "vertex_ai",
 		Summary:     "Live GCP Vertex AI SA",
-		Metadata:    map[string]any{"quota_note": "Vertex AI · vertex-prod"},
+		Metadata:    map[string]any{"quota_note": "Vertex AI · vertex-prod", "spend_capacity_usd": 300.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "generateContent 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +127,10 @@ func TestBuildLootFunnelClassificationDedupAndFiltering(t *testing.T) {
 		Metadata: map[string]any{
 			"quota_note":            "messages live",
 			"verified_secret_sha16": verifier.SecretSHA16(claudeKey),
+			"spend_capacity_usd":    60.0,
+			"spend_capacity_known":  true,
+			"model_callable":        true,
+			"model_evidence":        "messages 200",
 		},
 	}, ""); err != nil {
 		t.Fatal(err)
@@ -281,18 +285,21 @@ func TestRecordLootKeyVerificationPerKeyAnnotations(t *testing.T) {
 	}
 
 	updated1, err := d.RecordLootKeyVerification(fid, KeyVerificationRecord{
-		KeyID:             sha1,
-		Provider:          "openai",
-		Category:          FindingCatAILLMKeys,
-		Liveness:          "live",
-		ValueTier:         "P0",
-		BillingTier:       "Pay-as-you-go · Tier 2 (RPM=500)",
-		ActualConcurrency: "5/5 OK · avg 190ms",
-		ActualRequest:     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
-		ActualResponse:    "HTTP 200 · model=gpt-4o-mini · x-ratelimit-limit-requests=500",
-		VerifyCmd:         "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + k1 + "'",
-		ModelsSummary:     "gpt-4o + o3",
-		ConversationID:    77,
+		KeyID:              sha1,
+		Provider:           "openai",
+		Category:           FindingCatAILLMKeys,
+		Liveness:           "live",
+		ValueTier:          "P0",
+		BillingTier:        "Pay-as-you-go · Tier 2 (RPM=500)",
+		ActualConcurrency:  "5/5 OK · avg 190ms",
+		ActualRequest:      "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		ActualResponse:     "HTTP 200 · model=gpt-4o-mini · x-ratelimit-limit-requests=500",
+		VerifyCmd:          "curl -sS https://api.openai.com/v1/models -H 'Authorization: Bearer " + k1 + "'",
+		ModelsSummary:      "gpt-4o + o3",
+		ConversationID:     77,
+		SpendCapacityUSD:   50.0,
+		SpendCapacityKnown: true,
+		SpendEvidence:      "$50 credit",
 	})
 	if err != nil {
 		t.Fatalf("RecordLootKeyVerification(k1): %v", err)
@@ -397,7 +404,7 @@ func TestLootFunnelSeparatesOfficialKeysFromSelfHostedGateways(t *testing.T) {
 		VerifierKey: "gemini_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
 		Liveness: verifier.LivenessLive, ValueTier: "P0", Provider: "aistudio",
 		Summary: "Live Google AI Studio key", RequestSummary: "GET https://generativelanguage.googleapis.com/v1beta/models",
-		Metadata: map[string]any{"verified_secret_sha16": officialSHA, "quota_note": "38 models · live"},
+		Metadata: map[string]any{"verified_secret_sha16": officialSHA, "quota_note": "38 models · live", "spend_capacity_usd": 40.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "generateContent 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -39,6 +39,7 @@ func TestResultStateMappings(t *testing.T) {
 		{"false_positive", "none", ResultDispositionIgnored},
 		{"ignored", "none", ResultDispositionIgnored},
 		{"duplicate", "none", ResultDispositionDuplicate},
+		{"sealed", "none", ResultDispositionSealed},
 		{"risk_accepted", "none", ResultDispositionAccepted},
 	}
 	for _, c := range cases {
@@ -57,6 +58,7 @@ func TestResultStateMappings(t *testing.T) {
 		ResultDispositionFixed:     {FindingFixed, FindingReportNone},
 		ResultDispositionIgnored:   {FindingIgnored, FindingReportNone},
 		ResultDispositionDuplicate: {FindingDuplicate, FindingReportNone},
+		ResultDispositionSealed:    {FindingSealed, FindingReportNone},
 	} {
 		st, rs, ok := ResultDispositionToColumns(disp)
 		if !ok || st != want[0] || rs != want[1] {

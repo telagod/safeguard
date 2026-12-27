@@ -291,7 +291,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 		Category:          db.FindingCatAILLMKeys,
 		Liveness:          "live",
 		ValueTier:         "P0",
-		BillingTier:       "Pay-as-you-go · Tier 1 ($5 credit)",
+		BillingTier:       "Pay-as-you-go · Tier 1 ($25 credit)",
 		ActualConcurrency: "3/3 OK · avg 120ms",
 		ActualRequest:     "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
 	}); err != nil {
@@ -465,7 +465,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	}
 	mentionMap, _ := mentionData.(map[string]any)
 	mentionLoot, _ := mentionMap["loot_keys"].([]map[string]any)
-	if len(mentionLoot) != 1 || mentionLoot[0]["provider"] != "openai" || mentionLoot[0]["secret_sha16"] != sha1 || mentionLoot[0]["billing_tier"] != "Pay-as-you-go · Tier 1 ($5 credit)" {
+	if len(mentionLoot) != 1 || mentionLoot[0]["provider"] != "openai" || mentionLoot[0]["secret_sha16"] != sha1 || mentionLoot[0]["billing_tier"] != "Pay-as-you-go · Tier 1 ($25 credit)" {
 		t.Fatalf("unexpected loot_keys in finding mention: %+v", mentionMap["loot_keys"])
 	}
 	if mentionLoot[0]["secret_plain"] != key1 {
@@ -481,7 +481,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 	if !ok || len(lootKeys) != 1 {
 		t.Fatalf("expected capsule loot_keys with 1 item, got %+v", capsule["loot_keys"])
 	}
-	if lootKeys[0]["provider"] != "openai" || lootKeys[0]["billing_tier"] != "Pay-as-you-go · Tier 1 ($5 credit)" {
+	if lootKeys[0]["provider"] != "openai" || lootKeys[0]["billing_tier"] != "Pay-as-you-go · Tier 1 ($25 credit)" {
 		t.Fatalf("unexpected capsule loot item: %+v", lootKeys[0])
 	}
 
@@ -510,7 +510,7 @@ func TestLootChatLinkageToolsCapsuleAndVerifierConvLink(t *testing.T) {
 
 	// 5. The appendix for a key-scoped chat now also sees the capsule loot_keys section.
 	appendix, _ := s.buildFindingChatSystemAppendix(ctx, &db.Conversation{ID: conv.ID, FindingID: &fid, FindingContextKey: sha1})
-	if !strings.Contains(appendix, "\"loot_keys\"") || !strings.Contains(appendix, "Pay-as-you-go · Tier 1 ($5 credit)") {
+	if !strings.Contains(appendix, "\"loot_keys\"") || !strings.Contains(appendix, "Pay-as-you-go · Tier 1 ($25 credit)") {
 		t.Fatalf("appendix missing loot_keys section:\n%s", appendix)
 	}
 	if strings.Contains(appendix, "\n  \"finding_id\"") {

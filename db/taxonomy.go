@@ -341,11 +341,11 @@ func CanonicalVulnClassOrLower(raw string) string {
 func inferCanonicalVulnFromText(hay string) string {
 	h := strings.ToLower(hay)
 	switch {
-	case containsAnySub(h, "aizasy", "sk-proj-", "sk-ant-", "sk-or-", "gemini api", "openai api", "anthropic", "deepseek", "llm key", "ai key", "api_key_leak", "api-key-leak", "ai_key_leak", "openrouter", "groq", "mistral", "huggingface token", "hf_"):
+	case containsAnySub(h, "aizasy", "aiza", "sk-proj-", "sk-ant-", "sk-or-", "aq.", "vertex", "aiplatform", "aistudio", "ai studio", "bedrock", "absk", "bedrock-api-key", "gemini api", "openai api", "anthropic", "deepseek", "llm key", "ai key", "api_key_leak", "api-key-leak", "ai_key_leak", "openrouter", "groq", "mistral", "huggingface token", "hf_", "perplexity", "fireworks", "cerebras", "deepinfra", "sambanova", "nvidia nim"):
 		return VulnAIKeyLeak
 	case containsAnySub(h, "ollama", "vllm", "litellm", "open-webui", "one-api", "new-api", "dify", "fastgpt", "chat/completions", "11434", "ai_endpoint"):
 		return VulnAIEndpointExposure
-	case containsAnySub(h, "akia", "asia", "aws_secret", "service_account", "private_key_id", "gcp", "azure", "aliyun", "tencent cloud", "iam", "ghp_", "gho_", "github_pat_", "glpat-", "webhook", "slack token", "xoxb", "cloud_iam"):
+	case containsAnySub(h, "akia", "asia", "abia", "acca", "aws_secret", "service_account", "private_key_id", "gcp", "azure", "aliyun", "alibaba cloud", "digitalocean", "cloudflare", "tencent cloud", "iam", "ghp_", "gho_", "github_pat_", "glpat-", "glrt-", "gldt-", "webhook", "slack token", "xoxb", "cloud_iam", "ltai", "dop_v1_", "ya29", "google oauth"):
 		return VulnCloudIAMLeak
 	case containsAnySub(h, ".git/", "/.env", "js secret", "webpack", "sourcemap", ".npmrc", ".docker/config", "id_rsa", "private key", "config leak", "secrets_config"):
 		return VulnSecretsConfigLeak
@@ -391,8 +391,8 @@ func inferCanonicalVulnFromText(hay string) string {
 }
 
 var (
-	concreteAIKeyEvidenceRe    = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{12,}|aizasy[a-z0-9_-]{12,}|aq\.[a-z0-9_-]{12,}|gsk_[a-z0-9]{12,}|hf_[a-z0-9]{12,}|xai-[a-z0-9_-]{12,}|sk-or-v1-[a-z0-9]{12,})`)
-	concreteCloudKeyEvidenceRe = regexp.MustCompile(`(?i)(akia[0-9a-z]{12,}|asia[0-9a-z]{12,}|ghp_[a-z0-9]{12,}|github_pat_[a-z0-9_]{12,}|gho_[a-z0-9]{12,}|glpat-[a-z0-9_-]{12,}|xox[baprs]-[a-z0-9-]{12,}|sk_live_[a-z0-9]{12,}|rk_live_[a-z0-9]{12,})`)
+	concreteAIKeyEvidenceRe    = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{12,}|sk-or-v1-[a-z0-9]{12,}|aiza[a-z0-9_-]{12,}|aq\.[a-z0-9_-]{12,}|gsk_[a-z0-9]{12,}|hf_[a-z0-9]{12,}|api_org_[a-z0-9]{12,}|xai-[a-z0-9_-]{12,}|pplx-[a-z0-9]{12,}|csk[-_][a-z0-9_-]{12,}|nvapi-[a-z0-9_-]{12,}|r8_[a-z0-9]{12,}|tvly-[a-z0-9_-]{12,}|pcsk_[a-z0-9_-]{12,}|bce-v3/altak-[a-z0-9/_-]{12,}|absk[a-z0-9+/]{16,}|bedrock-api-key-[a-z0-9+/=]{16,}|ya29\.[a-z0-9._-]{16,})`)
+	concreteCloudKeyEvidenceRe = regexp.MustCompile(`(?i)(akia[0-9a-z]{12,}|asia[0-9a-z]{12,}|abia[0-9a-z]{12,}|acca[0-9a-z]{12,}|ghp_[a-z0-9]{12,}|github_pat_[a-z0-9_]{12,}|gho_[a-z0-9]{12,}|glpat-[a-z0-9_-]{12,}|glrt-[a-z0-9_-]{12,}|gldt-[a-z0-9_-]{12,}|xox[baprs]-[a-z0-9-]{12,}|xapp-[a-z0-9-]{12,}|sk_live_[a-z0-9]{12,}|rk_live_[a-z0-9]{12,}|sk_prod_[a-z0-9]{12,}|rk_prod_[a-z0-9]{12,}|ltai[0-9a-z]{12,}|dop_v1_[a-f0-9]{12,}|doo_v1_[a-f0-9]{12,}|dor_v1_[a-f0-9]{12,}|sg\.[a-z0-9_.-]{20,}|sntryu_[a-z0-9]{12,}|sntrys_[a-z0-9+/=_-]{20,}|npm_[a-z0-9]{20,}|pypi-ageichlwas5vcmc|glsa_[a-z0-9]{20,}|(?:cloudflare|cf)_api_(?:token|key)|digitalocean_(?:access_)?token|alibaba_cloud_access_key|aliyun_access_key|dd_api_key|twilio_(?:api_key|auth_token))`)
 	negatedAIKeyEvidenceRe     = regexp.MustCompile(`(?i)(未命中|未发现|未找到|无|没有|不含|不存在|排除|not\s+found|no\s+|none|zero|without)[^。\n]{0,24}(ai|llm|openai|gemini|claude|anthropic|api[_ -]?key)`)
 )
 

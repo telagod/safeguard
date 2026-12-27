@@ -308,8 +308,8 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 		t.Fatalf("expected high plaintext aws_access_key, got %+v", awsSig)
 	}
 	googleSig := find("secret_leak", "google_api_key", "response_body")
-	if googleSig == nil || googleSig.Severity != "info" {
-		t.Fatalf("expected info google_api_key, got %+v", googleSig)
+	if googleSig == nil || googleSig.Severity != "high" {
+		t.Fatalf("expected high google_api_key, got %+v", googleSig)
 	}
 	if find("secret_leak", "stripe_live_key", "response_body") == nil {
 		t.Fatal("expected stripe_live_key inside >128 KiB response body prefix to be detected")
@@ -915,6 +915,58 @@ func TestTrafficSignalsNoSecretLeakInErrorsSourceMapsAndPaths(t *testing.T) {
 		cacheDump.Write(b)
 	}
 	tr.sigCacheMu.Unlock()
+}
+
+func TestTrafficSignalsExpandedCredentialPatterns(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const (
+		bedrock      = "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="
+		shortBedrock = "bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29tP1gtQW16LURhdGU9MjAyNjEyMjdUMDAwMDAwWiZYLUFtei1FeHBpcmVzPTM2MDAmWC1BbXotU2lnbmF0dXJlPTl4SzJtUDdxUjR2Tjh3WjNiWTZjVDFoSjVmRDBzRzJhTDlvWDdwTTRuUThyVDN2VzZ5QjFjRTVoSjBrRDJzRg=="
+		vertex       = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
+		openai       = "sk-proj-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"
+		claude       = "sk-ant-api03-K9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG"
+		nvidia       = "nvapi-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"
+		cerebras     = "csk-9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2a"
+		google       = "AIzaB9mP4qR8wX2vN7bZ5cY1nT6hJ3fD0sG2kL"
+		cf           = "CLOUDFLARE_API_TOKEN=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"
+	)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method: "GET", URL: "https://app.example.test/leak.js", Status: 200,
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+		ResponseBody:    strings.Join([]string{bedrock, shortBedrock, vertex, openai, claude, nvidia, cerebras, google, cf}, "\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := tr.Signals(context.Background(), "app.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]PassiveSignal{}
+	for _, s := range rep.Signals {
+		if s.Kind == "secret_leak" {
+			got[s.Param] = s
+		}
+	}
+	for _, want := range []struct{ param, sev, value string }{
+		{"aws_bedrock_api_key", "high", bedrock},
+		{"aws_bedrock_short_lived_key", "high", shortBedrock},
+		{"vertex_api_key", "high", vertex},
+		{"openai_key", "high", openai},
+		{"anthropic_key", "high", claude},
+		{"nvidia_key", "high", nvidia},
+		{"cerebras_key", "high", cerebras},
+		{"google_api_key", "high", google},
+		{"cloudflare_token", "high", "9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL"},
+	} {
+		s, ok := got[want.param]
+		prefix := want.value
+		if len(prefix) > 80 {
+			prefix = prefix[:80]
+		}
+		if !ok || s.Severity != want.sev || !strings.Contains(s.Detail, prefix) {
+			t.Fatalf("missing/incorrect %s (want %s %q), got %+v", want.param, want.sev, want.value, s)
+		}
+	}
 }
 
 func TestTrafficSignalsDeleteHostConcurrentOverlapNoReintroduction(t *testing.T) {

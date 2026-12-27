@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { initialReportOptions, reportOptions, reportScope } from "@/lib/report-localization";
 
-import { FunnelActionReportPanel, LocalizationChoice } from "./funnel-action-report-panel.tsx";
+import { FunnelActionReportPanel, LocalizationChoice, ReportVersions } from "./funnel-action-report-panel.tsx";
 import { PlaintextNotice } from "./plaintext-notice.tsx";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -16,6 +16,26 @@ const noop = () => undefined;
 const en = { type: "language", value: "en" };
 const fr = { type: "language", value: "fr" };
 const consent = { type: "localize", value: true };
+
+test("report revisions show archive state and newest changes first without mutating the response", () => {
+  const updated_at = "2026-07-01T08:00:00Z";
+  const history = [
+    { revision: 1, title: "First", updated_at },
+    { revision: 2, title: "Second", updated_at },
+  ];
+  const report = { status: "archived", revision: 3, updated_at, history };
+  const page = renderToStaticMarkup(createElement(ReportVersions, { report }));
+  assert.ok(page.includes(t("Archived")));
+  assert.ok(page.includes(t("Version history")));
+  assert.ok(page.includes(`${t("Revision")} 3`));
+  assert.match(page, /v2 · Second.*v1 · First/);
+  assert.equal(history[0].revision, 1);
+  const initial = renderToStaticMarkup(
+    createElement(ReportVersions, { report: { ...report, status: "final", history: [] } }),
+  );
+  assert.ok(!initial.includes(t("Archived")));
+  assert.ok(!initial.includes("<details"));
+});
 
 test("one explicit choice is consumed at submission and cleared on audience, language or finding changes", () => {
   assert.equal(initialReportOptions.localize, false);

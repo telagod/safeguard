@@ -161,7 +161,9 @@ func (s *Server) triggerSingleLootVerify(ctx context.Context, req singleLootVeri
 				targetItem = it
 				break
 			}
-			targetItem = it
+			if targetItem.DedupKey == "surf:f"+strconv.FormatInt(f.ID, 10) {
+				targetItem = it
+			}
 		}
 	}
 
@@ -217,7 +219,7 @@ func (s *Server) triggerSweepLootVerify(req sweepLootVerifyRequest) (int, map[st
 		if candidates >= limit {
 			break
 		}
-		if !req.IncludeReverify && it.VerifiedBy == "agent" && it.ActualRequest != "" {
+		if !req.IncludeReverify && it.VerifiedBy == "agent" && it.ActualRequest != "" && it.Qualification != "sealed" {
 			continue
 		}
 		if (stage == "all" || stage == "") && !req.IncludeReverify && it.Stage == "rejected" {

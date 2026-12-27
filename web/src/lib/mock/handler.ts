@@ -3607,6 +3607,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         unverified: 0,
         rejected_dead: 0,
         with_poe: 0,
+        qualified: 0,
+        sealed: 0,
       },
       categories: [],
       items: [],

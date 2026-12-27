@@ -276,6 +276,9 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	// quote checks. Failed, stopped and inconclusive sessions remain history.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
 		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
+		// A "reproduced" retest proves the finding is still real; a "fixed"
+		// retest resolves it. Qualification for reproduced is derived from proof
+		// + value tier inside recordVerificationTx; fixed is resolved separately.
 		if _, err := recordVerificationTx(tx, findingID, verificationRecord{Source: "retest", Claim: verdict, Status: VerificationVerified, Note: note, Reference: id}); err != nil {
 			return err
 		}

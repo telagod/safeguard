@@ -498,6 +498,11 @@ var archiveDefaults = map[string]map[string]string{
 		"result_note":          `""`,
 		"result_tags":          `[]`,
 		"result_marked_by":     `""`,
+		"qualification":        `"unverified"`,
+		"qualification_reason": `""`,
+		"qualification_detail": `{}`,
+		"occurrence_count":     `1`,
+		"sources":              `[]`,
 	},
 }
 

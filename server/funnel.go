@@ -261,7 +261,7 @@ func buildLootVerificationCandidates(f *db.DBFinding, dec verifier.Gate1Decision
 		return nil
 	}
 	type rawSecret struct {
-		secret, kind, secondary, baseURL string
+		secret, kind, secondary, sessionToken, baseURL string
 	}
 	rawText := dec.Context.RawText
 	if strings.TrimSpace(rawText) == "" {
@@ -269,19 +269,19 @@ func buildLootVerificationCandidates(f *db.DBFinding, dec verifier.Gate1Decision
 	}
 	var raws []rawSecret
 	seen := map[string]bool{}
-	addRaw := func(secret, kind, secondary, baseURL string) {
+	addRaw := func(secret, kind, secondary, sessionToken, baseURL string) {
 		secret = strings.TrimSpace(secret)
 		if secret == "" || seen[secret] || len(raws) >= 12 {
 			return
 		}
 		seen[secret] = true
-		raws = append(raws, rawSecret{secret: secret, kind: kind, secondary: secondary, baseURL: baseURL})
+		raws = append(raws, rawSecret{secret: secret, kind: kind, secondary: secondary, sessionToken: sessionToken, baseURL: baseURL})
 	}
 	if strings.TrimSpace(dec.Context.Secret) != "" {
-		addRaw(dec.Context.Secret, dec.Context.SecretKind, dec.Context.Secondary, "")
+		addRaw(dec.Context.Secret, dec.Context.SecretKind, dec.Context.Secondary, dec.Context.SessionToken, "")
 	}
 	for _, ex := range dec.Context.ExtraSecrets {
-		addRaw(ex.Secret, ex.SecretKind, ex.Secondary, ex.BaseURL)
+		addRaw(ex.Secret, ex.SecretKind, ex.Secondary, ex.SessionToken, ex.BaseURL)
 	}
 	out := make([]lootVerificationCandidate, 0, len(raws))
 	for _, raw := range raws {
@@ -308,6 +308,7 @@ func buildLootVerificationCandidates(f *db.DBFinding, dec verifier.Gate1Decision
 		ctx.Provider = cls.Provider
 		ctx.Origin = cls.Origin
 		ctx.Secondary = raw.secondary
+		ctx.SessionToken = raw.sessionToken
 		ctx.BaseURL = baseURL
 		ctx.ExtraSecrets = nil
 		ctx.RawText = rawText
@@ -378,6 +379,11 @@ func (s *Server) persistCandidateVerification(f *db.DBFinding, taskID int64, c l
 	billingTier := ""
 	modelsSummary := ""
 	actualConcurrency := ""
+	spendUSD := 0.0
+	spendKnown := false
+	spendEvidence := ""
+	modelCallable := false
+	modelEvidence := ""
 	if out.Metadata != nil {
 		if bt, ok := out.Metadata["billing_tier"].(string); ok {
 			billingTier = strings.TrimSpace(bt)
@@ -392,6 +398,21 @@ func (s *Server) persistCandidateVerification(f *db.DBFinding, taskID int64, c l
 			if mc, ok := out.Metadata["model_count"].(float64); ok && mc > 0 {
 				modelsSummary = fmt.Sprintf("%d models", int(mc))
 			}
+		}
+		if v, ok := out.Metadata["spend_capacity_usd"].(float64); ok {
+			spendUSD = v
+		}
+		if v, ok := out.Metadata["spend_capacity_known"].(bool); ok {
+			spendKnown = v
+		}
+		if v, ok := out.Metadata["spend_evidence"].(string); ok {
+			spendEvidence = strings.TrimSpace(v)
+		}
+		if v, ok := out.Metadata["model_callable"].(bool); ok {
+			modelCallable = v
+		}
+		if v, ok := out.Metadata["model_evidence"].(string); ok {
+			modelEvidence = strings.TrimSpace(v)
 		}
 	}
 	rec := db.KeyVerificationRecord{
@@ -409,6 +430,11 @@ func (s *Server) persistCandidateVerification(f *db.DBFinding, taskID int64, c l
 		VerifiedBy:         "builtin",
 		VerifierKey:        strings.TrimSpace(out.VerifierKey),
 		EvidenceSnapshotID: snapID,
+		SpendCapacityUSD:   spendUSD,
+		SpendCapacityKnown: spendKnown,
+		SpendEvidence:      spendEvidence,
+		ModelCallable:      modelCallable,
+		ModelEvidence:      modelEvidence,
 	}
 	updated, run, err := s.m.pg.RecordLootKeyVerificationWithRun(f.ID, rec)
 	s.verifyPersistMu.Unlock()
@@ -416,6 +442,14 @@ func (s *Server) persistCandidateVerification(f *db.DBFinding, taskID int64, c l
 		return nil, err
 	}
 	if updated != nil {
+		// Use the persisted per-key record so the callback branches on this
+		// key's own qualification verdict, not a sibling key's finding-level one.
+		if persisted := db.LookupKeyVerification(updated.IntelMeta, rec.KeyID); persisted != nil {
+			rec = *persisted
+		} else {
+			rec.Qualification = updated.Qualification
+			rec.QualificationReason = updated.QualificationReason
+		}
 		s.onCandidateOutcomePersisted(updated, taskID, c, out, rec)
 	}
 	return run, nil
@@ -434,7 +468,15 @@ func (s *Server) onCandidateOutcomePersisted(f *db.DBFinding, taskID int64, c lo
 		targetURL = c.ctx.BaseURL
 	}
 	lv := strings.ToLower(strings.TrimSpace(rec.Liveness))
-	if f.FunnelVerdict == "confirmed" && (lv == "live" || lv == "limited" || lv == "observed") {
+	// Branch on this key's own qualification verdict: a finding with one
+	// qualified key and one sealed sibling must not create a handle/lead for
+	// the sealed key.
+	keyQualification := strings.ToLower(strings.TrimSpace(rec.Qualification))
+	qualified := keyQualification == verifier.QualificationQualified
+	if keyQualification == "" {
+		qualified = strings.EqualFold(strings.TrimSpace(f.Qualification), db.QualificationQualified)
+	}
+	if qualified && (lv == "live" || lv == "limited" || lv == "observed") {
 		var handleIDPtr *int64
 		if strings.TrimSpace(c.ctx.Secret) != "" || strings.TrimSpace(targetURL) != "" || strings.TrimSpace(c.ctx.BaseURL) != "" {
 			var tidPtr *int64
@@ -518,6 +560,18 @@ func (s *Server) onCandidateOutcomePersisted(f *db.DBFinding, taskID int64, c lo
 		}
 		return
 	}
+	if keyQualification == verifier.QualificationSealed && lv != "revoked" && lv != "exhausted" && effTaskID > 0 {
+		sealReason := firstNonEmptyStr(rec.QualificationReason, f.QualificationReason)
+		if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+			t.NotifyFinding(0, fmt.Sprintf("[Loot Sealed] finding #%d (%s/%s · %s): %s", f.ID, rec.Provider, rec.ValueTier, firstNonEmptyStr(sealReason, "below value bar"), firstNonEmptyStr(rec.BillingTier, rec.ActualRequest)))
+		}
+		// Sealed because observed spend/model evidence is missing: give the
+		// deeper loot_verifier one chance to look for balance endpoints or a
+		// real model probe before accepting the seal.
+		if rec.VerifiedBy == "builtin" && retryableSealReason(sealReason) {
+			s.maybeAutoEscalateLootVerifier(f, out)
+		}
+	}
 	if f.FunnelVerdict == "rejected" && effTaskID > 0 {
 		surface := firstNonEmptyStr(targetURL, c.ctx.BaseURL, f.Name)
 		if surface != "" {
@@ -548,7 +602,25 @@ func (s *Server) onFunnelOutcomePersisted(findingID, taskID int64, out verifier.
 		firstAssetID = f.AssetIDs[0]
 	}
 
+	qualifiedOutcome := strings.EqualFold(strings.TrimSpace(f.Qualification), db.QualificationQualified)
+	sealedOutcome := strings.EqualFold(strings.TrimSpace(f.Qualification), db.QualificationSealed)
 	switch {
+	case out.Verdict == verifier.VerdictConfirmed && !qualifiedOutcome:
+		// Live/reproducible but below the validation/value bar: preserve the
+		// record as sealed and do not create handles, leads or briefings for it.
+		if sealedOutcome && effTaskID > 0 {
+			if t, ok := s.m.Task(i64s(effTaskID)); ok && t != nil {
+				t.NotifyFinding(0, fmt.Sprintf("[Funnel Sealed] finding #%d (%s): %s", f.ID, out.VerifierKey, firstNonEmptyStr(f.QualificationReason, "below value bar")))
+			}
+		}
+		// Continue to auto-escalation only when the item is still unqualified or
+		// sealed for missing spend/model evidence so the agent verifier can look
+		// for it before the seal is final.
+		if !sealedOutcome || retryableSealReason(f.QualificationReason) {
+			s.maybeAutoEscalateLootVerifier(f, out)
+		}
+		return
+
 	case out.Verdict == verifier.VerdictConfirmed:
 		dec := verifier.EvaluateGate1(f.ID, effTaskID, firstAssetID, f.VulnClass, f.Name, f.Summary, f.Evidence, targetURL)
 		var handleIDPtr *int64
@@ -652,6 +724,16 @@ func (s *Server) onFunnelOutcomePersisted(findingID, taskID int64, out verifier.
 
 const maxAutoEscalateKeysPerFinding = 5
 
+// retryableSealReason reports whether a sealed item failed for missing
+// evidence that the deeper loot_verifier can still look for.
+func retryableSealReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case verifier.QualificationReasonSpendUnknown, verifier.QualificationReasonModelNotCallable:
+		return true
+	}
+	return false
+}
+
 func (s *Server) maybeAutoEscalateLootVerifier(f *db.DBFinding, out verifier.Outcome) int {
 	if s == nil || s.m == nil || s.m.pg == nil || s.lootVerify == nil || f == nil || out.Verdict == verifier.VerdictRejected {
 		return 0
@@ -695,11 +777,17 @@ func (s *Server) maybeAutoEscalateLootVerifier(f *db.DBFinding, out verifier.Out
 		switch out.Verdict {
 		case verifier.VerdictConfirmed:
 			// Deterministic builtin verification already proved liveness for this
-			// key; only escalate unverified/agent-less loot that still lacks proof.
-			if it.VerifiedBy == "builtin" && (it.Liveness == "live" || it.Liveness == "limited") {
+			// key; only escalate unverified/agent-less loot that still lacks proof
+			// (a sealed item was already evaluated and stays sealed unless the
+			// operator explicitly re-verifies it).
+			if strings.EqualFold(it.Qualification, "sealed") && !retryableSealReason(it.QualificationReason) {
 				continue
 			}
-			if isSecretOrEndpointCat(it.Category) && (len(resp.Items) >= 2 || strings.TrimSpace(it.BillingTier) == "" || strings.TrimSpace(it.ActualConcurrency) == "") {
+			if it.VerifiedBy == "builtin" && (it.Liveness == "live" || it.Liveness == "limited") &&
+				it.Qualification != "sealed" {
+				continue
+			}
+			if isSecretOrEndpointCat(it.Category) && (it.Qualification != "qualified" || len(resp.Items) >= 2 || strings.TrimSpace(it.BillingTier) == "" || strings.TrimSpace(it.ActualConcurrency) == "") {
 				shouldEscalate = true
 			}
 		case verifier.VerdictInconclusive:
@@ -788,7 +876,9 @@ func (s *Server) triggerReporterForDelivery(findingID, taskID int64, triggerReas
 	if err != nil || f == nil {
 		return
 	}
-	if strings.TrimSpace(f.Report) != "" || f.FunnelVerdict == "rejected" {
+	if strings.TrimSpace(f.Report) != "" || f.FunnelVerdict == "rejected" ||
+		strings.EqualFold(strings.TrimSpace(f.Status), db.FindingSealed) ||
+		strings.EqualFold(strings.TrimSpace(f.Qualification), db.QualificationSealed) {
 		return
 	}
 	if convs, err := s.m.pg.ListFindingConversations(findingID, 50); err == nil {
@@ -1293,13 +1383,14 @@ func (s *Server) testVerifierHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	key := strings.ToLower(strings.TrimSpace(r.PathValue("key")))
 	var req struct {
-		TargetURL string `json:"target_url"`
-		Secret    string `json:"secret"`
-		Secondary string `json:"secondary"`
-		VulnType  string `json:"vuln_type"`
-		Title     string `json:"title"`
-		Summary   string `json:"summary"`
-		YAMLBody  string `json:"yaml_body"`
+		TargetURL    string `json:"target_url"`
+		Secret       string `json:"secret"`
+		Secondary    string `json:"secondary"`
+		SessionToken string `json:"session_token"`
+		VulnType     string `json:"vuln_type"`
+		Title        string `json:"title"`
+		Summary      string `json:"summary"`
+		YAMLBody     string `json:"yaml_body"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "invalid JSON: "+err.Error())
@@ -1325,6 +1416,9 @@ func (s *Server) testVerifierHandler(w http.ResponseWriter, r *http.Request) {
 	if req.Secondary != "" && cand.Secondary == "" {
 		cand.Secondary = req.Secondary
 	}
+	if req.SessionToken != "" && cand.SessionToken == "" {
+		cand.SessionToken = req.SessionToken
+	}
 	if req.TargetURL != "" && cand.BaseURL == "" {
 		cand.BaseURL = strings.TrimRight(req.TargetURL, "/")
 	}
@@ -1349,21 +1443,23 @@ func firstNonEmptyStr(vals ...string) string {
 func (s *Server) toolRunVerifier() actool.CoreTool {
 	desc := "Run the V2 deterministic verification funnel against an existing finding_id (persisting POE traffic and funnel verdict) or perform a non-destructive dry-run against a candidate secret or URL."
 	schema := objSchema(map[string]any{
-		"finding_id":   map[string]any{"type": "integer", "description": "Existing finding ID to verify and update in PostgreSQL"},
-		"verifier_key": strParam("Optional verifier key override (e.g. openai_key, github_pat, aws_sts_identity, spring_actuator_env)"),
-		"target_url":   strParam("Target URL for ad-hoc verification when finding_id is omitted"),
-		"secret":       strParam("Candidate credential/token for ad-hoc secret liveness probe"),
-		"secondary":    strParam("Optional secondary credential component (e.g. AWS SecretAccessKey)"),
-		"summary":      strParam("Context summary for ad-hoc dry-run"),
+		"finding_id":    map[string]any{"type": "integer", "description": "Existing finding ID to verify and update in PostgreSQL"},
+		"verifier_key":  strParam("Optional verifier key override (e.g. openai_key, github_pat, aws_sts_identity, spring_actuator_env)"),
+		"target_url":    strParam("Target URL for ad-hoc verification when finding_id is omitted"),
+		"secret":        strParam("Candidate credential/token for ad-hoc secret liveness probe"),
+		"secondary":     strParam("Optional secondary credential component (e.g. AWS SecretAccessKey or Alibaba AccessKeySecret)"),
+		"session_token": strParam("Optional AWS STS session token (X-Amz-Security-Token) for temporary ASIA keys"),
+		"summary":       strParam("Context summary for ad-hoc dry-run"),
 	})
 	return roTool("run_verifier", desc, schema, func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
 		var in struct {
-			FindingID   int64  `json:"finding_id"`
-			VerifierKey string `json:"verifier_key"`
-			TargetURL   string `json:"target_url"`
-			Secret      string `json:"secret"`
-			Secondary   string `json:"secondary"`
-			Summary     string `json:"summary"`
+			FindingID    int64  `json:"finding_id"`
+			VerifierKey  string `json:"verifier_key"`
+			TargetURL    string `json:"target_url"`
+			Secret       string `json:"secret"`
+			Secondary    string `json:"secondary"`
+			SessionToken string `json:"session_token"`
+			Summary      string `json:"summary"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return actool.Errorf("invalid arguments: " + err.Error()), nil
@@ -1409,6 +1505,9 @@ func (s *Server) toolRunVerifier() actool.CoreTool {
 		}
 		if in.Secondary != "" && cand.Secondary == "" {
 			cand.Secondary = in.Secondary
+		}
+		if in.SessionToken != "" && cand.SessionToken == "" {
+			cand.SessionToken = in.SessionToken
 		}
 		if in.TargetURL != "" && cand.BaseURL == "" {
 			cand.BaseURL = strings.TrimRight(in.TargetURL, "/")

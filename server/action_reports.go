@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,16 +139,14 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	var bindings []db.FindingTrafficBinding
-	_ = pg.WithEvidenceTx(r.Context(), func(tx *sql.Tx) error {
-		if ft, ferr := db.FindingTrafficTx(tx, fid); ferr == nil && ft != nil {
-			bindings = ft.Bindings
-		}
-		return nil
-	})
-	var latestRun *db.VerificationRun
-	if runs, rerr := pg.ListVerificationRuns(0, fid, "", 1); rerr == nil && len(runs) > 0 {
-		latestRun = runs[0]
+	bindings, latestRun, err := pg.ActionReportEvidence(r.Context(), f)
+	if errors.Is(err, db.ErrBriefingScope) {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
 
 	built := db.BuildActionReportFromFindingLang(f, bindings, latestRun, req.Audience, repLang)
@@ -166,7 +163,7 @@ func (s *Server) generateFindingActionReportHandler(w http.ResponseWriter, r *ht
 			}
 		}
 	}
-	created, err := pg.CreateActionReport(built)
+	created, err := pg.UpsertLivingActionReportLang(built, repLang)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -392,7 +389,7 @@ func livingBriefingSystemPrompt(langCode string) string {
 	label := lang.PromptName(langCode)
 	return `You are the "Safeguard Practical Loot & Plain-Language Briefing Officer". The user has just completed or retested a security assessment round, and you must report [Usable Loot + Plain-Language Conclusions] directly.
 Strict rules:
-1. Lead with funnel-verified official loot ONLY. The input det_loot already passed classification/verification; keep exactly those loot items (never add items, never include self-hosted gateway / agent-platform keys such as LiteLLM, One-API, New-API, Dify, Open WebUI, Ollama, vLLM, Flowise, n8n, Langflow, AgentGoat, or other relay/agent platforms), revoked/exhausted keys, dead candidates, invalid candidates, or pure negative conclusions.
+1. Lead with funnel-verified official loot ONLY. The input det_loot already passed classification, live model-call and spend-capacity (> $5) qualification; keep exactly those loot items (never add items, never include self-hosted gateway / agent-platform keys such as LiteLLM, One-API, New-API, Dify, Open WebUI, Ollama, vLLM, Flowise, n8n, Langflow, AgentGoat, or other relay/agent platforms), revoked/exhausted keys, dead candidates, invalid candidates, sealed/low-value candidates, or pure negative conclusions.
 2. Official vendor keys (OpenAI/Anthropic/Gemini/Vertex/Azure OpenAI/Bedrock/OpenRouter/DeepSeek/Groq/xAI/HuggingFace/DashScope/Mistral/Cohere/Together/Perplexity) are the highest priority. Preserve their origin field and provider/category exactly from det_loot.
 3. Preserve EVERY character of plaintext credentials, API keys, tokens, username/password pairs, connection strings, injection parameters, and target URLs from the input evidence — NEVER mask, redact, or truncate them!
 4. Billing tier must come only from observed evidence (balance/credits/quota/rate-limit/metadata); never invent or guess a paid/free tier. Leave quota_note empty when unknown.
@@ -925,7 +922,7 @@ func (s *Server) toolGenerateActionReport() actool.CoreTool {
 }
 
 func (s *Server) toolSyncTaskBriefing() actool.CoreTool {
-	desc := "Incrementally refresh/bump revision (vN -> vN+1) of an existing task's Living Action Briefing after new findings, loot, or retest verifications arrive."
+	desc := "Refresh a task's Living Action Briefing. Only changed content creates a new revision."
 	schema := objSchema(map[string]any{
 		"task_id":  map[string]any{"type": "integer", "description": "Task ID whose briefing revision should be synchronized"},
 		"language": strParam("Optional output language override (follow, en, zh-CN, zh-TW, ja, ko, tr, fr, pt-BR, vi)"),

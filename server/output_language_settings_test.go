@@ -188,8 +188,10 @@ func TestOutputLanguageSettingsAndOverridesHTTP(t *testing.T) {
 	if _, err := m.pg.RecordVerificationOutcome(fid, tid, verifier.Outcome{
 		VerifierKey: "openai_key", GateStage: 2, Verdict: verifier.VerdictConfirmed,
 		Liveness: verifier.LivenessLive, ValueTier: "P1", Provider: "openai",
-		Summary:        "Live OpenAI key confirmed",
-		RequestSummary: "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		Summary:         "Live OpenAI key confirmed",
+		RequestSummary:  "POST https://api.openai.com/v1/chat/completions -> HTTP 200",
+		ResponseExcerpt: "HTTP 200 gpt-4o-mini OK",
+		Metadata:        map[string]any{"spend_capacity_usd": 50.0, "spend_capacity_known": true, "model_callable": true, "model_evidence": "chat 200"},
 	}, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func (s *Server) reorganizeLivingBriefingsOnce() {
 	langCode := s.m.EffectiveReportLanguage()
 	rebuilt, reconciled, skipped := 0, 0, 0
 	for _, rep := range reports {
-		if rep == nil || strings.EqualFold(strings.TrimSpace(rep.Status), "archived") {
+		if rep == nil || rep.ScopeKey == "" || rep.IsFindingReport() || strings.EqualFold(strings.TrimSpace(rep.Status), "archived") {
 			continue
 		}
 		deterministic, ok := s.rebuildBriefingFromScope(rep, langCode)

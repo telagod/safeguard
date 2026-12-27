@@ -290,6 +290,19 @@ worker remains confined to the intent it claimed.
 - **Weakness retest loop**: a dedicated `retester` agent re-runs a finding with optional fixed
   version/conditions, records `Still reproducible / Fixed / Cannot confirm`, and can move the
   finding to `Fixed` automatically. Original evidence and reports are preserved.
+- **Multi-level value validation**: a credential counts as usable loot only when
+  it is live, a real model call succeeds, and observed spend capacity exceeds
+  $5 USD; other vulnerabilities need reproducible proof and high value. Anything
+  below the bar is sealed (`status=sealed`) and kept out of usable loot,
+  briefings and goal proof.
+- **Same-source aggregation**: repeat reports of the same secret, resource or
+  finding fingerprint merge into one canonical finding with `sources`,
+  `occurrence_count` and first/last seen timestamps instead of creating
+  duplicate rows.
+- **Report revisions** stay together for each scope and audience. A refresh with
+  unchanged content keeps the current version and read status. Briefings use the
+  newest active finding for each task, result type and matching fingerprint.
+  Archived reports and manually edited copies stay separate from automatic updates.
 - **Reports and exports** preserve the original material. URLs, request and response
   bodies, evidence files, report text and archive contents can include plaintext.
   See [storage and disclosure boundaries](docs/security/upgrade-notes.md#plaintext-and-recipients).
@@ -433,8 +446,7 @@ get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) ma
 
 The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
 Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-`0.7.1` is published and the `docker pull` below works without GHCR credentials; the release
-workflow verifies that every published image pulls anonymously and fails the job otherwise.
+The `0.8.0` images are public. The release workflow checks anonymous access to each image.
 
 The standalone example starts the panel only. With the defaults in this checkout,
 task commands also need a compatible runner, worker and proxy. The panel and
@@ -447,7 +459,7 @@ Set the `SAFEGUARD_PG_*` variables below. The example uses Docker Desktop's
 the reachable hostname of your database server.
 
 ```bash
-docker pull ghcr.io/telagod/safeguard:latest
+docker pull ghcr.io/telagod/safeguard:0.8.0
 
 mkdir -p data keys
 docker run -d --name safeguard \
@@ -463,7 +475,7 @@ docker run -d --name safeguard \
   -e SAFEGUARD_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
-  ghcr.io/telagod/safeguard:latest
+  ghcr.io/telagod/safeguard:0.8.0
 # → http://localhost:8787  (docker logs safeguard | grep "Setup token")
 ```
 
@@ -483,7 +495,7 @@ built-in skills are used.
 
 #### Compose stack from the prebuilt image
 
-`docker-compose.ghcr.yml` defaults to image tag `0.7.1`. A tag or a running console
+`docker-compose.ghcr.yml` defaults to image tag `0.8.0`. A tag or a running console
 alone gives no assurance of strict lease protocol 3 support. Use one verified compatible
 release for the panel, runner, worker and proxy, including any image overrides.
 If compatibility is uncertain, build the complete set from the same checkout.
@@ -491,7 +503,7 @@ If compatibility is uncertain, build the complete set from the same checkout.
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/docker-compose.ghcr.yml
 curl -fsSLO https://raw.githubusercontent.com/telagod/safeguard/main/.env.example
-cp .env.example .env            # set POSTGRES_PASSWORD, SAFEGUARD_RUNNER_TOKEN and a verified SAFEGUARD_IMAGE_TAG
+cp .env.example .env            # set POSTGRES_PASSWORD and SAFEGUARD_RUNNER_TOKEN
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 # --profile build-only also pulls safeguard-worker and safeguard-egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
@@ -832,7 +844,7 @@ service, the `depends_on` block, and the `pgdata` volume from `docker-compose.ym
 ```yaml
 services:
   safeguard:
-    image: ghcr.io/telagod/safeguard:latest
+    image: ghcr.io/telagod/safeguard:0.8.0
     security_opt:
       - "no-new-privileges:true"
     environment:
@@ -1344,7 +1356,8 @@ docker compose up -d
 For a new prebuilt deployment, use a verified matching set of images.
 
 ```bash
-# Set SAFEGUARD_RUNNER_TOKEN and the verified SAFEGUARD_IMAGE_TAG in .env.
+# Set POSTGRES_PASSWORD and SAFEGUARD_RUNNER_TOKEN in .env.
+# Override SAFEGUARD_IMAGE_TAG only when selecting a different release.
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```

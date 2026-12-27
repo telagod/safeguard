@@ -41,21 +41,6 @@ var (
 	reReconHref      = regexp.MustCompile(`(?is)<a[^>]+href=["']([^"'#]+)["']`)
 	reReconForm      = regexp.MustCompile(`(?is)<form[^>]+action=["']([^"']+)["']`)
 	reReconTitle     = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	reReconSecrets   = []struct {
-		kind string
-		re   *regexp.Regexp
-	}{
-		{"anthropic", regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{20,}`)},
-		{"openrouter", regexp.MustCompile(`sk-or-v1-[A-Za-z0-9]{20,}`)},
-		{"openai", regexp.MustCompile(`sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}`)},
-		{"groq", regexp.MustCompile(`gsk_[A-Za-z0-9]{24,}`)},
-		{"gemini", regexp.MustCompile(`AIzaSy[A-Za-z0-9_\-]{25,}`)},
-		{"github_pat", regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|gho_[A-Za-z0-9]{30,})`)},
-		{"gitlab_pat", regexp.MustCompile(`glpat-[A-Za-z0-9_\-]{18,}`)},
-		{"slack_token", regexp.MustCompile(`xox[baprs]-[0-9A-Za-z\-]{16,}`)},
-		{"stripe_key", regexp.MustCompile(`(?:sk_live|rk_live)_[0-9A-Za-z]{20,}`)},
-		{"aws_access_key", regexp.MustCompile(`(?:AKIA|ASIA)[0-9A-Z]{16}`)},
-	}
 )
 
 func readToolTC(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error)) actool.CoreTool {
@@ -112,6 +97,8 @@ type RouteExtractResult struct {
 // SecretProvenance identifies a detected credential and its context line.
 type SecretProvenance struct {
 	Kind        string `json:"kind"`
+	Provider    string `json:"provider,omitempty"`
+	Origin      string `json:"origin,omitempty"`
 	Secret      string `json:"secret"`
 	Masked      string `json:"masked"`
 	Placeholder bool   `json:"placeholder"`
@@ -160,39 +147,45 @@ func ExtractRoutesAndSecrets(text, source string) RouteExtractResult {
 	wss = append(wss, reReconWS.FindAllString(text, -1)...)
 	buckets = append(buckets, reReconBucket.FindAllString(text, -1)...)
 
+	// Use the shared Gate-1 extractor so recon, findings, loot, and passive
+	// signals all recognize the same credential families (OpenAI/Anthropic/
+	// Gemini/Vertex/AWS Bedrock/cloud/VCS/SaaS).
 	var tokens []SecretProvenance
 	seenTok := map[string]struct{}{}
 	lines := strings.Split(text, "\n")
-	for idx, line := range lines {
-		for _, pat := range reReconSecrets {
-			for _, m := range pat.re.FindAllString(line, -1) {
-				if _, ok := seenTok[m]; ok {
-					continue
-				}
-				seenTok[m] = struct{}{}
-				excerpt := strings.TrimSpace(line)
-				if len(excerpt) > 160 {
-					excerpt = excerpt[:160] + "..."
-				}
-				tokens = append(tokens, SecretProvenance{
-					Kind:        pat.kind,
-					Secret:      m,
-					Masked:      maskSecret(m),
-					Placeholder: verifier.IsPlaceholderSecret(m),
-					Line:        idx + 1,
-					Context:     excerpt,
-				})
-				if len(tokens) >= 50 {
-					break
-				}
-			}
-			if len(tokens) >= 50 {
-				break
-			}
-		}
+	for _, cand := range verifier.ExtractAllSecrets(text) {
 		if len(tokens) >= 50 {
 			break
 		}
+		m := strings.TrimSpace(cand.Secret)
+		if m == "" {
+			continue
+		}
+		if _, ok := seenTok[m]; ok {
+			continue
+		}
+		seenTok[m] = struct{}{}
+		lineNo := 0
+		excerpt := ""
+		if idx := strings.Index(text, m); idx >= 0 {
+			lineNo = 1 + strings.Count(text[:idx], "\n")
+			if lineNo >= 1 && lineNo <= len(lines) {
+				excerpt = strings.TrimSpace(lines[lineNo-1])
+			}
+		}
+		if len(excerpt) > 160 {
+			excerpt = excerpt[:160] + "..."
+		}
+		tokens = append(tokens, SecretProvenance{
+			Kind:        cand.SecretKind,
+			Provider:    cand.Provider,
+			Origin:      cand.Origin,
+			Secret:      m,
+			Masked:      maskSecret(m),
+			Placeholder: verifier.IsPlaceholderSecret(m),
+			Line:        lineNo,
+			Context:     excerpt,
+		})
 	}
 	if tokens == nil {
 		tokens = []SecretProvenance{}
@@ -365,6 +358,9 @@ func (t *ToolSet) lookupSecretProvenance() actool.CoreTool {
 				"gate1_code":   dec.Code,
 				"gate1_reason": dec.Reason,
 				"secret_kind":  dec.Context.SecretKind,
+				"provider":     dec.Context.Provider,
+				"origin":       dec.Context.Origin,
+				"secret_sha16": verifier.SecretSHA16(in.Secret),
 				"category":     dec.Context.Domain,
 				"placeholder":  verifier.IsPlaceholderSecret(in.Secret),
 			}
@@ -548,6 +544,8 @@ func SpiderMPA(ctx context.Context, client *http.Client, startURL string, maxPag
 	visited := map[string]bool{root.String(): true}
 	var pages []CrawledPage
 	var allForms, allRoutes []string
+	var allTokens []SecretProvenance
+	seenTokens := map[string]struct{}{}
 
 	for len(queue) > 0 && len(pages) < maxPages {
 		cur := queue[0]
@@ -588,6 +586,17 @@ func SpiderMPA(ctx context.Context, client *http.Client, startURL string, maxPag
 		allForms = append(allForms, pageForms...)
 		ext := ExtractRoutesAndSecrets(body, cur.url)
 		allRoutes = append(allRoutes, ext.Routes...)
+		for _, tok := range ext.TokenMatches {
+			if len(allTokens) >= 50 {
+				break
+			}
+			if _, ok := seenTokens[tok.Secret]; ok {
+				continue
+			}
+			seenTokens[tok.Secret] = struct{}{}
+			tok.Line = 0
+			allTokens = append(allTokens, tok)
+		}
 
 		pages = append(pages, CrawledPage{
 			URL:         cur.url,
@@ -619,6 +628,7 @@ func SpiderMPA(ctx context.Context, client *http.Client, startURL string, maxPag
 		"pages":         pages,
 		"forms":         dedupSortedCap(allForms, 50),
 		"api_routes":    dedupSortedCap(allRoutes, 100),
+		"token_matches": allTokens,
 	}, nil
 }
 
