@@ -48,6 +48,9 @@ type Run struct {
 	ProfileIDs     []int64 `json:"profile_ids,omitempty"` // optional per-run fallback chain
 	Rotate         bool    `json:"rotate,omitempty"`
 	EnableIntel    bool    `json:"enable_intel,omitempty"`
+	Origin         string  `json:"origin,omitempty"`  // operator | supervisor
+	ItemID         string  `json:"item_id,omitempty"` // owning v2_items.id when created for a goal item
+	DispatchKey    string  `json:"-"`                 // idempotency key (unique when non-empty)
 
 	MaxRounds      int   `json:"max_rounds"`
 	MaxDurationSec int   `json:"max_duration_sec"`
@@ -478,6 +481,80 @@ func (s *Store) Migrate(ctx context.Context) error {
             detail TEXT NOT NULL DEFAULT ''
         )`,
 		`CREATE INDEX IF NOT EXISTS v2_audit_log_ts_idx ON v2_audit_log(ts DESC)`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'operator'`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS item_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS dispatch_key TEXT NOT NULL DEFAULT ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS v2_runs_dispatch_key_uniq ON v2_runs(dispatch_key) WHERE dispatch_key <> ''`,
+		`CREATE TABLE IF NOT EXISTS v2_chats (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'chat',
+            title TEXT NOT NULL DEFAULT '',
+            parent_id TEXT NOT NULL DEFAULT '',
+            closed_at TIMESTAMPTZ,
+            last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_chats_last_idx ON v2_chats(last_activity_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS v2_chat_messages (
+            id BIGSERIAL PRIMARY KEY,
+            chat_id TEXT NOT NULL REFERENCES v2_chats(id) ON DELETE CASCADE,
+            turn_id TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'assistant',
+            author TEXT NOT NULL DEFAULT 'chat',
+            text TEXT NOT NULL DEFAULT '',
+            tool_calls JSONB NOT NULL DEFAULT '[]'::jsonb,
+            refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_chat_messages_chat_idx ON v2_chat_messages(chat_id, id)`,
+		`CREATE TABLE IF NOT EXISTS v2_items (
+            id TEXT PRIMARY KEY,
+            number BIGSERIAL NOT NULL UNIQUE,
+            chat_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            done_means TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'planned',
+            kind TEXT NOT NULL DEFAULT 'goal',
+            question JSONB NOT NULL DEFAULT '{}'::jsonb,
+            links JSONB NOT NULL DEFAULT '[]'::jsonb,
+            origin TEXT NOT NULL DEFAULT 'operator',
+            note TEXT NOT NULL DEFAULT '',
+            version INT NOT NULL DEFAULT 1,
+            last_activity_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            closed_at TIMESTAMPTZ
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_items_status_idx ON v2_items(status, last_activity_at DESC)`,
+		`CREATE TABLE IF NOT EXISTS v2_item_events (
+            id BIGSERIAL PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES v2_items(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_item_events_item_idx ON v2_item_events(item_id, id)`,
+		`CREATE TABLE IF NOT EXISTS v2_agent_memory (
+            id BIGSERIAL PRIMARY KEY,
+            agent TEXT NOT NULL DEFAULT 'supervisor',
+            fact TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_agent_memory_agent_idx ON v2_agent_memory(agent, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS v2_wakeups (
+            id BIGSERIAL PRIMARY KEY,
+            agent TEXT NOT NULL DEFAULT 'supervisor',
+            kind TEXT NOT NULL DEFAULT '',
+            dedupe_key TEXT NOT NULL DEFAULT '',
+            payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+            status TEXT NOT NULL DEFAULT 'pending',
+            run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            claimed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            done_at TIMESTAMPTZ
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_wakeups_pending_idx ON v2_wakeups(status, run_at, id)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {

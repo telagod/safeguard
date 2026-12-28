@@ -133,6 +133,8 @@ func applySectionsForTest(dst *settings.Settings, sec map[string]json.RawMessage
 			_ = json.Unmarshal(raw, &dst.LLMPool)
 		case "defaults":
 			_ = json.Unmarshal(raw, &dst.Defaults)
+		case "agents":
+			_ = json.Unmarshal(raw, &dst.Agents)
 		}
 	}
 }

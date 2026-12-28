@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/telagod/safeguard/next/agents"
 	"github.com/telagod/safeguard/next/auth"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
@@ -106,6 +107,13 @@ func main() {
 	mgr.Start(ctx)
 	defer mgr.Close()
 
+	agentSvc := agents.NewService(agents.Config{DataDir: *dataDir}, st, mgr)
+	if err := agentSvc.Start(ctx); err != nil {
+		log.Fatalf("agents start: %v", err)
+	}
+	defer agentSvc.Close()
+	agentFacade := agents.NewFacade(agentSvc)
+
 	// Seed a default model from environment if no model is configured yet.
 	if list, err := st.ListModels(ctx); err == nil && len(list) == 0 {
 		baseURL := os.Getenv("OPENAI_BASE_URL")
@@ -132,6 +140,7 @@ func main() {
 	h := server.New(&server.Server{
 		Store: st, Models: mm, Manager: mgr, Auth: authSvc, Guard: guard,
 		AllowedOrigins: allowed, Version: *version, StaticFS: staticFS,
+		Agents: agentSvc, Facade: agentFacade,
 	})
 
 	srv := &http.Server{

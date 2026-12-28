@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -145,7 +146,8 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 		&profJSON, &r.Rotate, &r.EnableIntel,
 		&r.MaxRounds, &r.MaxDurationSec, &r.MaxTokens,
 		&r.Rounds, &r.Restarts, &r.TokensUsed, &r.Summary, &r.StopReason, &r.Error,
-		&r.CreatedAt, &r.StartedAt, &r.EndedAt)
+		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
+		&r.Origin, &r.ItemID, &r.DispatchKey)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -160,7 +162,8 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 }
 
 const runCols = `id, run_seq, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
-    status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at`
+    status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at,
+    origin, item_id, dispatch_key`
 
 // InsertRun inserts a new run row. run_seq is assigned by BIGSERIAL and read back.
 func (s *Store) InsertRun(ctx context.Context, r *Run) error {
@@ -177,16 +180,37 @@ func (s *Store) InsertRun(ctx context.Context, r *Run) error {
 	if r.Status == "" {
 		r.Status = RunStatusQueued
 	}
+	if r.Origin == "" {
+		r.Origin = "operator"
+	}
 	now := time.Now().UTC()
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = now
 	}
-	return s.pool.QueryRow(ctx, `INSERT INTO v2_runs
+	err := s.pool.QueryRow(ctx, `INSERT INTO v2_runs
         (id, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
-         status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING run_seq`,
+         status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, created_at,
+         origin, item_id, dispatch_key)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING run_seq`,
 		r.ID, r.Target, r.Objective, dom, cid, r.AllowPublicEgress, deny, r.PolicyRevision,
-		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt).Scan(&r.RunSeq)
+		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt,
+		r.Origin, r.ItemID, r.DispatchKey).Scan(&r.RunSeq)
+	if err != nil && r.DispatchKey != "" && strings.Contains(err.Error(), "v2_runs_dispatch_key_uniq") {
+		existing, gerr := s.GetRunByDispatchKey(ctx, r.DispatchKey)
+		if gerr == nil {
+			*r = *existing
+			return nil
+		}
+	}
+	return err
+}
+
+// GetRunByDispatchKey finds an existing run created with the given idempotency key.
+func (s *Store) GetRunByDispatchKey(ctx context.Context, key string) (*Run, error) {
+	if key == "" {
+		return nil, ErrNotFound
+	}
+	return scanRun(s.pool.QueryRow(ctx, `SELECT `+runCols+` FROM v2_runs WHERE dispatch_key=$1`, key))
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
@@ -529,4 +553,23 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// AppendRunObjective appends a steering note to a run's objective.
+func (s *Store) AppendRunObjective(ctx context.Context, id, text string) (*Run, error) {
+	r, err := s.GetRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	sep := "\n\n"
+	if r.Objective == "" {
+		sep = ""
+	}
+	obj := r.Objective + sep + "[追加调度指令] " + text
+	_, err = s.pool.Exec(ctx, `UPDATE v2_runs SET objective=$2 WHERE id=$1`, id, obj)
+	if err != nil {
+		return nil, err
+	}
+	r.Objective = obj
+	return r, nil
 }

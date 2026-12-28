@@ -99,6 +99,19 @@ type Defaults struct {
 	MaxTokens      int64 `json:"max_tokens"`
 }
 
+// Agents configures the conversational main agent and the supervisor agent.
+type Agents struct {
+	ChatProfileID                int64  `json:"chat_profile_id"`       // 0 = active pool default
+	SupervisorProfileID          int64  `json:"supervisor_profile_id"` // 0 = active pool default
+	AutoLaunchEnabled            bool   `json:"auto_launch_enabled"`
+	StrictSupervisorDispatch     bool   `json:"strict_supervisor_dispatch"` // true: HTTP POST /api/runs also delegates to supervisor
+	DailyTokenBudget             int64  `json:"daily_token_budget"`         // 0 = unlimited (chat+supervisor)
+	AutoApproveMaxConcurrentRuns int    `json:"auto_approve_max_concurrent_runs"`
+	AutoApproveMaxBudgetTokens   int64  `json:"auto_approve_max_budget_tokens"` // per-run max_tokens the supervisor may launch without approval
+	SupervisorAutoReply          bool   `json:"supervisor_auto_reply"`          // forward supervisor summaries into chats
+	SoulOverrides                string `json:"soul_overrides"`
+}
+
 // Settings is the full settings document (secrets included, server-side only).
 type Settings struct {
 	Egress    Egress    `json:"egress"`
@@ -108,6 +121,7 @@ type Settings struct {
 	Notify    Notify    `json:"notify"`
 	LLMPool   LLMPool   `json:"llm_pool"`
 	Defaults  Defaults  `json:"defaults"`
+	Agents    Agents    `json:"agents"`
 	// LLMRetry is the global retry policy (stored as JSON).
 	LLMRetry json.RawMessage `json:"llm_retry,omitempty"`
 }
@@ -124,6 +138,10 @@ func Default() Settings {
 		Notify:    Notify{Enabled: true, DigestIntervalMin: 30, SummaryMaxRunes: 120},
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},
 		Defaults:  Defaults{MaxRounds: 80, MaxDurationSec: 7200, MaxTokens: 0},
+		Agents: Agents{
+			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
+			AutoApproveMaxBudgetTokens: 50_000_000, SupervisorAutoReply: true,
+		},
 	}
 }
 
@@ -150,6 +168,7 @@ type PublicView struct {
 	Notify    Notify          `json:"notify"`
 	LLMPool   LLMPool         `json:"llm_pool"`
 	Defaults  Defaults        `json:"defaults"`
+	Agents    Agents          `json:"agents"`
 	LLMRetry  json.RawMessage `json:"llm_retry,omitempty"`
 }
 
@@ -327,6 +346,9 @@ func withDefaults(s Settings) Settings {
 	if s.Defaults.MaxDurationSec <= 0 {
 		s.Defaults.MaxDurationSec = d.Defaults.MaxDurationSec
 	}
+	if s.Agents.AutoApproveMaxConcurrentRuns <= 0 {
+		s.Agents.AutoApproveMaxConcurrentRuns = d.Agents.AutoApproveMaxConcurrentRuns
+	}
 	return s
 }
 
@@ -422,6 +444,18 @@ func Validate(s Settings) error {
 	if s.Defaults.MaxTokens < 0 {
 		return errors.New("defaults.max_tokens must be >= 0")
 	}
+	if s.Agents.AutoApproveMaxConcurrentRuns < 1 || s.Agents.AutoApproveMaxConcurrentRuns > 32 {
+		return errors.New("agents.auto_approve_max_concurrent_runs must be between 1 and 32")
+	}
+	if s.Agents.AutoApproveMaxBudgetTokens < 0 || s.Agents.DailyTokenBudget < 0 {
+		return errors.New("agents token budgets must be >= 0")
+	}
+	if s.Agents.ChatProfileID < 0 || s.Agents.SupervisorProfileID < 0 {
+		return errors.New("agents profile ids must be >= 0")
+	}
+	if len([]rune(s.Agents.SoulOverrides)) > 8000 {
+		return errors.New("agents.soul_overrides must be <= 8000 chars")
+	}
 	return nil
 }
 
@@ -478,6 +512,11 @@ func (m *Manager) Update(ctx context.Context, patch json.RawMessage) (Settings, 
 		case "defaults":
 			var sec Defaults
 			if err := mergeSection(&merged.Defaults, raw, &sec); err != nil {
+				return cur, err
+			}
+		case "agents":
+			var sec Agents
+			if err := mergeSection(&merged.Agents, raw, &sec); err != nil {
 				return cur, err
 			}
 		case "llm_retry":
@@ -608,6 +647,7 @@ func (m *Manager) Public(ctx context.Context) PublicView {
 		Notify:    s.Notify,
 		LLMPool:   s.LLMPool,
 		Defaults:  s.Defaults,
+		Agents:    s.Agents,
 		LLMRetry:  s.LLMRetry,
 	}
 }

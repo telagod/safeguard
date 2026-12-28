@@ -69,8 +69,8 @@ func TestNextStackRealPGAndHTTP(t *testing.T) {
 	}
 	// Verify v2_ tables exist.
 	var cnt int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'v2_%'`).Scan(&cnt); err != nil || cnt != 13 {
-		t.Fatalf("expected 13 v2_ tables, got %d (err=%v)", cnt, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name LIKE 'v2_%'`).Scan(&cnt); err != nil || cnt < 19 {
+		t.Fatalf("expected at least 19 v2_ tables in current schema, got %d (err=%v)", cnt, err)
 	}
 
 	dataDir := t.TempDir()

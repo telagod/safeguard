@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/telagod/safeguard/kernel/orch"
+	"github.com/telagod/safeguard/next/agents"
 	"github.com/telagod/safeguard/next/auth"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
@@ -36,6 +37,10 @@ type Server struct {
 	Version string
 	// StaticFS serves the embedded SPA (optional; if nil, API-only mode).
 	StaticFS http.FileSystem
+	// Agents and Facade wire the main chat agent / supervisor agent subsystem.
+	// Optional: when nil, chat/supervisor routes return 503 and run handlers use Manager directly.
+	Agents *agents.Service
+	Facade *agents.Facade
 }
 
 // New builds the http.Handler with all routes registered.
@@ -47,6 +52,9 @@ func New(s *Server) http.Handler {
 				s.Guard = g
 			}
 		}
+	}
+	if s.Facade == nil && s.Manager != nil {
+		s.Facade = agents.NewOperatorFacade(s.Store, s.Manager)
 	}
 	mux := http.NewServeMux()
 
@@ -90,6 +98,22 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("POST /api/runs/{id}/deny-rules", s.handleDenyRules)
 	mux.HandleFunc("POST /api/runs/{id}/profiles", s.handleUpdateRunProfiles)
 	mux.HandleFunc("POST /api/runs/{id}/rerun", s.handleRerun)
+	mux.HandleFunc("POST /api/runs/{id}/steer", s.handleSteerRun)
+
+	// Main chat agent / items / supervisor
+	mux.HandleFunc("GET /api/chats", s.handleListChats)
+	mux.HandleFunc("POST /api/chats", s.handleCreateChat)
+	mux.HandleFunc("GET /api/chats/{id}", s.handleGetChat)
+	mux.HandleFunc("POST /api/chats/{id}/messages", s.handleSendChatMessage)
+	mux.HandleFunc("GET /api/chats/{id}/stream", s.handleChatStream)
+	mux.HandleFunc("POST /api/chats/{id}/reset", s.handleResetChat)
+	mux.HandleFunc("GET /api/items", s.handleListItems)
+	mux.HandleFunc("POST /api/items", s.handleCreateItem)
+	mux.HandleFunc("GET /api/items/{n}", s.handleGetItem)
+	mux.HandleFunc("POST /api/items/{n}/answer", s.handleAnswerItem)
+	mux.HandleFunc("POST /api/items/{n}/status", s.handleSetItemStatus)
+	mux.HandleFunc("GET /api/supervisor", s.handleGetSupervisor)
+	mux.HandleFunc("POST /api/supervisor/instruct", s.handleSupervisorInstruct)
 	mux.HandleFunc("GET /api/runs/{id}/loot", s.handleRunLoot)
 	mux.HandleFunc("GET /api/runs/{id}/report", s.handleRunReport)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleRunEvents)
@@ -402,13 +426,7 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid json: "+err.Error())
 		return
 	}
-	run, err := s.Manager.Create(r.Context(), in)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	s.audit(r, "run.create", run.ID, run.Target)
-	writeJSON(w, 201, run)
+	s.operatorCreateRun(w, r, in, "run.create")
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
@@ -448,11 +466,10 @@ func nonNil(in []*store.Loot) []*store.Loot {
 
 func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.Manager.Stop(r.Context(), id); err != nil {
+	if err := s.Facade.StopRun(r.Context(), s.actorOf(r), id); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.audit(r, "run.stop", id, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -467,12 +484,11 @@ func (s *Server) handleAddScope(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	run, err := s.Manager.AddScope(r.Context(), id, body.Domains, body.CIDRs, body.AllowPublicEgress)
+	run, err := s.Facade.AddScope(r.Context(), s.actorOf(r), id, body.Domains, body.CIDRs, body.AllowPublicEgress)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.audit(r, "run.scope", id, strings.Join(body.Domains, ",")+" "+strings.Join(body.CIDRs, ","))
 	writeJSON(w, 200, run)
 }
 

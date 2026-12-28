@@ -167,6 +167,7 @@ type Orch struct {
 	forkMu       sync.Mutex
 	forksSem     chan struct{}
 	forkNotes    chan string // completed fork summaries injected at round boundary
+	steerCh      chan string // operator/supervisor steering notes injected at PreStep
 	forkSeq      int
 	forkCancels  []context.CancelFunc
 	shuttingDown bool
@@ -228,6 +229,7 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 		seenAutoSecrets: map[string]bool{},
 
 		forkNotes: make(chan string, 32),
+		steerCh:   make(chan string, 32),
 	}
 	if cfg.DisableForks || cfg.ForkMaxConcurrent <= 0 {
 		o.forksSem = nil

@@ -664,6 +664,11 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 			if preStepStop != nil && preStepStop() {
 				return kagent.PreStepDecision{Reject: true}
 			}
+			if notes := o.drainSteer(); len(notes) > 0 {
+				out := append([]llm.Message{}, claimed...)
+				out = append(out, notes...)
+				return kagent.PreStepDecision{Claimed: out}
+			}
 			return kagent.PreStepDecision{}
 		},
 		OnEvent: func(ev kagent.Event) {
@@ -704,10 +709,14 @@ func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, co
 			if preStepStop != nil && preStepStop() {
 				return kagent.PreStepDecision{Reject: true}
 			}
-			if stepCounter%12 == 0 {
+			notes := o.drainSteer()
+			if stepCounter%12 == 0 || len(notes) > 0 {
 				out := append([]llm.Message{}, claimed...)
-				out = append(out, llm.NewTextMessage(llm.RoleUser,
-					"[Host checkpoint] 上下文逐渐增大，请在继续当前战线的同时确认精确 payload/失败原因已记录在 handoff_notes.md 中。"))
+				if stepCounter%12 == 0 {
+					out = append(out, llm.NewTextMessage(llm.RoleUser,
+						"[Host checkpoint] 上下文逐渐增大，请在继续当前战线的同时确认精确 payload/失败原因已记录在 handoff_notes.md 中。"))
+				}
+				out = append(out, notes...)
 				return kagent.PreStepDecision{Claimed: out}
 			}
 			return kagent.PreStepDecision{}

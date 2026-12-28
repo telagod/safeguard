@@ -98,6 +98,9 @@ type Manager struct {
 	paused       bool
 	pausedReason string
 
+	lifecycleMu  sync.RWMutex
+	lifecycleFns []func(LifecycleEvent)
+
 	schedSignal chan struct{}
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -237,6 +240,49 @@ func (m *Manager) Close() {
 	})
 }
 
+// LifecycleEvent notifies the supervisor (or other observers) about run state changes.
+type LifecycleEvent struct {
+	Kind     string    `json:"kind"` // run_started | run_finished | run_loot
+	RunID    string    `json:"run_id"`
+	Target   string    `json:"target,omitempty"`
+	Status   string    `json:"status,omitempty"`
+	Summary  string    `json:"summary,omitempty"`
+	VulnType string    `json:"vuln_type,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+// SetOnLifecycle registers a callback invoked (non-blockingly is the caller's
+// responsibility inside the callback) on run lifecycle changes.
+func (m *Manager) AddOnLifecycle(fn func(LifecycleEvent)) {
+	if fn == nil {
+		return
+	}
+	m.lifecycleMu.Lock()
+	m.lifecycleFns = append(m.lifecycleFns, fn)
+	m.lifecycleMu.Unlock()
+}
+
+func (m *Manager) emitLifecycle(ev LifecycleEvent) {
+	m.lifecycleMu.RLock()
+	fns := append([]func(LifecycleEvent){}, m.lifecycleFns...)
+	m.lifecycleMu.RUnlock()
+	for _, fn := range fns {
+		go func(f func(LifecycleEvent), e LifecycleEvent) {
+			defer func() { _ = recover() }()
+			f(e)
+		}(fn, ev)
+	}
+}
+
+// Store exposes the persistence layer for agent tools.
+func (m *Manager) Store() *store.Store { return m.store }
+
+// Models exposes the model profile manager.
+func (m *Manager) Models() *models.Manager { return m.models }
+
+// UsageSink returns the LLM usage sink for chat/supervisor recording.
+func (m *Manager) UsageSink() usage.Sink { return m.usageSink }
+
 // Settings returns the settings manager.
 func (m *Manager) Settings() *settings.Manager { return m.settings }
 
@@ -335,6 +381,9 @@ type CreateInput struct {
 	MaxRounds         int                `json:"max_rounds,omitempty"`
 	MaxDurationSec    int                `json:"max_duration_sec,omitempty"`
 	MaxTokens         int64              `json:"max_tokens,omitempty"`
+	Origin            string             `json:"origin,omitempty"`
+	ItemID            string             `json:"item_id,omitempty"`
+	DispatchKey       string             `json:"-"`
 }
 
 // Create validates inputs, persists a queued v2_runs row, and asks the
@@ -398,9 +447,23 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		MaxRounds:         in.MaxRounds,
 		MaxDurationSec:    in.MaxDurationSec,
 		MaxTokens:         in.MaxTokens,
+		Origin:            in.Origin,
+		ItemID:            in.ItemID,
+		DispatchKey:       in.DispatchKey,
+	}
+	if r.Origin == "" {
+		r.Origin = "operator"
+	}
+	if in.DispatchKey != "" {
+		if existing, gerr := m.store.GetRunByDispatchKey(ctx, in.DispatchKey); gerr == nil {
+			return existing, nil
+		}
 	}
 	if err := m.store.InsertRun(ctx, r); err != nil {
 		return nil, err
+	}
+	if r.ItemID != "" {
+		_, _ = m.store.UpdateItem(ctx, r.ItemID, store.ItemStatusInProgress, nil, "", []string{"run:" + r.ID}, r.Origin)
 	}
 	m.signalScheduler()
 	return r, nil
@@ -550,7 +613,9 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	if r.Status == store.RunStatusQueued {
-		return m.store.FinishRun(ctx, id, store.RunStatusStopped, "cancelled", "", "用户手动停止（排队中取消）", r.Rounds, r.Restarts, r.TokensUsed)
+		err := m.store.FinishRun(ctx, id, store.RunStatusStopped, "cancelled", "", "任务取消（排队中停止）", r.Rounds, r.Restarts, r.TokensUsed)
+		m.notifyRunFinished(id)
+		return err
 	}
 	m.mu.Lock()
 	ar, ok := m.active[id]
@@ -590,6 +655,46 @@ func (m *Manager) Extend(ctx context.Context, id string, seconds int) (*store.Ru
 	}
 	m.emitEvent(id, &store.Event{Kind: "status", Text: fmt.Sprintf("运行时长上限延长 %d 秒", seconds)})
 	return updated, nil
+}
+
+// SteerRun injects a non-destructive instruction into a running (or queued) run's next model step.
+func (m *Manager) SteerRun(ctx context.Context, id, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("steer text is required")
+	}
+	r, err := m.store.GetRun(ctx, id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	ar := m.active[id]
+	m.mu.Unlock()
+	if ar != nil {
+		if o := ar.orch.Load(); o != nil && o.Steer(text) {
+			m.publishNote(id, "已收到调度指令（下一步生效）："+text)
+			return nil
+		}
+	}
+	if r.Status == store.RunStatusQueued || r.Status == store.RunStatusRunning {
+		// Queued before Orch exists, or transient window before orch.Store: append to objective.
+		updated, uerr := m.store.AppendRunObjective(ctx, id, text)
+		if uerr != nil {
+			return uerr
+		}
+		_ = updated
+		m.publishNote(id, "已将调度指令附加到任务目标："+text)
+		return nil
+	}
+	return fmt.Errorf("run %s is already in terminal state %s and cannot be steered", id, r.Status)
+}
+
+func (m *Manager) notifyRunFinished(id string) {
+	r, err := m.store.GetRun(context.Background(), id)
+	if err != nil {
+		return
+	}
+	m.emitLifecycle(LifecycleEvent{Kind: "run_finished", RunID: r.ID, Target: r.Target, Status: r.Status, Summary: r.Summary, At: time.Now().UTC()})
 }
 
 // UpdateProfiles replaces the run's fallback profile chain.
@@ -699,6 +804,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	// Publish initial status.
 	m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "任务已启动（沙箱严格隔离 + 0 审批模式）", Data: map[string]any{"status": "running"}})
+	m.emitLifecycle(LifecycleEvent{Kind: "run_started", RunID: r.ID, Target: r.Target, Status: store.RunStatusRunning, At: time.Now().UTC()})
 
 	// Resolve primary model config (for name / logging).
 	mc, err := m.models.Resolve(context.Background(), r.ModelConfigID)
@@ -842,6 +948,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 			})
 			if v.Status == orch.VerdictVerified {
 				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "确认战果：" + v.Plain, Data: map[string]any{"verdict": v.Status, "target": v.Target, "plain": v.Plain}})
+				m.emitLifecycle(LifecycleEvent{Kind: "run_loot", RunID: r.ID, Target: v.Target, VulnType: firstNonEmpty(v.VulnClass, kind), Summary: v.Plain, At: time.Now().UTC()})
 				m.notify.Emit(context.Background(), notify.Event{Kind: "loot_verified", RunID: r.ID, Title: "新确认战果：" + firstNonEmpty(v.VulnClass, kind), Summary: v.Plain})
 			}
 		},
@@ -907,6 +1014,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	}
 	m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "任务结束：" + summary, Data: map[string]any{"status": finalStatus, "summary": summary, "stop_reason": stopReason}})
 	m.notify.Emit(context.Background(), notify.Event{Kind: "run_done", RunID: r.ID, Title: "任务结束：" + r.Target, Summary: summary})
+	m.emitLifecycle(LifecycleEvent{Kind: "run_finished", RunID: r.ID, Target: r.Target, Status: finalStatus, Summary: summary, At: time.Now().UTC()})
 }
 
 func firstNonEmpty(a, b string) string {
@@ -927,6 +1035,7 @@ func toOrchDeny(in []store.EgressRule) []orch.DenyRule {
 func (m *Manager) failRun(r *store.Run, msg string) {
 	_ = m.store.FinishRun(context.Background(), r.ID, store.RunStatusError, "error", "", msg, 0, 0, 0)
 	m.emitEvent(r.ID, &store.Event{Kind: "error", Text: "任务启动失败：" + msg})
+	m.emitLifecycle(LifecycleEvent{Kind: "run_finished", RunID: r.ID, Target: r.Target, Status: store.RunStatusError, Summary: msg, At: time.Now().UTC()})
 }
 
 // DeleteRun removes a finished run (row + work directory). Refuses active runs.

@@ -13,7 +13,8 @@ import (
 
 func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.Manager.DeleteRun(r.Context(), id); err != nil {
+	err := s.Facade.DeleteRun(r.Context(), s.actorOf(r), id)
+	if err != nil {
 		status := 400
 		if errors.Is(err, store.ErrNotFound) {
 			status = 404
@@ -21,7 +22,6 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err.Error())
 		return
 	}
-	s.audit(r, "run.delete", id, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -34,12 +34,11 @@ func (s *Server) handleExtendRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	run, err := s.Manager.Extend(r.Context(), id, body.Seconds)
+	run, err := s.Facade.ExtendRun(r.Context(), s.actorOf(r), id, body.Seconds)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.audit(r, "run.extend", id, fmt.Sprintf("+%ds", body.Seconds))
 	writeJSON(w, 200, run)
 }
 
@@ -52,12 +51,11 @@ func (s *Server) handleDenyRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	run, err := s.Manager.UpdateDenyRules(r.Context(), id, body.Rules)
+	run, err := s.Facade.UpdateDenyRules(r.Context(), s.actorOf(r), id, body.Rules)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.audit(r, "run.deny_rules", id, fmt.Sprintf("%d rules", len(body.Rules)))
 	writeJSON(w, 200, run)
 }
 
@@ -71,12 +69,11 @@ func (s *Server) handleUpdateRunProfiles(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "invalid json")
 		return
 	}
-	run, err := s.Manager.UpdateProfiles(r.Context(), id, body.ProfileIDs, body.Rotate)
+	run, err := s.Facade.UpdateProfiles(r.Context(), s.actorOf(r), id, body.ProfileIDs, body.Rotate)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	s.audit(r, "run.profiles", id, fmt.Sprintf("%v", body.ProfileIDs))
 	writeJSON(w, 200, run)
 }
 
@@ -112,13 +109,7 @@ func (s *Server) handleRerun(w http.ResponseWriter, r *http.Request) {
 	if body.MaxTokens != nil && *body.MaxTokens >= 0 {
 		in.MaxTokens = *body.MaxTokens
 	}
-	run, err := s.Manager.Create(r.Context(), in)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	s.audit(r, "run.rerun", run.ID, "from "+id)
-	writeJSON(w, 201, run)
+	s.operatorCreateRun(w, r, in, "run.rerun")
 }
 
 func (s *Server) handleRunEgress(w http.ResponseWriter, r *http.Request) {
