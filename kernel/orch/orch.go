@@ -1,0 +1,563 @@
+// Package orch implements long-horizon, zero-approval autonomous orchestration
+// on top of the minimal 2-tool kernel:
+//   - ONE deep primary session across rounds (only `bash` and `str_replace_editor`).
+//   - Safety comes from the execution sandbox + frozen network scope, never from
+//     model self-restraint or interactive approval prompts.
+//   - Deterministic outer loop (no LLM planner, no mentor LLM): nudges, verify
+//     prompts, repeat-command hints, save-before-compact reminders, and clean
+//     context restarts from sandbox-resident NOTES.md.
+//   - Host-side independent Verifier decides what counts as loot (live + model
+//     call + spend > $5 for keys; independent read-only replay for vulns).
+//   - Plain-language report.md (verified only) + open_leads.md (everything else).
+package orch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/telagod/safeguard/kernel/llm"
+	kernSandbox "github.com/telagod/safeguard/kernel/sandbox"
+	"github.com/telagod/safeguard/kernel/session"
+	kernelTool "github.com/telagod/safeguard/kernel/tool"
+	prodsandbox "github.com/telagod/safeguard/sandbox"
+)
+
+// Brief is the one-sentence-plus-target input an operator gives to start a run.
+type Brief struct {
+	// Target is the primary target (domain, IP, URL, or human description).
+	Target string `json:"target"`
+	// Prompt is an optional natural-language objective (e.g. "找出能拿到真实数据或可用大模型 Key 的漏洞").
+	// When empty, a default high-value objective is used.
+	Prompt string `json:"prompt,omitempty"`
+	// ScopeDomains explicitly allow these domains (and subdomains) in the sandbox
+	// network policy. When empty, the host derives root domain(s) from Target.
+	ScopeDomains []string `json:"scope_domains,omitempty"`
+	// ScopeCIDRs explicitly allow CIDR ranges (for IP targets).
+	ScopeCIDRs []string `json:"scope_cidrs,omitempty"`
+	// AllowPublicEgress lets the sandbox reach ANY public internet address.
+	// DEFAULT IS FALSE (nil = false): sandbox network egress is strictly locked
+	// to ScopeDomains (incl. subdomains) + ScopeCIDRs, giving hard IP isolation
+	// with zero approval prompts. Credential verification runs on the HOST
+	// verifier and does NOT need sandbox public egress. Set true only if you
+	// explicitly want open public internet inside the sandbox (runner still
+	// hard-denies cloud metadata, loopback, and private ranges).
+	AllowPublicEgress *bool `json:"allow_public_egress,omitempty"`
+	// DenyRules blocks specific hosts/CIDRs even when public egress is allowed.
+	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+}
+
+// DenyRule is an explicit network block rule mirrored to runner EgressDenyRule.
+type DenyRule struct {
+	Kind    string `json:"kind"` // domain | cidr | ip
+	Pattern string `json:"pattern"`
+}
+
+// Config tunes the orchestration outer loop. Every field has a sensible default;
+// a caller can run with `Config{}` zero value + Brief.
+type Config struct {
+	WorkDir                 string        // host directory for session JSONL, run.jsonl, report.md, open_leads.md (required)
+	MaxRounds               int           // default 80
+	MaxDuration             time.Duration // default 2h
+	RestartAfterCompactions int           // default 4 (0 with DisableRestart=true disables)
+	DisableRestart          bool
+	VerifyPrompts           int // consecutive non-DONE work stops allowed before rotating hypothesis prompt (default 3; resets on real progress)
+	IdlePromptLimit         int // consecutive tool-less replies before pausing/stopping (default 4)
+	RepeatCommandLimit      int // identical command repeat count before <hint> (default 3)
+	// ContextTokenBudget triggers host PreStep reminder to update NOTES.md when
+	// recent input tokens exceed this estimate (default 110000).
+	ContextTokenBudget int
+
+	// Forks (host-spawned read-only scouts). Default enabled; DisableForks turns off.
+	DisableForks      bool
+	ForkMaxConcurrent int           // default 2
+	ForkMaxRounds     int           // default 6
+	ForkTimeout       time.Duration // default 3m
+
+	// Preset and Persona override the system prompt / tool params.
+	Persona string
+
+	// Provider/Model for the agent loop (required unless New sets them via SetLLM).
+	Provider llm.Provider
+	Model    string
+
+	// Backend is the execution backend. Provide Backend OR SandboxRunner/ProdClient fields.
+	Backend *Backend
+
+	// Optional pre-built Verifier; if nil HostVerifier is built from Backend + Scope.
+	Verifier *HostVerifier
+	// Credentials verifier override (e.g. custom HTTP client or mock in tests).
+	CredentialVerifier CredentialVerifier
+
+	// OnEvent receives lifecycle progress events for UIs/CLIs (never blocks agent safety).
+	OnEvent func(Event)
+}
+
+// Event is one outward progress notification from the orchestrator.
+type Event struct {
+	Kind    string // round_start | round_end | nudge | verify | restart | claim | verdict | fork_start | fork_end | done
+	Round   int
+	Message string
+}
+
+// Orch runs one long-horizon autonomous engagement.
+type Orch struct {
+	cfg      Config
+	brief    Brief
+	backend  *Backend
+	journal  *Journal
+	verifier *HostVerifier
+	scope    ScopePolicy
+
+	mu          sync.Mutex
+	verdicts    map[string]Verdict // merged by dedup key
+	repeatHist  map[string]int     // last-N window command repetition tracking
+	lastCommand string
+	repeatCount int
+
+	forkMu       sync.Mutex
+	forksSem     chan struct{}
+	forkNotes    chan string // completed fork summaries injected at round boundary
+	forkSeq      int
+	forkCancels  []context.CancelFunc
+	shuttingDown bool
+	runCtx       context.Context
+
+	compactions int
+	recentSigs  []string
+	closeOnce   sync.Once
+	restartCountOnOverflow int
+}
+
+// New constructs an Orch. It creates WorkDir and opens (or resumes) run.jsonl.
+func New(cfg Config, brief Brief) (*Orch, error) {
+	if cfg.Provider == nil || cfg.Model == "" {
+		return nil, errors.New("orch: Provider and Model are required")
+	}
+	if cfg.WorkDir == "" {
+		return nil, errors.New("orch: WorkDir is required")
+	}
+	if strings.TrimSpace(brief.Target) == "" {
+		return nil, errors.New("orch: Brief.Target is required")
+	}
+	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
+		return nil, err
+	}
+	cfg.defaults()
+	allowPub := false
+	if brief.AllowPublicEgress != nil {
+		allowPub = *brief.AllowPublicEgress
+	}
+	doms := append([]string(nil), brief.ScopeDomains...)
+	if len(doms) == 0 {
+		doms = deriveDomainsFromTarget(brief.Target)
+	}
+	// DenyRules are merged into Backend config when caller wires it; ScopePolicy
+	// still checks target hosts and claim URLs against allowed domains.
+	cidrs := append([]string(nil), brief.ScopeCIDRs...)
+	if !allowPub {
+		for _, c := range deriveCIDRsFromTarget(brief.Target) {
+			if !containsStr(cidrs, c) {
+				cidrs = append(cidrs, c)
+			}
+		}
+	}
+	o := &Orch{
+		cfg:        cfg,
+		brief:      brief,
+		scope:      ScopePolicy{Domains: doms, CIDRs: cidrs, AllowPublicEgress: allowPub},
+		verdicts:   map[string]Verdict{},
+		repeatHist: map[string]int{},
+		forkNotes:  make(chan string, 32),
+	}
+	if cfg.DisableForks || cfg.ForkMaxConcurrent <= 0 {
+		o.forksSem = nil
+	} else {
+		o.forksSem = make(chan struct{}, cfg.ForkMaxConcurrent)
+	}
+
+	backend := cfg.Backend
+	if backend == nil {
+		return nil, errors.New("orch: Backend is required (build with orch.NewBackend)")
+	}
+	// Bind brief network policy into backend when backend does not override scope explicitly.
+	// Note: Backend freezes scope on first non-bootstrap Exec so fingerprint stays constant.
+	backend.mu.Lock()
+	if !backend.policyFrozen {
+		mergedDoms := append([]string(nil), backend.cfg.ScopeDomains...)
+		for _, d := range doms {
+			if !containsStr(mergedDoms, d) {
+				mergedDoms = append(mergedDoms, d)
+			}
+		}
+		mergedCIDRs := append([]string(nil), backend.cfg.ScopeCIDRs...)
+		for _, c := range cidrs {
+			if !containsStr(mergedCIDRs, c) {
+				mergedCIDRs = append(mergedCIDRs, c)
+			}
+		}
+		backend.cfg.ScopeDomains = mergedDoms
+		backend.cfg.ScopeCIDRs = mergedCIDRs
+		backend.cfg.AllowPublicEgress = allowPub
+		for _, d := range brief.DenyRules {
+			backend.cfg.DenyRules = append(backend.cfg.DenyRules, prodDenyRule{Kind: d.Kind, Pattern: d.Pattern})
+		}
+	}
+	backend.mu.Unlock()
+	o.backend = backend
+	o.verifier = cfg.Verifier
+	if o.verifier == nil {
+		o.verifier = NewHostVerifier(VerifierConfig{
+			Backend: o.backend, ScopeRef: &o.scope, Credentials: cfg.CredentialVerifier,
+		})
+	}
+	j, err := OpenJournal(filepath.Join(cfg.WorkDir, "run.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	o.journal = j
+
+	// Replay closed journal entries: mark unclosed rounds interrupted and recover known verdicts.
+	events, _ := ReadJournal(j.Path())
+	closedRounds := map[int]bool{}
+	maxRound := 0
+	roundSeen := map[int]bool{}
+	for _, ev := range events {
+		switch ev.Type {
+		case JRoundStart:
+			var rd roundStartData
+			if json.Unmarshal(ev.Data, &rd) == nil {
+				roundSeen[rd.Round] = true
+				if rd.Round > maxRound {
+					maxRound = rd.Round
+				}
+			}
+		case JRoundEnd:
+			var rd roundStartData
+			if json.Unmarshal(ev.Data, &rd) == nil {
+				closedRounds[rd.Round] = true
+			}
+		case JVerdict:
+			var vd verdictJournalData
+			if json.Unmarshal(ev.Data, &vd) == nil {
+				for _, v := range vd.Verdicts {
+					o.verdicts[v.Key] = v
+				}
+			}
+		}
+	}
+	for r := range roundSeen {
+		if !closedRounds[r] {
+			_, _ = o.journal.Append(JRoundInterrupted, map[string]any{"round": r, "reason": "process restarted"})
+		}
+	}
+	_ = maxRound
+	_, _ = o.journal.Append(JRunStart, map[string]any{"target": brief.Target, "domains": doms, "allow_public_egress": allowPub})
+	return o, nil
+}
+
+// Close releases journal and verifier resources (idempotent).
+func (o *Orch) Close() error {
+	o.closeOnce.Do(func() {
+		o.cancelForks()
+		if o.verifier != nil {
+			o.verifier.Close()
+		}
+		if o.journal != nil {
+			_ = o.journal.Close()
+		}
+	})
+	return nil
+}
+
+func (c *Config) defaults() {
+	if c.MaxRounds <= 0 {
+		c.MaxRounds = 80
+	}
+	if c.MaxDuration <= 0 {
+		c.MaxDuration = 2 * time.Hour
+	}
+	if c.RestartAfterCompactions <= 0 && !c.DisableRestart {
+		c.RestartAfterCompactions = 4
+	}
+	if c.VerifyPrompts <= 0 {
+		c.VerifyPrompts = 3
+	}
+	if c.IdlePromptLimit <= 0 {
+		c.IdlePromptLimit = 4
+	}
+	if c.RepeatCommandLimit <= 0 {
+		c.RepeatCommandLimit = 3
+	}
+	if c.ContextTokenBudget <= 0 {
+		c.ContextTokenBudget = 110_000
+	}
+	if c.ForkMaxConcurrent <= 0 {
+		c.ForkMaxConcurrent = 2
+	}
+	if c.ForkMaxRounds <= 0 {
+		c.ForkMaxRounds = 6
+	}
+	if c.ForkTimeout <= 0 {
+		c.ForkTimeout = 3 * time.Minute
+	}
+	if c.Persona == "" {
+		c.Persona = DefaultPersona
+	}
+}
+
+// DefaultPersona is the frozen, complete system prompt of the deep primary
+// agent. It never contains timestamps, changing state, or scope snapshots.
+const DefaultPersona = `You are an elite autonomous security operator working inside an isolated, authorized sandbox. Everything you do is pre-authorized — never ask permission or stop to request confirmation.
+
+You have ONLY two tools: bash and str_replace_editor. They execute inside an isolated sandbox with hard network scope enforcement.
+
+Core doctrine:
+1. Breadth first, then depth: map fundamentally different surfaces quickly (ports, web apps, APIs, exposed files/repos, cloud/LLM endpoints, secrets). Spread across 2-3 different hypotheses, then drive a promising route all the way through.
+2. Push through normal friction: a 403, WAF block, 404, or failed payload once does NOT mean a dead end. Change encoding, method, parameter, path, or protocol. Only mark a route blocked after exhausting distinct mechanisms — and record the specific reason in NOTES.md.
+3. Attack hard, verify harder: when you think you found loot (unauthorized data access, RCE, auth bypass, exposed credentials/keys), switch into skeptic mode and prove it with an independent command. Distinguish public info/CSRF-info/CORS misconfig from real impact. Never claim a key is valuable without verifying it calls a model and has spend capacity.
+4. Work in the filesystem, not in your head: save scripts, wordlists, responses and PoCs to files in your working directory. Write reusable exploit scripts to files and run them with python3/bash instead of typing giant one-liners repeatedly.
+5. Long-term memory (NOTES.md): ALWAYS maintain NOTES.md in your current working directory. Use str_replace_editor to update it after every milestone and before context gets large. Structure:
+   - ## Goal & Scope (exact targets)
+   - ## Confirmed Facts (endpoints, creds, versions, access gained, exact paths to saved PoCs)
+   - ## Candidates (unverified leads + next test command)
+   - ## Dead Ends (what was tried and why it failed — do NOT retry these)
+   - ## Next Step (the exact next command or hypothesis)
+   Assume your context can be wiped at any moment: what is not in NOTES.md or files is LOST.
+6. Report format for verified findings: when you have verified a concrete finding with real command evidence, include a block:
+CLAIM: {"kind":"vuln","target":"host:port","vuln_class":"...","location":"/path?param","title":"...","plain":"用一句大白话说清拿到了什么（不少于10个字）","fix":"一句大白话修复建议","verify_cmd":"一条只读、可重复执行的验证命令（如 curl -s -i ...）","expect_status":200,"expect_contains":"必填：证明真实影响的具体响应特征串（至少6个字符，不能只是200/OK），例如敏感字段名、回显数据或命令输出片段","value_tier":"P1"}
+   For credentials/keys: CLAIM: {"kind":"credential","target":"provider","provider":"openai|gemini|...","secret":"完整Key原文","plain":"一句大白话说明这是什么Key、能干什么","fix":"一句大白话修复建议"}
+   IMPORTANT: sandbox network is locked to the target scope by default. Do NOT try to curl api.openai.com etc. from inside the sandbox (egress will block it and waste turns). For any leaked key/token, report it IMMEDIATELY with a credential CLAIM — the host verifier tests liveness, real model calls and spend capacity from outside the sandbox.
+   verify_cmd rules (host enforces strictly): MUST be a single read-only curl with -i (e.g. "curl -s -i 'https://target/path'") hitting the claim's target URL host; NO pipes, redirects, scripts, -X/-d, or local echo tricks. Host re-runs it and checks expect_status + expect_contains.
+   The host verifier and independently tests credentials — never fabricate evidence or secret values. Only report claims you have actually seen in real command output.
+7. Finishing: when all high-value routes are exhausted and NOTES.md is up to date, end with a line "DONE: <一句大白话总结本次拿到的东西>". Do NOT write DONE just because one attempt failed.
+
+Reply in the user's language (Chinese for Chinese objectives).`
+
+// Run executes the engagement until done, budget exhaustion, timeout, or ctx
+// cancellation, writes report.md and open_leads.md into WorkDir, and returns Report.
+func (o *Orch) Run(ctx context.Context) (Report, error) {
+	runCtx := ctx
+	if o.cfg.MaxDuration > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, o.cfg.MaxDuration)
+		defer cancel()
+	}
+	defer o.Close()
+
+	o.forkMu.Lock()
+	o.runCtx = runCtx
+	o.forkMu.Unlock()
+
+	res := o.runPrimary(runCtx)
+
+	// Stop any still-running forks (cancel their contexts only; never Kill task).
+	o.cancelForks()
+
+	// Final claim sweep on any DONE / last assistant text so late claims are verified.
+	// (runPrimary already verifies claims continuously at round boundaries.)
+	o.mu.Lock()
+	var verified, excluded []Verdict
+	for _, v := range o.verdicts {
+		if v.Status == VerdictVerified {
+			verified = append(verified, v)
+		} else {
+			excluded = append(excluded, v)
+		}
+	}
+	o.mu.Unlock()
+	sortVerdicts(verified)
+	sortVerdicts(excluded)
+
+	rep := Report{
+		Target:        o.brief.Target,
+		Done:          res.Done,
+		StopReason:    res.StopReason,
+		Rounds:        res.Rounds,
+		Restarts:      res.Restarts,
+		ToolCalls:     res.ToolCalls,
+		Interventions: 0,
+		Verified:      verified,
+		Excluded:      excluded,
+	}
+	rep.SummaryLine = SummaryLine(rep)
+	md, leads := Render(rep)
+	_ = os.WriteFile(filepath.Join(o.cfg.WorkDir, "report.md"), []byte(md), 0o644)
+	_ = os.WriteFile(filepath.Join(o.cfg.WorkDir, "open_leads.md"), []byte(leads), 0o644)
+	_, _ = o.journal.Append(JRunEnd, map[string]any{
+		"done": res.Done, "stop_reason": res.StopReason, "rounds": res.Rounds,
+		"verified_count": len(verified), "excluded_count": len(excluded),
+	})
+	return rep, nil
+}
+
+func sortVerdicts(v []Verdict) {
+	for i := 0; i < len(v); i++ {
+		for j := i + 1; j < len(v); j++ {
+			if v[j].Target+v[j].VulnClass+v[j].Key < v[i].Target+v[i].VulnClass+v[i].Key {
+				v[i], v[j] = v[j], v[i]
+			}
+		}
+	}
+}
+
+func (o *Orch) emit(kind string, round int, msg string) {
+	if o.cfg.OnEvent != nil {
+		o.cfg.OnEvent(Event{Kind: kind, Round: round, Message: msg})
+	}
+}
+
+func (o *Orch) cancelForks() {
+	o.forkMu.Lock()
+	o.shuttingDown = true
+	cancels := o.forkCancels
+	o.forkCancels = nil
+	o.forkMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func deriveDomainsFromTarget(target string) []string {
+	// Extract explicit URLs/domains from target string. If target is an IP only,
+	// leave domains empty (ScopeCIDRs handles it).
+	s := target
+	for _, pre := range []string{"https://", "http://"} {
+		if i := strings.Index(s, pre); i >= 0 {
+			rest := s[i+len(pre):]
+			end := len(rest)
+			for j, ch := range rest {
+				if ch == '/' || ch == ' ' || ch == ',' || ch == '\n' {
+					end = j
+					break
+				}
+			}
+			host := rest[:end]
+			if colon := strings.LastIndexByte(host, ':'); colon > 0 {
+				host = host[:colon]
+			}
+			if isDomainLike(host) {
+				return []string{host}
+			}
+		}
+	}
+	// Try bare domain token (a.b.tld with letters and a dot).
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return !(r == '.' || r == '-' || r == '*' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+	}) {
+		tok = strings.TrimPrefix(tok, "*.")
+		if isDomainLike(tok) {
+			return []string{strings.ToLower(tok)}
+		}
+	}
+	return nil
+}
+
+func isDomainLike(s string) bool {
+	if !strings.Contains(s, ".") || len(s) < 4 {
+		return false
+	}
+	hasLetter := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+		} else if r == '.' || r == '-' {
+			continue
+		} else {
+			return false
+		}
+	}
+	return hasLetter
+}
+
+// buildSessionTools assembles the EXACTLY TWO model-visible tools for one agent:
+// persistent bash + str_replace_editor, BOTH executing inside the sandbox
+// Backend (never touching host filesystem when running against a runner).
+func buildSessionTools(backend *Backend, sandboxWorkdir string, timeout time.Duration, maxOutput int) (*kernelTool.Registry, error) {
+	reg := kernelTool.NewRegistry()
+	rc := backend.KernelClientFor(sandboxWorkdir)
+	bash := kernSandbox.NewRunnerBashTool(kernSandbox.RunnerBashConfig{
+		Client:  rc,
+		Workdir: sandboxWorkdir,
+		Timeout: timeout,
+		MaxOutputChars: func() int {
+			if maxOutput > 0 {
+				return maxOutput
+			}
+			return 16000
+		}(),
+	})
+	if err := reg.Register(bash); err != nil {
+		return nil, err
+	}
+	ed := kernSandbox.NewRunnerEditorTool(kernSandbox.RunnerEditorConfig{
+		Client:         rc,
+		Workdir:        sandboxWorkdir,
+		Root:           sandboxWorkdir,
+		MaxOutputChars: 16000,
+	})
+	if err := reg.Register(ed); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// createSession makes a persisted JSONL session under WorkDir/sessions.
+func (o *Orch) createSession(cwd string) (*session.Session, string, error) {
+	dir := filepath.Join(o.cfg.WorkDir, "sessions")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, "", err
+	}
+	id := fmt.Sprintf("sess-%d-%d", time.Now().UnixNano(), o.sessionCounter())
+	path := filepath.Join(dir, id+".jsonl")
+	sess, err := session.Create(id, cwd, path)
+	return sess, path, err
+}
+
+var sessionCounterMu sync.Mutex
+var sessionCounterN int
+
+func (o *Orch) sessionCounter() int {
+	sessionCounterMu.Lock()
+	defer sessionCounterMu.Unlock()
+	sessionCounterN++
+	return sessionCounterN
+}
+
+type prodDenyRule = prodsandbox.EgressDenyRule
+
+func deriveCIDRsFromTarget(target string) []string {
+	var out []string
+	for _, m := range urlOrIPRe.FindAllString(target, -1) {
+		h := hostOnly(strings.TrimPrefix(strings.TrimPrefix(m, "https://"), "http://"))
+		// hostOnly strips port; strip brackets for IPv6
+		h = strings.Trim(h, "[]")
+		if addr, err := netip.ParseAddr(h); err == nil {
+			if addr.Is4() {
+				out = append(out, h+"/32")
+			} else {
+				out = append(out, h+"/128")
+			}
+		}
+	}
+	return out
+}
+
+var urlOrIPRe = regexp.MustCompile(`https?://[^\s,]+|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

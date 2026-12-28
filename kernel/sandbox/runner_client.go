@@ -55,16 +55,15 @@ type RunnerClient struct {
 	AllowPublicEgress bool
 	// HTTPClient is optional; default has no total timeout (per-exec timeout applies).
 	HTTPClient *http.Client
+	// ExecFn, when non-nil, replaces the raw HTTP /v1/exec transport. Production
+	// callers inject a protocol-3 lease adapter (wrapping sandbox.Client.Exec)
+	// here so strict run_isolation=required runners accept every command while
+	// tools keep using this package's RunnerBash/RunnerEditor abstractions.
+	ExecFn func(ctx context.Context, req ExecRequest) (*ExecResponse, error)
 }
 
 // Exec runs one command inside the sandbox with hard sandbox + network policy.
 func (c *RunnerClient) Exec(ctx context.Context, req ExecRequest) (*ExecResponse, error) {
-	if strings.TrimSpace(c.BaseURL) == "" {
-		return nil, errors.New("sandbox runner base URL is required")
-	}
-	if c.TaskID == "" {
-		return nil, errors.New("sandbox task id is required")
-	}
 	if req.RunDir == "" {
 		req.RunDir = c.RunDir
 	}
@@ -79,6 +78,15 @@ func (c *RunnerClient) Exec(ctx context.Context, req ExecRequest) (*ExecResponse
 	}
 	if !req.AllowPublicEgress {
 		req.AllowPublicEgress = c.AllowPublicEgress
+	}
+	if c.ExecFn != nil {
+		return c.ExecFn(ctx, req)
+	}
+	if strings.TrimSpace(c.BaseURL) == "" {
+		return nil, errors.New("sandbox runner base URL is required")
+	}
+	if c.TaskID == "" {
+		return nil, errors.New("sandbox task id is required")
 	}
 
 	body, err := json.Marshal(req)

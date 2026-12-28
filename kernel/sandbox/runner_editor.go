@@ -15,6 +15,12 @@ type RunnerEditorConfig struct {
 	Client         *RunnerClient
 	MaxOutputChars int
 	Description    string
+	// Workdir is the sandbox working directory for the editor subprocess
+	// (relative path resolution and filesystem confinement context).
+	Workdir string
+	// Root, when non-empty, confines every editor path inside this sandbox
+	// directory (checked with os.path.realpath so symlink escapes fail closed).
+	Root string
 }
 
 // editorRequestChunkBytes is the maximum base64 payload carried by one
@@ -46,6 +52,16 @@ TRUNC = "<response clipped><NOTE>To save on context only part of this file has b
 
 def clip(s):
     return s if len(s) <= max_out else s[:max_out] + TRUNC
+
+root_dir = os.environ.get("KERNEL_EDITOR_ROOT", "")
+
+def enforce_root(path):
+    if not root_dir:
+        return
+    rp = os.path.realpath(path)
+    rr = os.path.realpath(root_dir)
+    if rp != rr and not rp.startswith(rr + os.sep):
+        raise RuntimeError("path %s escapes confined root %s" % (path, rr))
 
 def load_request():
     parts = int(os.environ.get("KERNEL_REQ_PARTS", "0"))
@@ -92,6 +108,7 @@ try:
     if not path or not os.path.isabs(path):
         sys.stderr.write("The path %s is not an absolute path, it should start with '/'." % path)
         sys.exit(1)
+    enforce_root(path)
 
     if cmd == "view":
         if not os.path.exists(path):
@@ -230,13 +247,14 @@ func NewRunnerEditorTool(cfg RunnerEditorConfig) *kernelTool.Tool {
 			if check.Command == "" {
 				return "", fmt.Errorf("command is required")
 			}
-			env, err := editorRequestEnv(cfg.MaxOutputChars, raw)
+			env, err := editorRequestEnv(cfg.MaxOutputChars, cfg.Root, raw)
 			if err != nil {
 				return "", err
 			}
 			res, err := cfg.Client.Exec(ctx, ExecRequest{
 				Argv:      []string{"python3", "-c", editorPythonScript},
 				Env:       env,
+				Workdir:   cfg.Workdir,
 				TimeoutMS: 60_000,
 			})
 			if err != nil {
@@ -260,13 +278,16 @@ func NewRunnerEditorTool(cfg RunnerEditorConfig) *kernelTool.Tool {
 // editorRequestEnv builds the environment passed to the sandbox Python process:
 // KERNEL_MAX_OUT plus the base64-encoded request JSON split across
 // KERNEL_REQ_0..N-1 chunks, with KERNEL_REQ_PARTS holding the count.
-func editorRequestEnv(maxOutputChars int, raw json.RawMessage) (map[string]string, error) {
+func editorRequestEnv(maxOutputChars int, editorRoot string, raw json.RawMessage) (map[string]string, error) {
 	b64 := base64.StdEncoding.EncodeToString(raw)
 	parts := (len(b64) + editorRequestChunkBytes - 1) / editorRequestChunkBytes
 	if parts == 0 {
 		parts = 1
 	}
 	env := make(map[string]string, parts+2)
+	if editorRoot != "" {
+		env["KERNEL_EDITOR_ROOT"] = editorRoot
+	}
 	env["KERNEL_MAX_OUT"] = fmt.Sprintf("%d", maxOutputChars)
 	env[editorPayloadPartsEnv] = fmt.Sprintf("%d", parts)
 	for i := 0; i < parts; i++ {

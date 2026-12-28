@@ -233,6 +233,7 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 		if deps.SandboxRunner != nil {
 			rcfg := sandbox.RunnerBashConfig{
 				Client:         deps.SandboxRunner,
+				Workdir:        deps.CWD,
 				Timeout:        bcfg.Timeout,
 				MaxOutputChars: bcfg.MaxOutputChars,
 				Description:    bcfg.Description,
@@ -272,7 +273,7 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 		}
 		if deps.SandboxRunner != nil {
 			t := sandbox.NewRunnerEditorTool(sandbox.RunnerEditorConfig{
-				Client: deps.SandboxRunner, MaxOutputChars: ecfg.MaxOutputChars, Description: ecfg.Description,
+				Client: deps.SandboxRunner, Workdir: deps.CWD, MaxOutputChars: ecfg.MaxOutputChars, Description: ecfg.Description,
 			})
 			if err := reg.Register(t); err != nil {
 				return nil, err

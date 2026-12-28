@@ -27,6 +27,15 @@ type RunnerBashConfig struct {
 	// inside StateDir and never written to an arbitrary caller-provided path
 	// inside the workspace (which would clobber user files).
 	StateFile      string
+	// Workdir is the initial working directory inside the sandbox for this
+	// instance's shell (before the model runs any cd). Empty means the
+	// runner's default workdir. Distinct agents sharing a RunDir should each
+	// pass a distinct Workdir so their shells start isolated.
+	Workdir string
+	// KillOnCancel kills the ENTIRE sandbox task (via Kill) when a bash call
+	// is cancelled. Default false: never kill a shared task just to stop one
+	// command (the exec TimeoutMS and context cancellation handle the call).
+	KillOnCancel   bool
 	Timeout        time.Duration // default 300s
 	MaxOutputChars int           // default 16000
 	Description    string
@@ -62,10 +71,10 @@ func NewRunnerBashTool(cfg RunnerBashConfig) *kernelTool.Tool {
 	if cfg.Description == "" {
 		cfg.Description = defaultSandboxBashDescription
 	}
-	// st.cwd starts empty: the first call runs in whatever working directory
-	// the runner starts the process in (its initialDirectory/workdir policy),
-	// and the shell reports $PWD back so later calls restore it.
-	st := &runnerBashState{}
+	// st.cwd starts at cfg.Workdir (when set): the first call runs there and
+	// the shell reports $PWD back so later calls restore it. When empty, the
+	// runner's default working directory applies.
+	st := &runnerBashState{cwd: cfg.Workdir}
 	mu := make(chan struct{}, 1)
 
 	exec := func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -123,10 +132,11 @@ func NewRunnerBashTool(cfg RunnerBashConfig) *kernelTool.Tool {
 			wrapped := buildStateWrappedCommand(dir, st.cwd, st.nonce, args.Command, createDir)
 			res, err = cfg.Client.Exec(ctx, ExecRequest{
 				Argv:      []string{"bash", "--noprofile", "--norc", "-c", wrapped},
+				Workdir:   cfg.Workdir,
 				TimeoutMS: timeoutMS,
 			})
 			if err != nil {
-				if ctx.Err() != nil {
+				if cfg.KillOnCancel && ctx.Err() != nil {
 					_ = cfg.Client.Kill(context.Background())
 				}
 				return "", err

@@ -431,7 +431,7 @@ func (s *Session) DeriveMessages() []llm.Message {
 			continue
 		}
 		switch ev.Type {
-		case EventUserMessage:
+		case EventUserMessage, EventCompaction:
 			out = append(out, md.Message)
 		case EventAssistantMessage:
 			if len(md.Message.Content) == 0 {

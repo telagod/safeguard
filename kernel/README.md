@@ -90,3 +90,29 @@ safeguard-minimal -auto -preset minimal \
   -prompt "评估 https://target.example.com 并找出可验证的高危漏洞" \
   -runner http://safeguard-runner:8789 -task-id 123 -target-domain target.example.com
 ```
+
+## Long-horizon orchestration (`kernel/orch`) & `cmd/safeguard-auto`
+
+`kernel/orch` turns the 2-tool minimal kernel into a **zero-approval, long-horizon autonomous security operator** with plain-language verified reporting.
+
+Run it (simplest form — just a target and a model):
+
+```bash
+go run ./cmd/safeguard-auto -target example.com -model <model> -key <api-key> -base-url <llm-url>
+```
+
+Against production `safeguard-runner` (strict `run_isolation=required`, protocol-3 leases):
+
+```bash
+safeguard-auto -target example.com -model <model> -key <api-key> \
+  -runner http://safeguard-runner:8789 -runner-token "$SAFEGUARD_RUNNER_TOKEN" \
+  -task-id 123 -strict
+```
+
+What it guarantees:
+- **2 tools only**: `bash` and `str_replace_editor`, both executed inside the sandbox via a pluggable `ExecFn` adapter (production `sandbox.Client` protocol-3 `/v2` lease tickets, plain `/v1`, or local).
+- **One deep primary session** across rounds (fixed complete persona, byte-identical tools + system prompt for KV-cache reuse). Nudges/verify hints ride in tail user messages; `<hint>` repeat warnings are appended to new tool results before logging.
+- **Zero approvals, hard IP scope**: sandbox egress defaults to `AllowPublicEgress=false` restricted to target domains (+subdomains) and target IP CIDRs. All agents and forks share `RunDir="main"` (no worker retirement) with separate `Workdir` subdirectories. Fork cancellation only cancels that fork's context — **never** task-wide `/kill`.
+- **Host-verified loot only**: a model's `DONE:` is not proof. The host Verifier only marks a vuln `verified` when `verify_cmd` is a strict read-only `curl` hitting the claim's in-scope target host AND independently replays with matching HTTP status and non-trivial body marker. Credentials run production `verifier.Dispatcher` probes + optional 1-token chat probe + `verifier.ApplyQualificationMetadata` (live + model callable + spend > $5, else `sealed`), with raw secrets redacted from report evidence. Same-source findings merge by root-cause key.
+- **Durable notes & crash recovery**: host `PreStep` reminds the model to checkpoint `NOTES.md` before context fills; clean-context restart reads `NOTES.md` from **inside the sandbox** (only if non-trivial, otherwise forces a checkpoint turn first). `run.jsonl` is fsync'd on every event and marks unclosed rounds `interrupted` on resume.
+- **Plain output**: `report.md` (verified loot only: 目标 / 拿到啥 / 证据 / 咋修, or "本次没有确认的战果") + `open_leads.md` (excluded, sealed, unverified leads with concrete reasons) + one-line summary with `0 次人工介入`.

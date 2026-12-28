@@ -251,8 +251,8 @@ type alignedMsg struct {
 // deriveAlignedMessages mirrors session.DeriveMessages but records the surface
 // node index each derived message came from so compaction boundaries can be
 // computed in node space without the divergence caused by skipped empty
-// assistant messages. Note: session.DeriveMessages skips EventCompaction rows
-// (it only handles user/assistant/tool_result), so they are skipped here too.
+// assistant messages. EventCompaction rows map to user messages just like in
+// session.DeriveMessages.
 func deriveAlignedMessages(nodes []int64, bySeq map[int64]session.Event) []alignedMsg {
 	out := make([]alignedMsg, 0, len(nodes))
 	for i, seq := range nodes {
@@ -265,7 +265,7 @@ func deriveAlignedMessages(nodes []int64, bySeq map[int64]session.Event) []align
 			continue
 		}
 		switch ev.Type {
-		case session.EventUserMessage:
+		case session.EventUserMessage, session.EventCompaction:
 			out = append(out, alignedMsg{msg: md.Message, typ: ev.Type, node: i})
 		case session.EventAssistantMessage:
 			if len(md.Message.Content) == 0 {

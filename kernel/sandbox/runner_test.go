@@ -615,7 +615,7 @@ func TestBashToolCancelledContextDoesNotDeadlock(t *testing.T) {
 // and reassemble to the exact JSON payload.
 func TestEditorRequestEnvChunksWithinLimit(t *testing.T) {
 	raw := json.RawMessage(`{"command":"create","path":"/workspace/a","file_text":"` + strings.Repeat("x", 9000) + `"}`)
-	env, err := editorRequestEnv(16000, raw)
+	env, err := editorRequestEnv(16000, "", raw)
 	if err != nil {
 		t.Fatal(err)
 	}

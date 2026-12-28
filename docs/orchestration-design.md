@@ -117,3 +117,27 @@
 - `restart_after_compactions`: 4，`verify_prompts`: 3，`idle_prompt_limit`: 3，`repeat_command_limit`: 3
 - `forks`: 默认开启、最多 2 并发、每个最多 6 轮 / 3 分钟（简单侦察类任务，如“列出这些子域名的开放 HTTP 服务标题”）
 - 预算耗尽或超时：立即停止开新轮，已产生的候选战果照常验证一次，输出 `report.md` 和 `open_leads.md` 并写明停止原因。
+
+---
+
+## 六、落地实现补充（2026-12-28，`kernel/orch` + `cmd/safeguard-auto`）
+
+结合 Anthropic《Effective context engineering》、Cognition《Don't Build Multi-Agents》、Manus 上下文工程、Strix / ARTEX 原版 solo agent 的实战经验，实现时在原设计基础上做了以下收敛与强化：
+
+1. **默认严格 IP 隔离（`AllowPublicEgress=false`）**：沙箱默认只放行目标域名（含所有子域名）与目标 IP 的 `/32`、`/128`（自动从 Target 推导），不放开公网。
+   - 凭据（Key）验证**由宿主验证器直接调用生产探针发起**，不需要沙箱访问 `api.openai.com` 等官方接口，因此无需为测 Key 放开公网，也避免了沙箱内越界测试。模型在沙箱里发现的 Key 直接发 `CLAIM` 给宿主验证即可。
+   - 宿主验证器自带 SSRF 防护：拒绝请求 `BaseURL` 指向 loopback / 内网 / 云元数据地址。
+2. **防战果伪造的三道硬闸门（在宿主侧，模型无法绕过）**：
+   - `verify_cmd` 必须是**单条只读 `curl -s -i` 命令**（词法级拒绝管道、重定向、`;`/`&` 命令串联、`$()`、反引号、`-X/-d/-T/-o/--url` 等一切非 GET 参数），且 URL 主机必须与该 CLAIM 声明的目标主机一致（严禁 `echo 200` 或 curl 别的网站伪造战果）。
+   - 独立在沙箱内重放，严格匹配 HTTP 响应状态行（`HTTP/x 200`）与非空、非泛泛的 `expect_contains` 特征串（至少 6 个字符，拒绝 `200`/`OK`/`success`）。
+   - 模型说 `DONE:` 不算数：只要还有未通过验证的 `CLAIM` 线索，宿主就把驳回原因作为下一轮 user 消息怼回去要求补证据或诚实标为排除；且 `DONE:` 必须全程至少有过真实工具调用。
+3. **宿主强制的“先写笔记、再压缩” + 上下文触顶兜底恢复**：
+   - `PreStep` 定期提醒模型用 `str_replace_editor` 更新 `NOTES.md`（追加在尾部 user 消息，不破坏 KV-cache 前缀）。
+   - 压缩器把较早历史压缩为一条 user 摘要，边界严格对齐“前一条是已完成 assistant 文本、后一条也是 assistant”，保证不会切开任何 `tool_call`/`tool_result` 对，也不会产生相邻 user 消息；同时修复了 `session.DeriveMessages` 原先忽略 `EventCompaction`（导致压缩后摘要对模型不可见）的内核 bug。
+   - 压缩超过 4 次（或模型直接报 context-exceeded 且本地压缩失败）时，自动从**沙箱内** `cat NOTES.md` 读取真实笔记开启干净会话继续（若笔记为空则不重启，先催它写笔记，防止丢记忆冷启动）。
+4. **防打转与缓存友好**：除完全相同命令连续重复 3 次追加 `<hint>` 外，额外检测“换汤不换药”的模板级重复（如连打递增 ID 的同类请求，最近 14 条内出现 10 次相同命令模板），在工具结果末尾提醒换攻击面。系统提示词与工具定义在一次 run 内字节级不变（已有测试断言）。
+5. **真实探针复用生产 `verifier` 引擎**：Key 走 `verifier.Dispatcher.VerifyNow`（内置 Go 探针 + 内嵌 YAML 探针包）做存活检查；对只查了 `/v1/models` 没测模型调用的 OpenAI 兼容网关，宿主自动追加一次 1-token `chat/completions` 真实调用探测；最终统一由 `verifier.ApplyQualificationMetadata` 执行 `存活 + 模型可调用 + 可花费额度 > $5` 门槛，不满足一律 `sealed`，且写入报告的 PoC 证据、原因文本全部把原始 Key 替换为 `<redacted>`。
+6. **代码与入口**：
+   - `kernel/orch`：`orch.go`（入口/配置）、`backend.go`（生产 `sandbox.Client` 协议 3 `/v2` 租约 / `KernelClient` / 本地执行三后端）、`loop.go`（主链外循环）、`compact.go`、`verify.go`、`report.go`、`journal.go`、`fork.go`（只读侦察支线，`RunDir="main"` + 独立 `workdir`，只 cancel 不 Kill）。
+   - CLI：`cmd/safeguard-auto`，一条命令即可运行：
+     `safeguard-auto -target example.com -model <model> -key <key> -base-url <llm-url> [-runner http://runner:8789 -task-id <id> -strict]`
