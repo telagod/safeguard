@@ -24,6 +24,7 @@ import (
 	kagent "github.com/telagod/safeguard/kernel/agent"
 	"github.com/telagod/safeguard/kernel/llm"
 	"github.com/telagod/safeguard/kernel/preset"
+	"github.com/telagod/safeguard/kernel/runner"
 	"github.com/telagod/safeguard/kernel/sandbox"
 )
 
@@ -45,6 +46,9 @@ func main() {
 		scopeCIDRs  = flag.String("scope-cidrs", "", "comma-separated allowed egress CIDRs")
 		allowPublic = flag.Bool("allow-public-egress", true, "allow public internet egress from sandbox")
 		maxDuration = flag.Duration("max-duration", 30*time.Minute, "max total run duration")
+		auto        = flag.Bool("auto", false, "long-chain fully autonomous mode (auto-continue until proven DONE, no extra tools)")
+		maxRounds   = flag.Int("max-rounds", 60, "max autonomous turns when -auto is set")
+		targetDom   = flag.String("target-domain", "", "target root domain auto-allowed in sandbox egress (includes subdomains, no approval)")
 	)
 	flag.Parse()
 
@@ -79,6 +83,9 @@ func main() {
 		CWD:        *cwd,
 		RawOnEvent: makePrinter(),
 	}
+	if *targetDom != "" {
+		*scopes = strings.TrimSpace(*scopes + "," + strings.TrimPrefix(*targetDom, "*."))
+	}
 	if *runnerURL != "" {
 		deps.SandboxRunner = &sandbox.RunnerClient{
 			BaseURL: *runnerURL, Token: *runnerToken, TaskID: *taskID, RunDir: *runDir,
@@ -88,17 +95,50 @@ func main() {
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), *maxDuration)
+	defer cancel()
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if *auto {
+		r := runner.New(runner.Config{MaxRounds: *maxRounds, MaxDuration: *maxDuration}, deps)
+		exitCode := 0
+		for item, err := range r.Run(ctx, *promptText) {
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "\n[error]", err)
+				os.Exit(1)
+			}
+			if item.Agent != nil {
+				ev := *item.Agent
+				if ev.Kind == kagent.EventTextDelta {
+					fmt.Print(ev.Text)
+				} else if ev.Kind == kagent.EventToolCall {
+					fmt.Fprintf(os.Stderr, "\n[$] %s %s\n", ev.Call.Name, ev.Call.ArgumentsJSON)
+				}
+			}
+			if item.Status != nil {
+				switch item.Status.Kind {
+				case "verify", "nudge":
+					fmt.Fprintf(os.Stderr, "\n[autonomous %s]\n", item.Status.Kind)
+				}
+			}
+			if item.Result != nil {
+				fmt.Println()
+				fmt.Fprintf(os.Stderr, "\n[result] done=%v rounds=%d stop=%s\n", item.Result.Done, item.Result.Rounds, item.Result.StopReason)
+				if !item.Result.Done {
+					exitCode = 1
+				}
+			}
+		}
+		os.Exit(exitCode)
+	}
+
 	built, err := preset.Build(p, deps)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "build error:", err)
 		os.Exit(1)
 	}
 	defer built.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), *maxDuration)
-	defer cancel()
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	for ev, err := range built.Agent.Prompt(ctx, *promptText) {
 		if err != nil {

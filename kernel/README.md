@@ -68,3 +68,25 @@ Keeping the model's tool surface at 2 tools does not mean the host cannot drive 
 ## License
 
 MIT — see `kernel/LICENSE`.
+
+## Long-chain full autonomy (`-auto` / `kernel/runner`)
+
+Autonomy lives in a thin outer loop, not in extra tools or extra LLM personas:
+
+- **Same two tools**: the model still sees only `bash` and `str_replace_editor`, and still uses one frozen complete persona.
+- **Zero approval waiting**: safety is the execution backend (`safeguard-runner` enforces scope domains/CIDRs, hard-denies loopback/metadata/private ranges outside scope). `ScopeDomains` includes subdomains automatically; `ask` never suspends.
+- **File as durable memory**: the persona instructs keeping `NOTES.md` updated with state, findings and dead ends.
+- **Deterministic outer loop** (`kernel/runner`, zero extra LLM calls):
+  - Stops only on an explicit `DONE: <result>` line backed by real tool calls (otherwise re-prompts to verify, bounded by `VerifyPrompts`).
+  - Nudges immediately if the model replies with text only (bounded by `IdlePromptLimit`).
+  - Appends a one-line `<hint>` to a bash result when the exact same command repeats (`RepeatCommandLimit`).
+  - Clean-context restart from `NOTES.md` after `RestartAfterCompactions` compactions (prevents long-context drift).
+  - Bounded by `MaxRounds` and `MaxDuration`.
+
+CLI:
+```bash
+safeguard-minimal -auto -preset minimal \
+  -format openai -base-url https://api.deepseek.com/v1 -key "$KEY" -model deepseek-chat \
+  -prompt "评估 https://target.example.com 并找出可验证的高危漏洞" \
+  -runner http://safeguard-runner:8789 -task-id 123 -target-domain target.example.com
+```
