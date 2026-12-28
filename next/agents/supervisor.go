@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,9 +46,6 @@ type Supervisor struct {
 
 	// runMu guarantees only one supervisor turn runs at a time.
 	runMu sync.Mutex
-
-	sessMu sync.Mutex
-	sess   *session.Session
 
 	batchSeq atomic.Int64
 
@@ -101,14 +97,7 @@ func (s *Supervisor) notifySignal() {
 	}
 }
 
-func (s *Supervisor) closeSession() {
-	s.sessMu.Lock()
-	defer s.sessMu.Unlock()
-	if s.sess != nil {
-		_ = s.sess.Close()
-		s.sess = nil
-	}
-}
+func (s *Supervisor) closeSession() {}
 
 func (s *Supervisor) loop() {
 	ticker := time.NewTicker(2 * time.Second)
@@ -271,20 +260,10 @@ func (s *Supervisor) Instruct(ctx context.Context, actor, text string, runIDs []
 }
 
 func (s *Supervisor) openSession(path string) (*session.Session, error) {
-	s.sessMu.Lock()
-	defer s.sessMu.Unlock()
-	if s.sess != nil {
-		return s.sess, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	sess, err := openOrCreateSession(path)
-	if err != nil {
-		return nil, err
-	}
-	s.sess = sess
-	return sess, nil
+	// Each supervisor turn opens (or creates) the session log fresh and closes it
+	// via ag.Close() at turn end. kagent.New recovers the highest turn number from
+	// EventTurnStart entries so turn numbers stay monotonic across turns.
+	return openOrCreateSession(path)
 }
 
 func (s *Supervisor) runTurn(ctx context.Context, userPrompt, turnID string) (string, error) {

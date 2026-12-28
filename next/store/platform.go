@@ -79,6 +79,15 @@ type UsageTotals struct {
 	AvgLatencyMS     float64 `json:"avg_latency_ms"`
 }
 
+// AgentTokensToday returns input+output tokens consumed today (UTC) by the
+// chat/supervisor agents (tagged run_id = agent:chat | agent:supervisor).
+func (s *Store) AgentTokensToday(ctx context.Context) (int64, error) {
+	var sum int64
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(SUM(input_tokens + output_tokens), 0)
+        FROM v2_llm_usage WHERE run_id IN ('agent:chat','agent:supervisor') AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC')`).Scan(&sum)
+	return sum, err
+}
+
 // UsageTotalsSince returns totals for the last days.
 func (s *Store) UsageTotalsSince(ctx context.Context, days int) (UsageTotals, error) {
 	t := UsageTotals{Days: days}

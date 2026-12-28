@@ -166,23 +166,7 @@ func (s *Service) buildAgentProvider(ctx context.Context, role string) (llm.Prov
 
 // agentDailyTokens sums tokens consumed by chat/supervisor roles today.
 func (s *Service) agentDailyTokens(ctx context.Context) (int64, error) {
-	// Approximate today's usage by summing today's rows via UsageTotalsSince(1)
-	// would include runs, so use a dedicated query via ListRecentUsage bounded scan.
-	rows, err := s.st.ListRecentUsage(ctx, 5000)
-	if err != nil {
-		return 0, err
-	}
-	cutoff := time.Now().UTC().Truncate(24 * time.Hour)
-	var sum int64
-	for _, u := range rows {
-		if u.CreatedAt.Before(cutoff) {
-			continue
-		}
-		if u.RunID == "agent:chat" || u.RunID == "agent:supervisor" || u.Purpose == "chat:chat" || u.Purpose == "supervisor" {
-			sum += u.InputTokens + u.OutputTokens
-		}
-	}
-	return sum, nil
+	return s.st.AgentTokensToday(ctx)
 }
 
 func (s *Service) auditAgent(ctx context.Context, actor, action, target, detail string) {
