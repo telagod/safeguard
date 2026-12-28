@@ -12,7 +12,7 @@ import (
 
 func TestCompactionSummaryKeepsAlternationAndToolChains(t *testing.T) {
 	prov := &scriptProvider{fn: func(call int, req llm.Request) (llm.Message, llm.StopReason, error) {
-		return textMsg("SUMMARY_TEXT"), llm.StopEndTurn, nil
+		return textMsg("SUMMARY_TEXT with EXACT_TOKEN_ABC123 and payload %27%20OR%201=1"), llm.StopEndTurn, nil
 	}}
 	sess, err := session.Create("s", "", "")
 	if err != nil {
@@ -29,10 +29,10 @@ func TestCompactionSummaryKeepsAlternationAndToolChains(t *testing.T) {
 		_, _ = sess.AppendAssistantMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{
 			llm.TextBlock("running"), llm.ToolCallBlock("c"+id, "bash", `{"command":"ls"}`),
 		}}, nil, turn, 1)
-		_, _ = sess.AppendToolResult(session.ToolResultPayload(llm.Block{Type: llm.BlockToolResult, ToolCallID: "c" + id, Content: "output " + id}), turn, 1)
+		_, _ = sess.AppendToolResult(session.ToolResultPayload(llm.Block{Type: llm.BlockToolResult, ToolCallID: "c" + id, Content: "output " + strings.Repeat("y", 120) + " " + id}), turn, 1)
 		_, _ = sess.AppendAssistantMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{llm.TextBlock("got output " + id)}}, nil, turn, 2)
 	}
-	compact := buildCompactor(prov, "m")
+	compact := BuildSecurityCompactor(prov, "m", 360)
 	ok, err := compact(context.Background(), sess, "m")
 	if err != nil || !ok {
 		t.Fatalf("compaction did not run: ok=%v err=%v", ok, err)
@@ -40,7 +40,7 @@ func TestCompactionSummaryKeepsAlternationAndToolChains(t *testing.T) {
 	msgs := sess.DeriveMessages()
 	hasSummary := false
 	for i, m := range msgs {
-		if strings.Contains(m.Text(), "SUMMARY_TEXT") {
+		if strings.Contains(m.Text(), "SUMMARY_TEXT with EXACT_TOKEN_ABC123") {
 			hasSummary = true
 			if m.Role != llm.RoleUser {
 				t.Fatalf("summary role is %s, expected user", m.Role)

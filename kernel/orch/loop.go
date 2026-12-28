@@ -72,6 +72,9 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 	stopReason := "completed"
 	done := false
 
+	if err := o.deploySandboxHelpers(ctx, sandboxWorkdir); err != nil {
+		o.emit("verify", 0, "沙箱 helper 部署警告："+err.Error())
+	}
 	// Always ensure the operator's explicit target is represented in the ledger.
 	existingHyps, _ := o.ledger.Snapshot()
 	if len(existingHyps) == 0 {
@@ -125,6 +128,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		})
 		o.emit("hypothesis", res.Rounds, fmt.Sprintf("深入战线 %s（第 %d 次会话）：%s", hyp.ID, attemptNo, hyp.Title))
 
+		o.syncLedgerToSandbox(ctx, sandboxWorkdir)
 		seg := o.runAttackSegment(ctx, sandboxWorkdir, hyp, attemptNo, &res, &globalCompactions)
 
 		switch seg.Kind {
@@ -623,7 +627,7 @@ func (o *Orch) buildAgentForSession(ctx context.Context, sess *session.Session, 
 
 func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, label string, compactions *atomic.Int32, liveInput *atomic.Int64, preStepStop func() bool) *kagent.Agent {
 	reg, _ := buildSessionTools(o.backend, sess.CWD(), 300*time.Second, 16000)
-	compact := buildCompactor(o.cfg.Provider, o.cfg.Model)
+	compact := BuildSecurityCompactor(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget)
 	ag, _ := kagent.New(kagent.Options{
 		SystemPrompt:          o.cfg.Persona,
 		Model:                 o.cfg.Model,
@@ -656,7 +660,7 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 
 func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, compactions *int, liveInput *atomic.Int64, preStepStop func() bool) *kagent.Agent {
 	reg, _ := buildSessionTools(o.backend, sess.CWD(), 300*time.Second, 16000)
-	compact := buildCompactor(o.cfg.Provider, o.cfg.Model)
+	compact := BuildSecurityCompactor(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget)
 	stepCounter := 0
 	ag, _ := kagent.New(kagent.Options{
 		SystemPrompt:          o.cfg.Persona,
