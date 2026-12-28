@@ -308,7 +308,7 @@ func (p *shellPool) initialize(ctx context.Context, sess BashSession) error {
 		default:
 		}
 		txt, _ := sess.Read()
-		if strings.Count(txt, initToken) >= 2 || strings.Contains(txt, "\n"+initToken+"\r\n") || strings.HasSuffix(txt, "\n"+initToken) {
+		if hasStandaloneLine(txt, initToken) {
 			return nil
 		}
 		select {
@@ -459,6 +459,16 @@ func (p *shellPool) runForScope(ctx context.Context, scope *Scope, command strin
 		default:
 		}
 	}
+}
+
+// hasStandaloneLine reports whether token appears as its own output line.
+// The token never appears unquoted in the init script, so during the pre-stty
+// command echo its surrounding characters are single quotes or $”, never
+// bare line boundaries.
+func hasStandaloneLine(text, token string) bool {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	needle := "\n" + token + "\n"
+	return strings.HasPrefix(text, token+"\n") || strings.Contains(text, needle)
 }
 
 func mustRead(sess BashSession) string {
