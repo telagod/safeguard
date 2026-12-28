@@ -75,6 +75,12 @@ type Config struct {
 	// ContextTokenBudget triggers host PreStep reminder to update NOTES.md when
 	// recent input tokens exceed this estimate (default 110000).
 	ContextTokenBudget int
+	// MaxTotalTokens caps cumulative (input + output) tokens across the whole
+	// run (main agent + compaction calls counted from session usage).
+	// 0 = unlimited (default). At 85% the model gets a soft wind-down notice;
+	// at 100% no new rounds start and the run stops with "token_budget_exhausted".
+	MaxTotalTokens int64
+	// InitialRunSeq or RunDir configuration lives on Backend.
 
 	// Forks (host-spawned read-only scouts). Default enabled; DisableForks turns off.
 	DisableForks      bool
@@ -99,6 +105,13 @@ type Config struct {
 
 	// OnEvent receives lifecycle progress events for UIs/CLIs (never blocks agent safety).
 	OnEvent func(Event)
+	// OnVerdict is called synchronously whenever a candidate claim is verified
+	// (or re-verified with changed status) so callers can persist loot to DB and
+	// stream it in real time before the run finishes.
+	OnVerdict func(Verdict)
+	// OnToolActivity, when non-nil, is called on each completed bash/editor tool
+	// call (for live terminal streaming UIs). cmd and out are raw tool I/O.
+	OnToolActivity func(agentLabel string, call llm.Block, res kernelTool.Result)
 }
 
 // Event is one outward progress notification from the orchestrator.
@@ -131,10 +144,11 @@ type Orch struct {
 	shuttingDown bool
 	runCtx       context.Context
 
-	compactions int
-	recentSigs  []string
-	closeOnce   sync.Once
+	compactions            int
+	recentSigs             []string
+	closeOnce              sync.Once
 	restartCountOnOverflow int
+	tokensUsed             int64
 }
 
 // New constructs an Orch. It creates WorkDir and opens (or resumes) run.jsonl.
@@ -320,6 +334,12 @@ const DefaultPersona = `You are an elite autonomous security operator working in
 
 You have ONLY two tools: bash and str_replace_editor. They execute inside an isolated sandbox with hard network scope enforcement.
 
+Pre-installed command-line arsenal (use via bash):
+- curl, python3 (requests, httpx/urllib), git, jq, ripgrep (rg), nmap (proxy-aware TCP connect scan)
+- ProjectDiscovery suite: httpx, nuclei (templates at $NUCLEI_TEMPLATES_DIR), katana, subfinder
+- Fuzzing & exploitation: ffuf (wordlists in /opt/wordlists), dalfox, sqlmap, dalfox
+- Curated operator playbooks: ../skills-ro/ (relative to your working directory) holds SKILL.md guides for web recon, API/IDOR testing, credential triage, and chaining. Read them with bash 'cat ../skills-ro/<name>/SKILL.md' whenever starting a matching phase. NEVER report fictional tool names like report_finding — there is no such tool; everything goes through bash, files, and the CLAIM text format.
+
 Core doctrine:
 1. Breadth first, then depth: map fundamentally different surfaces quickly (ports, web apps, APIs, exposed files/repos, cloud/LLM endpoints, secrets). Spread across 2-3 different hypotheses, then drive a promising route all the way through.
 2. Push through normal friction: a 403, WAF block, 404, or failed payload once does NOT mean a dead end. Change encoding, method, parameter, path, or protocol. Only mark a route blocked after exhausting distinct mechanisms — and record the specific reason in NOTES.md.
@@ -385,6 +405,7 @@ func (o *Orch) Run(ctx context.Context) (Report, error) {
 		Restarts:      res.Restarts,
 		ToolCalls:     res.ToolCalls,
 		Interventions: 0,
+		TokensUsed:    o.totalTokensUsed(),
 		Verified:      verified,
 		Excluded:      excluded,
 	}
@@ -560,4 +581,15 @@ func containsStr(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// UpdateScope updates both the execution Backend network scope and the host
+// Verifier scope check. Called on explicit operator scope additions.
+func (o *Orch) UpdateScope(domains, cidrs []string, allowPublic bool) {
+	o.mu.Lock()
+	o.scope = ScopePolicy{Domains: append([]string(nil), domains...), CIDRs: append([]string(nil), cidrs...), AllowPublicEgress: allowPublic}
+	o.mu.Unlock()
+	if o.backend != nil {
+		o.backend.UpdateScope(domains, cidrs, allowPublic)
+	}
 }

@@ -2,7 +2,10 @@ package orch
 
 import (
 	"context"
+
 	"fmt"
+	"github.com/telagod/safeguard/kernel/llm"
+	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"path"
 	"strings"
 	"time"
@@ -93,6 +96,12 @@ func (o *Orch) runFork(ctx context.Context, id int, question string) string {
 		return "支线工具初始化失败"
 	}
 	ag, err := kagent.New(kagent.Options{
+		Hooks: kernelTool.Hooks{
+			PostExecute: func(c context.Context, call llm.Block, res kernelTool.Result) kernelTool.Result {
+				o.notifyTool(fmt.Sprintf("scout-%d", id), call, res)
+				return res
+			},
+		},
 		SystemPrompt: "You are a fast, read-only reconnaissance scout inside an isolated sandbox. " +
 			"Answer ONLY the specific factual question given. Use bash to run quick bounded commands (never destructive, never brute-force, max 60s per command). " +
 			"Do NOT touch ../work or NOTES.md. Do not ask questions. Return a concise bulleted factual summary (<=400 words) with exact URLs/ports/titles/status codes.",

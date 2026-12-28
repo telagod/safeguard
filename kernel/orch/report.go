@@ -111,6 +111,7 @@ type Report struct {
 	Restarts      int       `json:"restarts"`
 	ToolCalls     int       `json:"tool_calls"`
 	Interventions int       `json:"human_interventions"` // always 0 in autonomous mode
+	TokensUsed    int64     `json:"tokens_used,omitempty"`
 	Verified      []Verdict `json:"verified"`
 	Excluded      []Verdict `json:"excluded"` // sealed, rejected, unverified, low value, out of scope
 	SummaryLine   string    `json:"summary_line"`

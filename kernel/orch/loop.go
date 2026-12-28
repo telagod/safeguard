@@ -25,13 +25,15 @@ type primaryResult struct {
 }
 
 type agentRoundStats struct {
-	Text        string
-	ToolCalls   int
-	Compactions int
-	TurnKind    string
-	InputTokens int64
-	UsageSeen   bool
-	Err         error
+	Text              string
+	ToolCalls         int
+	Compactions       int
+	TurnKind          string
+	InputTokens       int64 // last model request input size (context window size)
+	TotalInputTokens  int64 // sum of input tokens over all steps in this turn
+	TotalOutputTokens int64
+	UsageSeen         bool
+	Err               error
 }
 
 // runPrimary drives the deep primary agent loop with one continuous session
@@ -133,6 +135,10 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 			res.StopReason = "max_rounds"
 			break
 		}
+		if res.Rounds > 0 && o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens {
+			res.StopReason = "token_budget_exhausted"
+			break
+		}
 
 		// Inject completed fork summaries at round boundary (only when not a
 		// structured nudge/verify follow-up, so we never create two user prompts).
@@ -147,7 +153,16 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		o.emit("round_start", roundNum, "")
 		res.Rounds = roundNum
 
-		stats := runOnePrompt(ctx, ag, nextPrompt)
+		roundPrompt := nextPrompt
+		if o.cfg.MaxTotalTokens > 0 {
+			used := o.totalTokensUsed()
+			if used >= o.cfg.MaxTotalTokens*85/100 {
+				roundPrompt += "\n\n[预算提醒] 本次任务的 Token 预算即将耗尽（已用超过 85%）。请停止开新战线、不要再跑大范围扫描，立刻把手中已发现的线索验证清楚、写好 NOTES.md 并收尾。"
+			}
+		}
+
+		stats := runOnePrompt(ctx, ag, roundPrompt)
+		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 		res.ToolCalls += stats.ToolCalls
 		totalToolCalls += stats.ToolCalls
 		_, _ = o.journal.Append(JRoundEnd, map[string]any{
@@ -336,7 +351,11 @@ func runOnePrompt(ctx context.Context, ag *kagent.Agent, prompt string) agentRou
 		case kagent.EventToolCall:
 			st.ToolCalls++
 		case kagent.EventAssistantDone:
-			if ev.Usage != nil && ev.Usage.InputTokens > 0 {
+			if ev.Usage != nil {
+				// Sum per-step usage for budget accounting; keep last-step input
+				// size for context window size heuristics.
+				st.TotalInputTokens += ev.Usage.InputTokens
+				st.TotalOutputTokens += ev.Usage.OutputTokens
 				st.InputTokens = ev.Usage.InputTokens
 				st.UsageSeen = true
 			}
@@ -532,6 +551,9 @@ func (o *Orch) extractAndVerifyClaims(ctx context.Context, sess *session.Session
 		}
 		o.verdicts[vd.Key] = vd
 		out = append(out, vd)
+		if o.cfg.OnVerdict != nil {
+			o.cfg.OnVerdict(vd)
+		}
 	}
 	// Snapshot current unverified claims for feedback.
 	o.mu.Unlock()
@@ -679,4 +701,16 @@ func commandTemplateSignature(cmd string) string {
 
 func lastSummarySafe(sess *session.Session) string {
 	return lastAssistantText(sess, "")
+}
+
+func (o *Orch) addTokens(in, out int64) {
+	o.mu.Lock()
+	o.tokensUsed += in + out
+	o.mu.Unlock()
+}
+
+func (o *Orch) totalTokensUsed() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.tokensUsed
 }

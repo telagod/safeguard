@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAFEGUARD · 自动安全验证</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" onclick="location.hash=''">
+      <span class="logo">◆</span> SAFEGUARD <span class="tag">Next</span>
+    </div>
+    <div class="top-right">
+      <span id="model-pill" class="pill pill-muted">加载模型配置…</span>
+      <button class="btn btn-ghost" onclick="openModelModal()">模型设置</button>
+    </div>
+  </header>
+
+  <!-- HOME VIEW -->
+  <main id="home-view" class="container">
+    <section class="hero">
+      <h1>给我一个目标，剩下的全自动。</h1>
+      <p class="subtitle">无人工审批 · Docker + Landlock 强沙箱隔离 · 网络白名单锁死 · 战果经宿主独立复现验证</p>
+      <form id="run-form" class="run-box">
+        <input id="target-input" type="text" required placeholder="粘贴目标域名或 IP，例如 https://app.example.com" autocomplete="off">
+        <input id="objective-input" type="text" placeholder="补充说明（可选）：例如重点查未授权访问和大模型 Key 泄露" autocomplete="off">
+        <div class="run-actions">
+          <label class="checkbox-label" title="默认严格锁定白名单；开启后沙箱可访问公网">
+            <input type="checkbox" id="allow-public"> 允许沙箱访问公网
+          </label>
+          <button type="submit" id="run-submit" class="btn btn-primary btn-lg">开始自动测试</button>
+        </div>
+      </form>
+      <div id="form-error" class="error-banner" hidden></div>
+    </section>
+
+    <section class="runs-section">
+      <div class="section-head">
+        <h2>任务记录</h2>
+        <button class="btn btn-ghost btn-sm" onclick="loadRuns()">刷新</button>
+      </div>
+      <div id="runs-list" class="runs-grid">
+        <div class="empty">暂无任务，在上方输入目标开始第一次自动测试。</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- DETAIL VIEW -->
+  <main id="detail-view" class="detail-container" hidden>
+    <div class="detail-header">
+      <div class="detail-title">
+        <button class="btn btn-ghost btn-sm" onclick="location.hash=''">← 返回</button>
+        <h2 id="d-target"></h2>
+        <span id="d-status" class="badge"></span>
+      </div>
+      <div class="detail-actions">
+        <a id="d-report-link" class="btn btn-ghost btn-sm" href="#" download>导出报告</a>
+        <button id="d-stop-btn" class="btn btn-danger btn-sm" onclick="stopCurrentRun()">停止任务</button>
+      </div>
+    </div>
+    <div id="d-summary" class="summary-banner" hidden></div>
+
+    <div class="detail-grid">
+      <section class="stream-panel">
+        <div class="panel-head">
+          <span>实时操作流</span>
+          <span id="stream-meta" class="muted"></span>
+        </div>
+        <div id="live-stream" class="live-stream"></div>
+      </section>
+
+      <aside class="loot-panel">
+        <div class="panel-head">
+          <span>已确认战果 <strong id="loot-count" class="count-badge">0</strong></span>
+        </div>
+        <div id="loot-list" class="loot-list">
+          <div class="empty muted">正在深挖，确认后的战果会实时出现在这里。</div>
+        </div>
+
+        <details class="leads-details">
+          <summary>未确认与已排除线索（<span id="excluded-count">0</span>）</summary>
+          <div id="excluded-list" class="excluded-list"></div>
+        </details>
+
+        <div class="scope-box">
+          <div class="scope-head">当前网络白名单</div>
+          <div id="scope-info" class="scope-tags"></div>
+          <form id="scope-form" class="scope-add" onsubmit="return addScope(event)">
+            <input id="scope-add-input" type="text" placeholder="追加域名/IP">
+            <button type="submit" class="btn btn-ghost btn-sm">追加</button>
+          </form>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- MODEL MODAL -->
+  <div id="model-modal" class="modal-backdrop" hidden onclick="if(event.target===this)closeModelModal()">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>模型设置</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModelModal()">关闭</button>
+      </div>
+      <div id="model-list" class="model-list"></div>
+      <form id="model-form" class="model-form" onsubmit="return submitModel(event)">
+        <h4>添加模型配置</h4>
+        <div class="form-row">
+          <input name="name" placeholder="名称（如 DeepSeek / Claude）" required>
+          <select name="format">
+            <option value="openai">OpenAI 兼容</option>
+            <option value="anthropic">Anthropic 原生</option>
+          </select>
+        </div>
+        <input name="base_url" placeholder="Base URL，例如 https://api.deepseek.com/v1" required>
+        <div class="form-row">
+          <input name="model" placeholder="模型名，例如 deepseek-chat" required>
+          <input name="api_key" type="password" placeholder="API Key（加密存储）" required>
+        </div>
+        <button type="submit" class="btn btn-primary">保存并设为默认</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -57,12 +57,13 @@ type Backend struct {
 	// verifier replays) must carry an IDENTICAL scope fingerprint so concurrent
 	// commands never race "cannot rotate an active worker policy" and always
 	// share one worker container. Only PolicyRevision may advance.
-	policyFrozen bool
-	scopeDomains []string
-	scopeCIDRs   []string
-	allowPublic  bool
-	denyRules    []prodsandbox.EgressDenyRule
-	policyRev    int64
+	policyFrozen         bool
+	scopeDomains         []string
+	scopeCIDRs           []string
+	allowPublic          bool
+	denyRules            []prodsandbox.EgressDenyRule
+	policyRev            int64
+	scopeRefreshEachExec bool
 }
 
 // NewBackend builds a Backend. Exactly one of ProdClient, KernelClient, or Local
@@ -95,6 +96,28 @@ func NewBackend(cfg BackendConfig) (*Backend, error) {
 		}
 	}
 	return &Backend{cfg: cfg}, nil
+}
+
+// UpdateScope replaces the frozen network policy scope. It is ONLY called on
+// explicit operator action (never per-fork or model request) so parallel
+// commands keep a single shared policy fingerprint except across deliberate
+// user-initiated scope changes.
+func (b *Backend) UpdateScope(domains, cidrs []string, allowPublic bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.scopeDomains = append([]string(nil), domains...)
+	b.scopeCIDRs = append([]string(nil), cidrs...)
+	b.allowPublic = allowPublic
+	b.policyFrozen = true
+}
+
+// SetAllowScopeRefresh makes DynamicPolicy re-read scope on every Exec (when
+// policyFingerprint must track operator scope edits). Default is false to keep
+// one frozen scope across main + forks.
+func (b *Backend) SetScopeRefreshEachExec(enabled bool) {
+	b.mu.Lock()
+	b.scopeRefreshEachExec = enabled
+	b.mu.Unlock()
 }
 
 // Root returns the container run root directory (or local root in local mode).
@@ -228,7 +251,7 @@ func (b *Backend) rawExec(ctx context.Context, req ExecRequest, bootstrapping bo
 	// observe mixed domain/slice snapshots; only Exec network calls run outside.
 	b.mu.Lock()
 	rev := b.cfg.PolicyRevision
-	if b.cfg.DynamicPolicy != nil && (!b.policyFrozen || !bootstrapping) {
+	if b.cfg.DynamicPolicy != nil && (!b.policyFrozen || !bootstrapping || b.scopeRefreshEachExec) {
 		r, dom, cid, ap, dn, err := b.cfg.DynamicPolicy(ctx)
 		if err != nil {
 			b.mu.Unlock()
@@ -237,8 +260,9 @@ func (b *Backend) rawExec(ctx context.Context, req ExecRequest, bootstrapping bo
 		if r > 0 {
 			rev = r
 		}
-		if !b.policyFrozen {
-			// First policy fetch (whether bootstrap or normal) defines the frozen scope.
+		if !b.policyFrozen || (b.scopeRefreshEachExec && !bootstrapping) {
+			// Refresh scope from authority. When scopeRefreshEachExec is enabled the
+			// caller (manager) guarantees only operator-approved scope changes occur.
 			b.freezeScopeLocked(dom, cid, ap, dn)
 		}
 	} else if !b.policyFrozen {

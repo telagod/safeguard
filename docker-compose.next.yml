@@ -1,0 +1,104 @@
+# Standalone side-by-side deployment for the next-gen system (safeguard-next).
+# It shares NOTHING mutable with the legacy /opt/artex deployment:
+#   - its own network (next-runner-net)
+#   - its own runner container (deployment-id safeguard-next)
+#   - its own task workspace & audit directories
+#   - its own Postgres database (or schema) so ONLY new v2_ tables are ever touched
+# It runs alongside an existing deployment on ports 18787 (web) and a separate
+# Postgres port or external DATABASE_URL. Never mounts docker.sock into safeguard-next.
+
+name: ${SAFEGUARD_NEXT_COMPOSE_NAME:-safeguard-next}
+
+services:
+  postgres-next:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PG_USER:-next}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?Set PG_PASSWORD in next.env}
+      POSTGRES_DB: ${PG_DB:-safeguard_next}
+    volumes:
+      - pg-next-data:/var/lib/postgresql/data
+    networks:
+      - next-app-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  safeguard-next-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+    image: safeguard-next-runner:local
+    restart: unless-stopped
+    volumes:
+      - ${SAFEGUARD_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      # Mount host directory at the EXACT same absolute path inside runner & panel
+      # so HostWorkspaceRoot == WorkspaceRoot with zero path-translation ambiguity.
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
+    networks:
+      - next-runner-net
+    environment:
+      DOCKER_SOCK: /var/run/docker.sock
+      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_NEXT_RUNNER_TOKEN:?Set SAFEGUARD_NEXT_RUNNER_TOKEN in next.env}
+      SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_NEXT_WORKER_IMAGE:-safeguard-worker:local}
+      SAFEGUARD_EGRESS_PROXY_IMAGE: ${SAFEGUARD_NEXT_EGRESS_PROXY_IMAGE:-safeguard-egress-proxy:local}
+      SAFEGUARD_DEPLOYMENT_ID: ${SAFEGUARD_NEXT_DEPLOYMENT_ID:-safeguardnext}
+      SAFEGUARD_RUN_ISOLATION: required
+      SAFEGUARD_WORKSPACE_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
+      SAFEGUARD_HOST_WORKSPACE_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
+      SAFEGUARD_AUDIT_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
+      SAFEGUARD_HOST_AUDIT_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
+      SAFEGUARD_TASK_NET_PREFIX: ${SAFEGUARD_NEXT_TASK_NET_PREFIX:-safeguard-next-task-}
+      SAFEGUARD_EGRESS_NET: ${SAFEGUARD_NEXT_EGRESS_NET:-next-egress-net}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$SAFEGUARD_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  safeguard-next:
+    build:
+      context: .
+      dockerfile: Dockerfile.next
+    image: safeguard-next:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SAFEGUARD_NEXT_PORT:-18787}:18787"
+    volumes:
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts
+    networks:
+      - next-app-net
+      - next-runner-net
+    environment:
+      DATABASE_URL: postgres://${PG_USER:-next}:${PG_PASSWORD}@postgres-next:5432/${PG_DB:-safeguard_next}?sslmode=disable
+      LISTEN_ADDR: 0.0.0.0:18787
+      SAFEGUARD_RUNNER_URL: http://safeguard-next-runner:8789
+      SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_NEXT_RUNNER_TOKEN}
+      SAFEGUARD_RUN_ISOLATION: required
+      DATA_DIR: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts
+      WORKSPACE_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
+      AUDIT_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
+      SKILLS_DIR: /opt/next-skills
+      SAFEGUARD_NEXT_MASTER_KEY: ${SAFEGUARD_NEXT_MASTER_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    depends_on:
+      postgres-next:
+        condition: service_healthy
+      safeguard-next-runner:
+        condition: service_healthy
+
+networks:
+  next-app-net:
+  next-runner-net:
+    internal: true
+
+volumes:
+  pg-next-data:
