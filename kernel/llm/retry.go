@@ -54,7 +54,7 @@ func (r *retryProvider) Stream(ctx context.Context, req Request) iter.Seq2[Strea
 		for attempt := 0; ; attempt++ {
 			var (
 				lastErr   error
-				emitted   bool
+				emitted   bool // meaningful assistant content was yielded to the caller
 				stopEarly bool
 			)
 			for ev, err := range r.inner.Stream(ctx, req) {
@@ -62,7 +62,14 @@ func (r *retryProvider) Stream(ctx context.Context, req Request) iter.Seq2[Strea
 					lastErr = err
 					break
 				}
-				emitted = true
+				// Meaningful assistant content: text/thinking deltas or tool call
+				// start/delta. Usage-only events (and an explicit Stop without
+				// prior content) are not user-visible content, so retrying after
+				// them cannot duplicate anything the caller received.
+				switch ev.Kind {
+				case EventTextDelta, EventThinkingDelta, EventToolCallStart, EventToolCallDelta:
+					emitted = true
+				}
 				if !yield(ev, nil) {
 					stopEarly = true
 					break
@@ -74,7 +81,7 @@ func (r *retryProvider) Stream(ctx context.Context, req Request) iter.Seq2[Strea
 			if lastErr == nil {
 				return
 			}
-			// If the caller already received partial assistant deltas, do not
+			// If the caller already received partial assistant content, do not
 			// silently replay the turn (would duplicate streamed text/tool calls).
 			if emitted || ctx.Err() != nil {
 				yield(StreamEvent{}, firstNonNil(ctx.Err(), lastErr))

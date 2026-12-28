@@ -166,6 +166,11 @@ type Provider interface {
 
 // Error describes a failed LLM HTTP or transport call.
 type Error struct {
+	// Type preserves the provider error subtype (e.g. Anthropic
+	// "overloaded_error", "invalid_request_error", "authentication_error";
+	// OpenAI error "type"/"code" when available) so callers can distinguish
+	// transient from permanent failures without parsing Message.
+	Type            string
 	StatusCode      int
 	Message         string
 	Body            string
@@ -194,7 +199,16 @@ func (e *Error) Unwrap() error { return e.Err }
 func IsContextExceeded(err error) bool {
 	var le *Error
 	if errors.As(err, &le) {
-		return le.ContextExceeded
+		if le.ContextExceeded {
+			return true
+		}
+		// Stream error events may surface the provider subtype without a
+		// pre-set ContextExceeded flag; recognize the canonical Anthropic/OpenAI
+		// subtypes so compaction still triggers.
+		switch le.Type {
+		case "request_too_large", "context_length_exceeded":
+			return true
+		}
 	}
 	return false
 }

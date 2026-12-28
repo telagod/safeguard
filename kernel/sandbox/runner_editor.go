@@ -17,9 +17,29 @@ type RunnerEditorConfig struct {
 	Description    string
 }
 
+// editorRequestChunkBytes is the maximum base64 payload carried by one
+// environment variable. The runner validates env values at 8 KiB per variable
+// (sandbox.MaxEnvValueBytes), so chunks stay well below that limit.
+const editorRequestChunkBytes = 4096
+
+// editorPayloadEnvPrefix names the env vars that carry the base64 JSON request
+// in chunks (KERNEL_REQ_0, KERNEL_REQ_1, ..., KERNEL_REQ_PARTS). Passing the
+// payload in the environment rather than in argv avoids Linux's per-argument
+// MAX_ARG_STRLEN (128 KiB) limit and all shell quoting concerns.
+const editorPayloadEnvPrefix = "KERNEL_REQ_"
+
+// editorPayloadPartsEnv names the env var holding the chunk count.
+const editorPayloadPartsEnv = "KERNEL_REQ_PARTS"
+
 // editorPythonScript is a small Python script executed INSIDE the sandbox for
 // each str_replace_editor command, so file reads/writes never touch the host.
-const editorPythonScript = `import sys, os, json
+// It is passed directly as python3's argv[1] (a fixed, small constant), while
+// the request JSON is reassembled from the chunked environment variables.
+//
+// File mutations are atomic: content is written to a temp file in the same
+// directory with the original file mode and then os.replace()d over the
+// target, so a kill/timeout/disk-full can never truncate the original.
+const editorPythonScript = `import sys, os, json, base64
 
 max_out = int(os.environ.get("KERNEL_MAX_OUT", "16000"))
 TRUNC = "<response clipped><NOTE>To save on context only part of this file has been shown to you. You should retry this tool after you have searched inside the file with grep -n in order to find the line numbers of what you are looking for.</NOTE>"
@@ -27,14 +47,52 @@ TRUNC = "<response clipped><NOTE>To save on context only part of this file has b
 def clip(s):
     return s if len(s) <= max_out else s[:max_out] + TRUNC
 
-req = json.loads(sys.argv[1])
-cmd = req.get("command", "")
-path = req.get("path", "")
-if not path or not os.path.isabs(path):
-    sys.stderr.write("The path %s is not an absolute path, it should start with '/'." % path)
-    sys.exit(1)
+def load_request():
+    parts = int(os.environ.get("KERNEL_REQ_PARTS", "0"))
+    if parts <= 0:
+        raise RuntimeError("missing editor request payload")
+    chunks = []
+    for i in range(parts):
+        v = os.environ.get("KERNEL_REQ_%d" % i)
+        if v is None:
+            raise RuntimeError("missing editor request chunk %d" % i)
+        chunks.append(v)
+    return json.loads(base64.b64decode("".join(chunks)).decode("utf-8"))
+
+def require_reg(path):
+    if os.path.isdir(path):
+        raise RuntimeError("The path %s does not exist or is a directory." % path)
+    if not os.path.exists(path):
+        raise RuntimeError("The path %s does not exist. Please provide a valid path." % path)
+    if not os.path.isfile(path):
+        raise RuntimeError("cannot edit %s: not a regular file" % path)
+
+def write_atomic(path, content, mode):
+    d = os.path.dirname(path) or "."
+    tmp = None
+    try:
+        import tempfile
+        fd, tmp = tempfile.mkstemp(prefix=".str-replace-", dir=d)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 try:
+    req = load_request()
+    cmd = req.get("command", "")
+    path = req.get("path", "")
+    if not path or not os.path.isabs(path):
+        sys.stderr.write("The path %s is not an absolute path, it should start with '/'." % path)
+        sys.exit(1)
+
     if cmd == "view":
         if not os.path.exists(path):
             raise RuntimeError("The path %s does not exist. Please provide a valid path." % path)
@@ -83,20 +141,26 @@ try:
         ft = req.get("file_text")
         if ft is None:
             raise RuntimeError("Parameter file_text is required for command: create")
-        if os.path.exists(path):
+        if os.path.lexists(path):
             raise RuntimeError("File already exists at: %s. Cannot overwrite files using command create." % path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(ft)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(ft)
+        except Exception:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
         out = "New file created successfully at: %s" % path
     elif cmd == "str_replace":
         old = req.get("old_str")
         if not old:
             raise RuntimeError("Parameter old_str is required for command: str_replace")
         new = req.get("new_str") or ""
-        if os.path.isdir(path) or not os.path.exists(path):
-            raise RuntimeError("The path %s does not exist or is a directory." % path)
+        require_reg(path)
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             before = f.read()
         offsets = []
@@ -115,9 +179,7 @@ try:
         off = offsets[0]
         after = before[:off] + new + before[off + len(old):]
         st = os.stat(path)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(after)
-        os.chmod(path, st.st_mode & 0o777)
+        write_atomic(path, after, st.st_mode & 0o777)
         out = "The file %s has been edited successfully." % path
     elif cmd == "insert":
         il = req.get("insert_line")
@@ -126,14 +188,15 @@ try:
             raise RuntimeError("Parameter insert_line is required for command: insert")
         if ns is None:
             raise RuntimeError("Parameter new_str is required for command: insert")
+        require_reg(path)
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.read().split("\n")
         il = int(il)
         if il < 0 or il > len(lines):
             raise RuntimeError("Invalid insert_line parameter: %d (range [0, %d])" % (il, len(lines)))
         after = "\n".join(lines[:il] + ns.split("\n") + lines[il:])
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(after)
+        st = os.stat(path)
+        write_atomic(path, after, st.st_mode & 0o777)
         out = "The file %s has been edited successfully." % path
     else:
         raise RuntimeError("unknown command %s" % cmd)
@@ -167,12 +230,13 @@ func NewRunnerEditorTool(cfg RunnerEditorConfig) *kernelTool.Tool {
 			if check.Command == "" {
 				return "", fmt.Errorf("command is required")
 			}
-			b64Code := base64.StdEncoding.EncodeToString([]byte(editorPythonScript))
-			b64Args := base64.StdEncoding.EncodeToString(raw)
-			cmdStr := fmt.Sprintf("KERNEL_MAX_OUT=%d python3 -c \"$(echo %s | base64 -d)\" \"$(echo %s | base64 -d)\"",
-				cfg.MaxOutputChars, b64Code, b64Args)
+			env, err := editorRequestEnv(cfg.MaxOutputChars, raw)
+			if err != nil {
+				return "", err
+			}
 			res, err := cfg.Client.Exec(ctx, ExecRequest{
-				Argv:      []string{"bash", "-c", cmdStr},
+				Argv:      []string{"python3", "-c", editorPythonScript},
+				Env:       env,
 				TimeoutMS: 60_000,
 			})
 			if err != nil {
@@ -183,11 +247,37 @@ func NewRunnerEditorTool(cfg RunnerEditorConfig) *kernelTool.Tool {
 				if msg == "" {
 					msg = strings.TrimSpace(res.Stdout)
 				}
+				if msg == "" {
+					msg = fmt.Sprintf("editor command failed with exit code %d", res.ExitCode)
+				}
 				return "", fmt.Errorf("%s", msg)
 			}
 			return res.Stdout, nil
 		},
 	}
+}
+
+// editorRequestEnv builds the environment passed to the sandbox Python process:
+// KERNEL_MAX_OUT plus the base64-encoded request JSON split across
+// KERNEL_REQ_0..N-1 chunks, with KERNEL_REQ_PARTS holding the count.
+func editorRequestEnv(maxOutputChars int, raw json.RawMessage) (map[string]string, error) {
+	b64 := base64.StdEncoding.EncodeToString(raw)
+	parts := (len(b64) + editorRequestChunkBytes - 1) / editorRequestChunkBytes
+	if parts == 0 {
+		parts = 1
+	}
+	env := make(map[string]string, parts+2)
+	env["KERNEL_MAX_OUT"] = fmt.Sprintf("%d", maxOutputChars)
+	env[editorPayloadPartsEnv] = fmt.Sprintf("%d", parts)
+	for i := 0; i < parts; i++ {
+		start := i * editorRequestChunkBytes
+		end := start + editorRequestChunkBytes
+		if end > len(b64) {
+			end = len(b64)
+		}
+		env[fmt.Sprintf("%s%d", editorPayloadEnvPrefix, i)] = b64[start:end]
+	}
+	return env, nil
 }
 
 func localEditorSchema(desc string) *kernelTool.Tool {

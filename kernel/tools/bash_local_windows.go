@@ -48,6 +48,12 @@ type winBashSession struct {
 	closed   chan struct{}
 	exitCode int
 	exited   bool
+
+	// closeOnce guards closing s.closed; closeMu serializes Close callers
+	// and guards closeDone so only the first caller performs the kill/wait.
+	closeOnce sync.Once
+	closeMu   sync.Mutex
+	closeDone chan struct{}
 }
 
 func (b *winBashBackend) Spawn(cwd string) (BashSession, error) {
@@ -60,70 +66,62 @@ func (b *winBashBackend) Spawn(cwd string) (BashSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		stdinPipe.Close()
-		return nil, err
+	// Capture stdout/stderr through a synchronized writer rather than
+	// StdoutPipe/StderrPipe: exec.Cmd then owns the copy goroutines and
+	// guarantees they finish before Wait returns, so no pipe reads race
+	// cmd.Wait and the final output is never truncated.
+	s := &winBashSession{
+		cmd: cmd, in: stdinPipe, maxBytes: b.opts.MaxBufferBytes,
+		closed: make(chan struct{}), closeDone: make(chan struct{}),
 	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		stdinPipe.Close()
-		stdoutPipe.Close()
-		return nil, err
-	}
+	out := &winSyncWriter{session: s}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
 		stdinPipe.Close()
-		stdoutPipe.Close()
 		return nil, fmt.Errorf("start persistent bash: %w", err)
 	}
-	s := &winBashSession{
-		cmd: cmd, in: stdinPipe, maxBytes: b.opts.MaxBufferBytes, closed: make(chan struct{}),
-	}
-	go s.copyLoop(stdoutPipe)
-	go s.copyLoop(stderrPipe)
 	go s.waitLoop()
 	return s, nil
 }
 
-func (s *winBashSession) copyLoop(r interface{ Read([]byte) (int, error) }) {
-	buf := make([]byte, 8192)
-	for {
-		n, err := r.Read(buf)
-		if n > 0 {
-			s.outMu.Lock()
-			if s.buf.Len()+n > s.maxBytes {
-				b := append([]byte(nil), s.buf.Bytes()...)
-				keep := s.maxBytes - n
-				if keep < 0 {
-					keep = 0
-				}
-				if len(b) > keep {
-					b = b[len(b)-keep:]
-				}
-				s.buf.Reset()
-				s.buf.Write(b)
-			}
-			s.buf.Write(buf[:n])
-			s.outMu.Unlock()
+// winSyncWriter appends child output into the session's ring buffer. exec.Cmd
+// serializes writes when Stdout and Stderr are the same comparable writer.
+type winSyncWriter struct{ session *winBashSession }
+
+func (w *winSyncWriter) Write(p []byte) (int, error) {
+	s := w.session
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	if s.buf.Len()+len(p) > s.maxBytes {
+		b := append([]byte(nil), s.buf.Bytes()...)
+		keep := s.maxBytes - len(p)
+		if keep < 0 {
+			keep = 0
 		}
-		if err != nil {
-			return
+		if len(b) > keep {
+			b = b[len(b)-keep:]
 		}
+		s.buf.Reset()
+		s.buf.Write(b)
 	}
+	s.buf.Write(p)
+	return len(p), nil
 }
 
 func (s *winBashSession) waitLoop() {
-	err := s.cmd.Wait()
+	// cmd.Wait waits for the stdout/stderr copy goroutines to drain before
+	// returning, so all output is in the buffer by the time we mark exit.
+	_ = s.cmd.Wait()
 	code := -1
 	if s.cmd.ProcessState != nil {
 		code = s.cmd.ProcessState.ExitCode()
 	}
-	_ = err
 	s.outMu.Lock()
 	s.exited = true
 	s.exitCode = code
 	s.outMu.Unlock()
-	close(s.closed)
+	s.closeOnce.Do(func() { close(s.closed) })
 }
 
 func (s *winBashSession) Send(text string, submit bool) error {
@@ -156,16 +154,31 @@ func (s *winBashSession) ExitInfo() (int, string, bool) {
 	return s.exitCode, "", s.exited
 }
 
+// Close is serialized and idempotent: closeMu is held for the entire close
+// so concurrent callers block until the first caller has killed the process
+// and waited for exit, then see the completed close and return.
 func (s *winBashSession) Close() error {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	select {
+	case <-s.closeDone:
+		return nil
+	default:
+	}
+
 	s.mu.Lock()
 	_ = s.in.Close()
 	s.mu.Unlock()
-	if s.cmd.Process != nil {
+	s.outMu.RLock()
+	exited := s.exited
+	s.outMu.RUnlock()
+	if !exited && s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()
 	}
 	select {
 	case <-s.closed:
 	case <-time.After(3 * time.Second):
 	}
+	close(s.closeDone)
 	return nil
 }

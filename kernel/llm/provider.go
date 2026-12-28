@@ -174,6 +174,7 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 	state.start(p.cfg.Format)
 	reader := bufio.NewReaderSize(resp.Body, 64*1024)
 	var dataLines []string
+	var sawDone bool
 	flush := func() (bool, error) {
 		if len(dataLines) == 0 {
 			return true, nil
@@ -182,6 +183,7 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 		dataLines = dataLines[:0]
 		touch()
 		if data == "[DONE]" {
+			sawDone = true
 			return false, nil
 		}
 		events, _, err := state.feed([]byte(data))
@@ -196,6 +198,19 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 		// Do NOT stop on finish_reason: OpenAI-compatible servers send the usage
 		// chunk AFTER the finish_reason chunk. Stop only on [DONE] or stream EOF.
 		return true, nil
+	}
+	emitFinal := func() bool {
+		evs, ferr := state.finalize(sawDone)
+		if ferr != nil {
+			yield(StreamEvent{}, ferr)
+			return false
+		}
+		for _, ev := range evs {
+			if !yield(ev, nil) {
+				return false
+			}
+		}
+		return true
 	}
 	for {
 		line, rerr := reader.ReadString('\n')
@@ -220,12 +235,8 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 				yield(StreamEvent{}, err)
 				return
 			}
-			// Stream closed without explicit stop event: emit final stop from what we have.
-			for _, ev := range state.finalize() {
-				if !yield(ev, nil) {
-					return
-				}
-			}
+			// Stream closed: finalize validates an explicit stop marker was seen.
+			emitFinal()
 			return
 		}
 		touch()
@@ -237,11 +248,7 @@ func (p *provider) doStream(ctx context.Context, u string, body []byte, yield fu
 				return
 			}
 			if !cont {
-				for _, ev := range state.finalize() {
-					if !yield(ev, nil) {
-						return
-					}
-				}
+				emitFinal()
 				return
 			}
 			continue
@@ -264,6 +271,7 @@ func isRetryableTransport(err error) bool {
 
 func parseHTTPError(status int, raw []byte, retryAfter string) *Error {
 	msg := strings.TrimSpace(string(raw))
+	typ := ""
 	var payload struct {
 		Error struct {
 			Message string `json:"message"`
@@ -273,6 +281,7 @@ func parseHTTPError(status int, raw []byte, retryAfter string) *Error {
 	}
 	if json.Unmarshal(raw, &payload) == nil && payload.Error.Message != "" {
 		msg = payload.Error.Message
+		typ = payload.Error.Type
 	} else {
 		var aerr struct {
 			Message string `json:"message"`
@@ -280,6 +289,7 @@ func parseHTTPError(status int, raw []byte, retryAfter string) *Error {
 		}
 		if json.Unmarshal(raw, &aerr) == nil && aerr.Message != "" {
 			msg = aerr.Message
+			typ = aerr.Type
 		}
 	}
 	lower := strings.ToLower(string(raw))
@@ -292,6 +302,7 @@ func parseHTTPError(status int, raw []byte, retryAfter string) *Error {
 		(status == 413)
 	retryable := status == 408 || status == 409 || status == 429 || status >= 500
 	return &Error{
+		Type:            typ,
 		StatusCode:      status,
 		Message:         fmt.Sprintf("HTTP %d: %s", status, msg),
 		Body:            string(raw),

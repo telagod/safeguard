@@ -3,6 +3,9 @@
 //   - Every request is derived from the session log's model-visible surface.
 //   - A turn runs steps until the model finishes without tool calls, hits
 //     max-tokens (sticky for the turn), gets blocked, errors or aborts.
+//   - Each step issues one model request; after a tool batch the next model
+//     request opens a new step (PreStep and next-step steering run between
+//     every model request).
 //   - Tool calls run through a root registry with parallel groups and
 //     exclusive barriers; results commit strictly in model order.
 //   - Abort stops starting new calls, drains started calls, and records
@@ -132,13 +135,25 @@ type Options struct {
 	ScopeCleaner        func() error
 }
 
+// subscriber is one event listener (one active Prompt iterator). Events are
+// delivered with backpressure through a buffered channel; when the iterator
+// stops consuming (early break, context cancel, return) it closes abort via
+// stop() so a blocked driver emit is released immediately instead of hanging
+// on a full buffer.
+type subscriber struct {
+	id       int64
+	ch       chan Event
+	abort    chan struct{}
+	stopOnce sync.Once
+}
+
 // Agent is a single stateful loop driver over a Session.
 type Agent struct {
-	mu      sync.Mutex
-	eventMu sync.Mutex
-	opts    Options
-	sess    *session.Session
-	reg     *tool.Registry
+	mu    sync.Mutex
+	subMu sync.Mutex
+	opts  Options
+	sess  *session.Session
+	reg   *tool.Registry
 
 	inboxNextTurn []llm.Message
 	inboxNextStep []llm.Message
@@ -153,6 +168,13 @@ type Agent struct {
 	runErr    error
 
 	lastHeader string // canonical JSON of last logged request/header
+
+	// promptGate serializes Prompt activities so each Prompt iterator owns a
+	// clean event window (no cross-delivery between concurrent Prompts).
+	promptGate chan struct{}
+
+	nextSubID int64
+	subs      map[int64]*subscriber
 }
 
 // New creates an Agent for sess. Does not start running until Run/Prompt/Send.
@@ -178,7 +200,9 @@ func New(opts Options) (*Agent, error) {
 	}
 	a := &Agent{
 		opts: opts, sess: opts.Session, reg: opts.Tools,
-		idleCh: make(chan struct{}),
+		idleCh:     make(chan struct{}),
+		promptGate: make(chan struct{}, 1),
+		subs:       map[int64]*subscriber{},
 	}
 	for _, ev := range opts.Session.Events() {
 		if ev.Type == session.EventTurnStart && ev.Turn > a.turn {
@@ -204,14 +228,57 @@ func (a *Agent) Status() string {
 	return "idle"
 }
 
+// subscribe registers a per-iterator event listener.
+func (a *Agent) subscribe(buf int) *subscriber {
+	a.subMu.Lock()
+	defer a.subMu.Unlock()
+	a.nextSubID++
+	sub := &subscriber{
+		id:    a.nextSubID,
+		ch:    make(chan Event, buf),
+		abort: make(chan struct{}),
+	}
+	a.subs[sub.id] = sub
+	return sub
+}
+
+// unsubscribe removes a subscriber.
+func (a *Agent) unsubscribe(sub *subscriber) {
+	a.subMu.Lock()
+	delete(a.subs, sub.id)
+	a.subMu.Unlock()
+}
+
+// stop releases any driver blocked sending to this subscriber. It is
+// idempotent and safe to call from any goroutine.
+func (s *subscriber) stop() {
+	s.stopOnce.Do(func() { close(s.abort) })
+}
+
+// emit delivers ev to the configured OnEvent hook and every registered
+// subscriber. Delivery uses backpressure per subscriber but is always
+// interruptible: a subscriber that called stop() (iterator returned or broke
+// out of its range) is skipped, so a full buffer can never deadlock the driver.
 func (a *Agent) emit(ev Event) {
-	a.eventMu.Lock()
-	defer a.eventMu.Unlock()
-	a.mu.Lock()
-	hook := a.opts.OnEvent
-	a.mu.Unlock()
-	if hook != nil {
+	if hook := a.opts.OnEvent; hook != nil {
 		hook(ev)
+	}
+	a.subMu.Lock()
+	subs := make([]*subscriber, 0, len(a.subs))
+	for _, sub := range a.subs {
+		subs = append(subs, sub)
+	}
+	a.subMu.Unlock()
+	for _, sub := range subs {
+		select {
+		case <-sub.abort:
+			continue
+		default:
+		}
+		select {
+		case sub.ch <- ev:
+		case <-sub.abort:
+		}
 	}
 }
 
@@ -237,13 +304,55 @@ func (a *Agent) Send(m llm.Message, target InboxTarget, wakeup bool) error {
 	return nil
 }
 
+const promptBufferSize = 256
+
 // Prompt queues text as a next-turn prompt and streams loop events until the
-// agent becomes idle. Sequential Prompt calls continue the same session.
+// agent activity you own becomes idle. Sequential Prompt calls continue the
+// same session.
+//
+// Each Prompt owns its own activity window: it waits for any other running
+// activity to finish, then starts the driver with its own text and observes
+// events through a per-Prompt subscriber (removed on return). Concurrent
+// Prompt calls therefore serialize rather than cross-deliver events or share
+// an unauthorized driver. Cancellation of this Prompt's context only aborts
+// the driver this Prompt started.
 func (a *Agent) Prompt(ctx context.Context, text string) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		events := make(chan Event, 256)
-		abortPump := make(chan struct{})
-		defer close(abortPump)
+		// Serialize Prompt activities, honoring ctx while waiting.
+		select {
+		case a.promptGate <- struct{}{}:
+		case <-ctx.Done():
+			yield(Event{}, ctx.Err())
+			return
+		}
+		defer func() { <-a.promptGate }()
+
+		// Wait for an external activity (Followup/Send) to become idle before
+		// starting this Prompt's own window. Never cancel that external work.
+		for {
+			a.mu.Lock()
+			if a.closed {
+				a.mu.Unlock()
+				yield(Event{}, errors.New("agent is closed"))
+				return
+			}
+			if !a.running {
+				a.mu.Unlock()
+				break
+			}
+			idleCh := a.idleCh
+			a.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				yield(Event{}, ctx.Err())
+				return
+			case <-idleCh:
+			}
+		}
+
+		sub := a.subscribe(promptBufferSize)
+		defer a.unsubscribe(sub)
+		defer sub.stop()
 
 		a.mu.Lock()
 		if a.closed {
@@ -251,54 +360,72 @@ func (a *Agent) Prompt(ctx context.Context, text string) iter.Seq2[Event, error]
 			yield(Event{}, errors.New("agent is closed"))
 			return
 		}
-		prevHook := a.opts.OnEvent
-		a.opts.OnEvent = func(ev Event) {
-			if prevHook != nil {
-				prevHook(ev)
-			}
-			select {
-			case events <- ev:
-			case <-abortPump:
-			case <-ctx.Done():
-			}
-		}
 		if text != "" {
 			a.inboxNextTurn = append(a.inboxNextTurn, llm.NewTextMessage(llm.RoleUser, text))
 		}
 		a.wakeLatch = true
-		if !a.running {
-			// Use a driver context independent of the Prompt iterator context so
-			// that a consumer breaking out of range does not leave half-state;
-			// we call Cancel explicitly below when stopping early.
-			a.startDriverLocked(context.Background())
-		}
+		// The driver context is independent of this iterator's context so an
+		// early consumer break does not leave half-state; we call Cancel
+		// explicitly below when stopping early.
+		a.startDriverLocked(context.Background())
 		idleCh := a.idleCh
 		a.mu.Unlock()
+
+		// drain yields every event currently buffered for this subscriber. It
+		// returns false when the consumer broke out of the range.
+		drain := func() bool {
+			for {
+				select {
+				case ev := <-sub.ch:
+					if !yield(ev, nil) {
+						return false
+					}
+				default:
+					return true
+				}
+			}
+		}
+		// abandon releases a blocked emit and aborts the driver this Prompt
+		// owns, waiting for it to settle so resources are quiescent. It only
+		// cancels if the driver it started is still the active activity (a
+		// followup could have started a new one after ours finished).
+		abandon := func() {
+			sub.stop()
+			a.mu.Lock()
+			owned := a.running && a.idleCh == idleCh
+			cancel := a.cancel
+			a.mu.Unlock()
+			if owned && cancel != nil {
+				cancel()
+			}
+			<-idleCh
+		}
 
 		for {
 			select {
 			case <-ctx.Done():
-				_ = a.Cancel(false)
-				<-idleCh
+				abandon()
+				// Deliver events already buffered before reporting cancel.
+				drain()
 				yield(Event{Kind: EventIdle}, ctx.Err())
 				return
 			case <-idleCh:
-				// Drain any buffered events before returning.
-				for {
-					select {
-					case ev := <-events:
-						if !yield(ev, nil) {
-							return
-						}
-						continue
-					default:
-					}
+				if !drain() {
+					abandon()
 					return
 				}
-			case ev := <-events:
+				a.mu.Lock()
+				err := a.runErr
+				a.mu.Unlock()
+				if err != nil {
+					a.emit(Event{Kind: EventError, Err: err})
+					yield(Event{Kind: EventError, Err: err}, err)
+					return
+				}
+				return
+			case ev := <-sub.ch:
 				if !yield(ev, nil) {
-					_ = a.Cancel(false)
-					<-idleCh
+					abandon()
 					return
 				}
 			}
@@ -336,7 +463,8 @@ func (a *Agent) Cancel(keepInbox bool) error {
 	return nil
 }
 
-// WaitIdle blocks until the agent becomes idle.
+// WaitIdle blocks until the agent becomes idle and returns the error of the
+// last activity (nil when it finished cleanly).
 func (a *Agent) WaitIdle(ctx context.Context) error {
 	for {
 		a.mu.Lock()
@@ -357,13 +485,24 @@ func (a *Agent) WaitIdle(ctx context.Context) error {
 
 // Close cancels active work and releases session and tool resources.
 func (a *Agent) Close() error {
-	_ = a.Cancel(false)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	_ = a.WaitIdle(ctx)
-	cancel()
 	a.mu.Lock()
 	a.closed = true
+	a.inboxNextTurn = nil
+	a.inboxNextStep = nil
+	a.wakeLatch = false
+	cancel := a.cancel
 	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	ctx, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+	err := a.WaitIdle(ctx)
+	cancelWait()
+	if err != nil {
+		// Teardown cannot safely release tools/session while the driver may
+		// still be executing a turn.
+		return err
+	}
 	if a.opts.ScopeCleaner != nil {
 		_ = a.opts.ScopeCleaner()
 	}
@@ -371,6 +510,9 @@ func (a *Agent) Close() error {
 }
 
 func (a *Agent) startDriverLocked(ctx context.Context) {
+	if a.closed {
+		return
+	}
 	a.running = true
 	a.runErr = nil
 	a.wakeLatch = false
@@ -382,22 +524,34 @@ func (a *Agent) startDriverLocked(ctx context.Context) {
 		curCtx := runCtx
 		curCancel := cancel
 		for {
-			_ = a.kick(curCtx)
+			// kick runs turns until the inbox is empty or ctx is cancelled.
+			// Pending next-turn input left after a cancelled turn is replayed
+			// on a fresh context at convergence.
+			err := a.kick(curCtx)
 			curCancel()
 			a.mu.Lock()
-			// Any pending next-turn input or wake latch while not closed reuses
-			// the same activity boundary (wakeLatched on aborted driver only
-			// fires when inbox still has items).
-			hasNextTurn := len(a.inboxNextTurn) > 0
-			if a.closed || (!hasNextTurn) {
+			if a.closed {
+				a.mu.Unlock()
 				break
 			}
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				if a.runErr == nil {
+					a.runErr = err
+				}
+			}
+			hasNextTurn := len(a.inboxNextTurn) > 0
+			if !hasNextTurn {
+				a.mu.Unlock()
+				break
+			}
+			// Replay queued next-turn work on a fresh context.
 			newCtx, newCancel := context.WithCancel(context.Background())
 			curCtx, curCancel = newCtx, newCancel
 			a.cancel = newCancel
 			a.wakeLatch = false
 			a.mu.Unlock()
 		}
+		a.mu.Lock()
 		a.running = false
 		a.cancel = nil
 		a.wakeLatch = false
@@ -446,6 +600,9 @@ func (a *Agent) runTurn(ctx context.Context) error {
 
 	turnReason := session.TurnEndReason{Kind: "completed"}
 	turnEnded := false
+	// The first step of a turn claims at most one queued next-turn message
+	// (plus all next-step input); later steps only claim next-step input.
+	claimNextTurn := true
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -458,10 +615,18 @@ func (a *Agent) runTurn(ctx context.Context) error {
 		a.lastStep = step
 		a.mu.Unlock()
 
-		claimed := a.claimInbox(step == 1)
+		claimed := a.claimInbox(claimNextTurn)
+		claimNextTurn = false
 		if a.opts.PreStep != nil {
 			dec := a.opts.PreStep(ctx, StepContext{Turn: turn, Step: step, CWD: a.sess.CWD(), Model: a.opts.Model}, claimed)
+			if err := ctx.Err(); err != nil {
+				turnReason = session.TurnEndReason{Kind: "aborted", Detail: err.Error()}
+				a.endTurn(turn, turnReason)
+				return err
+			}
 			if dec.Reject {
+				// The claimed messages for this proposed step are consumed; any
+				// unclaimed next-turn input remains queued for later turns.
 				turnReason = session.TurnEndReason{Kind: "blocked"}
 				break
 			}
@@ -489,7 +654,7 @@ func (a *Agent) runTurn(ctx context.Context) error {
 			}
 		}
 
-		stepEnd, stepErr := a.runStep(ctx, turn, step)
+		stepEnd, executedTools, stepErr := a.runStep(ctx, turn, step)
 		_, _ = a.sess.Append(session.EventStepEnd, map[string]int{"turn": turn, "step": step}, session.WithoutSurface(turn, step))
 		a.emit(Event{Kind: EventStepEnd, Turn: turn, Step: step})
 		_ = a.sess.Sync()
@@ -505,17 +670,38 @@ func (a *Agent) runTurn(ctx context.Context) error {
 			return stepErr
 		}
 
+		if executedTools && stepEnd.Kind == "completed" {
+			// A tool batch completed normally: the turn is not ending yet. The
+			// next model request opens a new step (PreStep and next-step
+			// steering run before it), so turnEnded stays false regardless of
+			// the step's completed placeholder reason.
+			continue
+		}
 		if turnReason.Kind != "max-tokens" {
 			turnReason = stepEnd
 		}
+		// max-tokens stays sticky: a later completed step must not downgrade
+		// the turn outcome.
 		turnEnded = turnReason.Kind == "completed" || turnReason.Kind == "max-tokens"
 
+		// A max-tokens step never executes tools and stops unless
+		// steering/turn-stopping injects.
 		if turnEnded && a.pendingNextStepCount() == 0 && a.opts.TurnStopping != nil {
 			err := a.opts.TurnStopping(ctx, turn, func(txt string) {
 				_ = a.Send(llm.NewTextMessage(llm.RoleUser, txt), TargetNextStep, false)
 			})
 			if err != nil {
+				if ctx.Err() != nil {
+					turnReason = session.TurnEndReason{Kind: "aborted", Detail: ctx.Err().Error()}
+					a.endTurn(turn, turnReason)
+					return ctx.Err()
+				}
 				turnReason = session.TurnEndReason{Kind: "error", Error: err.Error()}
+				a.endTurn(turn, turnReason)
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				turnReason = session.TurnEndReason{Kind: "aborted", Detail: err.Error()}
 				a.endTurn(turn, turnReason)
 				return err
 			}
@@ -539,16 +725,22 @@ func (a *Agent) endTurn(turn int, reason session.TurnEndReason) {
 	a.emit(Event{Kind: EventTurnEnd, Turn: turn, Reason: reason})
 }
 
+// claimInbox claims the input for one step: all next-step input followed by,
+// when claimNextTurn is true, at most ONE next-turn message (DSH claims one
+// queued turn per turn boundary). Remaining next-turn messages stay queued
+// for later turns.
 func (a *Agent) claimInbox(claimNextTurn bool) []llm.Message {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []llm.Message
-	if claimNextTurn {
-		out = append(out, a.inboxNextTurn...)
-		a.inboxNextTurn = nil
+	if len(a.inboxNextStep) > 0 {
+		out = append(out, a.inboxNextStep...)
+		a.inboxNextStep = nil
 	}
-	out = append(out, a.inboxNextStep...)
-	a.inboxNextStep = nil
+	if claimNextTurn && len(a.inboxNextTurn) > 0 {
+		out = append(out, a.inboxNextTurn[0])
+		a.inboxNextTurn = a.inboxNextTurn[1:]
+	}
 	return out
 }
 

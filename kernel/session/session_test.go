@@ -111,3 +111,69 @@ func TestSessionJSONLReopenAndCrashRepair(t *testing.T) {
 		t.Fatalf("idempotent reopen failed: before=%d after=%d", before, after)
 	}
 }
+
+func TestCrashRepairDuplicateIDsAndOrphanToolTrace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dup.jsonl")
+	s, err := session.Create("dup", "/tmp", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.Append(session.EventTurnStart, map[string]int{"turn": 1}, session.WithoutSurface(1, 0))
+	_, _ = s.Append(session.EventStepStart, map[string]int{"turn": 1, "step": 1}, session.WithoutSurface(1, 1))
+	// Assistant message has TWO tool_call blocks with SAME ID "dupid".
+	_, _ = s.AppendAssistantMessage(llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{
+		llm.ToolCallBlock("dupid", "bash", `{}`),
+		llm.ToolCallBlock("dupid", "bash", `{}`),
+	}}, nil, 1, 1)
+	// One real result came in for one of them.
+	_, _ = s.AppendToolResult(session.ToolResultPayload(llm.Block{Type: llm.BlockToolResult, ToolCallID: "dupid", Content: "first done"}), 1, 1)
+	// Orphan tool/call trace NOT present in any assistant message:
+	_, _ = s.Append(session.EventToolCall, session.ToolCallData{CallID: "orphan_id", Name: "bash"}, session.WithoutSurface(1, 1))
+	_ = s.Sync()
+	_ = s.Close()
+
+	re, err := session.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer re.Close()
+	msgs := re.DeriveMessages()
+	called := map[string]int{}
+	answered := map[string]int{}
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type == llm.BlockToolCall {
+				called[b.ID]++
+			}
+			if b.Type == llm.BlockToolResult {
+				answered[b.ToolCallID]++
+			}
+		}
+	}
+	if called["dupid"] != 2 || answered["dupid"] != 2 {
+		t.Fatalf("duplicate ID repair wrong: called=%v answered=%v", called, answered)
+	}
+	if answered["orphan_id"] != 0 {
+		t.Fatalf("orphan tool/call trace produced surface tool result: %v", answered)
+	}
+}
+
+func TestReplaceSurfaceRejectsUnknownRangeWithoutMutation(t *testing.T) {
+	s, _ := session.Create("r", "", "")
+	defer s.Close()
+	_, _ = s.AppendUserMessage(llm.NewTextMessage(llm.RoleUser, "keep me"), 1)
+	beforeEvents := len(s.Events())
+	beforeNodes := len(s.SurfaceNodes())
+
+	_, err := s.ReplaceSurface(999, 1000, "bad summary", 1)
+	if err == nil {
+		t.Fatal("replace with unknown range must fail")
+	}
+	if len(s.Events()) != beforeEvents || len(s.SurfaceNodes()) != beforeNodes {
+		t.Fatalf("failed replace mutated state: events %d->%d, nodes %d->%d", beforeEvents, len(s.Events()), beforeNodes, len(s.SurfaceNodes()))
+	}
+	msgs := s.DeriveMessages()
+	if len(msgs) != 1 || msgs[0].Text() != "keep me" {
+		t.Fatalf("surface corrupted: %+v", msgs)
+	}
+}

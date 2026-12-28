@@ -215,6 +215,11 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 
 	var usedRemoteEditor bool
 	if params, ok := p.isRowEnabled(RowBashPersistent); ok {
+		if err := validateRowParams(RowBashPersistent, params, map[string]bool{
+			"timeout_ms": true, "max_output_chars": true, "description": true,
+		}); err != nil {
+			return nil, err
+		}
 		bcfg := tools.BashConfig{Backend: deps.BashBackend, CWD: deps.CWD}
 		if v, ok := intParam(params, "timeout_ms"); ok && v > 0 {
 			bcfg.Timeout = time.Duration(v * int(time.Millisecond))
@@ -244,7 +249,21 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 	}
 
 	if params, ok := p.isRowEnabled(RowStrReplaceEditor); ok {
-		ecfg := tools.EditorConfig{Root: deps.FSRoot}
+		if err := validateRowParams(RowStrReplaceEditor, params, map[string]bool{
+			"max_output_chars": true, "description": true,
+		}); err != nil {
+			return nil, err
+		}
+		// Confine the local editor to the workspace by default: when FSRoot is
+		// unset and CWD is known, default FSRoot to CWD so a caller that only
+		// sets CWD does not get host-wide file access. With SandboxRunner the
+		// editor executes inside the sandbox (RunnerFS), so host FSRoot does not
+		// apply; workspace confinement there is enforced by the sandbox worker.
+		fsRoot := deps.FSRoot
+		if fsRoot == "" && deps.CWD != "" {
+			fsRoot = deps.CWD
+		}
+		ecfg := tools.EditorConfig{Root: fsRoot}
 		if v, ok := intParam(params, "max_output_chars"); ok && v > 0 {
 			ecfg.MaxOutputChars = v
 		}
@@ -271,14 +290,20 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 		RowStrReplaceEditor: true,
 		RowCompactionBasic:  true,
 	}
+	// Validate params for every enabled builtin row, including compaction-basic.
+	if params, ok := p.isRowEnabled(RowCompactionBasic); ok {
+		if err := validateRowParams(RowCompactionBasic, params, map[string]bool{}); err != nil {
+			return nil, err
+		}
+	}
 	for _, row := range p.Rows {
 		en := row.Enabled == nil || *row.Enabled
 		if !en || builtinIDs[row.ID] {
 			continue
 		}
-		if row.ID == RowReadImage {
-			return nil, errors.New("read-image row requires a multimodal image loader (not enabled in minimal preset)")
-		}
+		// ExtraRows factories take precedence over builtin rejections so a
+		// caller can supply e.g. a read-image loader without the builtin check
+		// failing the whole build.
 		if deps.ExtraRows != nil {
 			if factory, ok := deps.ExtraRows[row.ID]; ok {
 				t, err := factory(row.Params)
@@ -292,6 +317,9 @@ func Build(p *Preset, deps BuildDeps) (*BuiltAgent, error) {
 				}
 				continue
 			}
+		}
+		if row.ID == RowReadImage {
+			return nil, errors.New("read-image row requires a multimodal image loader (not enabled in minimal preset)")
 		}
 		return nil, fmt.Errorf("preset row %q is not supported by this build", row.ID)
 	}
@@ -359,4 +387,15 @@ func intParam(m map[string]any, key string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// validateRowParams rejects unknown parameter keys for builtin rows so typos
+// (e.g. "timeout" instead of "timeout_ms") are not silently ignored.
+func validateRowParams(rowID string, params map[string]any, allowed map[string]bool) error {
+	for k := range params {
+		if !allowed[k] {
+			return fmt.Errorf("preset row %q: unknown parameter %q", rowID, k)
+		}
+	}
+	return nil
 }

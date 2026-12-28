@@ -13,6 +13,7 @@ import (
 	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -183,29 +184,25 @@ func (s *Session) load() error {
 		return err
 	}
 	committedBytes := 0
-	offset := 0
-	lines := splitLines(raw)
-	for i, ln := range lines {
-		offset += len(ln) + 1
+	for i, ln := range splitLines(raw) {
 		if len(ln) == 0 {
+			committedBytes += 1
 			continue
 		}
-		// A final line without trailing newline is a torn tail write.
-		endsWithNewline := i < len(lines)-1 || (len(raw) > 0 && raw[len(raw)-1] == '\n')
+		endsWithNewline := (i < len(splitLines(raw))-1) || (len(raw) > 0 && raw[len(raw)-1] == '\n')
 		if !endsWithNewline {
 			break
 		}
 		var ev Event
 		if err := json.Unmarshal(ln, &ev); err != nil {
-			// Corrupt committed line: stop at prior contiguous prefix (will truncate).
 			break
 		}
-		if ev.Seq != s.nextSeq {
-			// Non-contiguous seq: reject if later records contain turn/end; otherwise truncate.
+		if ev.Seq <= 0 || ev.Seq != s.nextSeq {
+			// Non-contiguous seq: corrupt tail; truncate from prior contiguous prefix.
 			break
 		}
 		s.index(ev)
-		committedBytes = offset
+		committedBytes += len(ln) + 1
 	}
 	// Truncate any torn/uncommitted tail before appending recovery closers.
 	if committedBytes < len(raw) {
@@ -214,7 +211,7 @@ func (s *Session) load() error {
 		}
 	}
 	// Append crash-repair closers for any unclosed turn from a prior run.
-	for _, fix := range interruptedTurnClosers(s.events) {
+	for _, fix := range interruptedTurnClosers(s.events, s.nextSeq) {
 		s.index(fix)
 		s.unsynced = true
 		if s.writer != nil {
@@ -298,7 +295,8 @@ func (s *Session) applySurfaceLocked(ev Event) {
 			next = append(next, seq)
 		}
 		if !inserted {
-			next = append(next, ev.Seq)
+			// Pre-validation guarantees the range exists; fallback never fires.
+			return
 		}
 		s.nodes = next
 	}
@@ -317,6 +315,20 @@ func (s *Session) Append(typ EventType, payload any, opts ...AppendOption) (Even
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if cfg.surface != nil && cfg.surface.Op == "replace" {
+		startIdx, endIdx := -1, -1
+		for i, seq := range s.nodes {
+			if seq == cfg.surface.Start {
+				startIdx = i
+			}
+			if seq == cfg.surface.End {
+				endIdx = i
+			}
+		}
+		if startIdx < 0 || endIdx < 0 || startIdx > endIdx {
+			return Event{}, errInvalidSurfaceRange
+		}
+	}
 	ev := Event{
 		Seq: s.nextSeq, Time: time.Now().UTC(), Type: typ,
 		Turn: cfg.turn, Step: cfg.step, SurfaceOp: cfg.surface, Data: raw,
@@ -441,6 +453,8 @@ func (s *Session) ReplaceSurface(start, end int64, summaryText string, turn int)
 	return s.Append(EventCompaction, MessageData{Message: m}, WithSurface(ReplaceSurface(start, end), turn, 0))
 }
 
+var errInvalidSurfaceRange = errors.New("surface replace range not found in current surface")
+
 func randomID() string {
 	var b [8]byte
 	_, _ = crand.Read(b[:])
@@ -450,24 +464,44 @@ func randomID() string {
 // interruptedTurnClosers builds the balancing events needed when a previous
 // process crashed mid-turn: synthetic tool results for unclosed calls (with
 // distinct guidance for started-vs-unknown outcome), step/end, turn/end.
-func interruptedTurnClosers(events []Event) []Event {
-	type pending struct {
-		id, name string
-		started  bool
+func interruptedTurnClosers(events []Event, nextSeq int64) []Event {
+	type pendingOcc struct {
+		id      string
+		started bool
+		onSurf  bool // corresponds to a tool_call block in a surface assistant message
 	}
 	openTurn := false
 	openStep := false
 	turnNum, stepNum := 0, 0
-	var order []string
-	pend := map[string]pending{}
+	// pendByID keeps an ordered queue of unfulfilled tool_call occurrences per ID,
+	// so duplicate IDs or multiple results for the same ID pair deterministically.
+	pendByID := map[string][]pendingOcc{}
+	var pendingOrder []string // FIFO ids with pending occurrences
+	startedIDs := map[string]bool{}
+
+	removeOneOcc := func(id string) {
+		q := pendByID[id]
+		if len(q) <= 1 {
+			delete(pendByID, id)
+			for i, x := range pendingOrder {
+				if x == id {
+					pendingOrder = append(pendingOrder[:i], pendingOrder[i+1:]...)
+					break
+				}
+			}
+			return
+		}
+		pendByID[id] = q[1:]
+	}
 
 	for _, ev := range events {
 		switch ev.Type {
 		case EventTurnStart:
 			openTurn = true
 			turnNum = ev.Turn
-			pend = map[string]pending{}
-			order = nil
+			pendByID = map[string][]pendingOcc{}
+			pendingOrder = nil
+			startedIDs = map[string]bool{}
 		case EventStepStart:
 			openStep = true
 			stepNum = ev.Step
@@ -475,28 +509,36 @@ func interruptedTurnClosers(events []Event) []Event {
 			var md MessageData
 			if json.Unmarshal(ev.Data, &md) == nil {
 				for _, b := range md.Message.ToolCalls() {
-					if _, exists := pend[b.ID]; !exists {
-						order = append(order, b.ID)
+					pendByID[b.ID] = append(pendByID[b.ID], pendingOcc{id: b.ID, onSurf: true})
+					if len(pendByID[b.ID]) == 1 {
+						pendingOrder = append(pendingOrder, b.ID)
 					}
-					pend[b.ID] = pending{id: b.ID, name: b.Name, started: false}
 				}
 			}
 		case EventToolCall:
 			var tc ToolCallData
 			if json.Unmarshal(ev.Data, &tc) == nil {
-				p, exists := pend[tc.CallID]
-				if !exists {
-					order = append(order, tc.CallID)
+				// Only mark started=true; NEVER synthesize a tool/result for a call
+				// that is not part of a surface assistant message (would create an
+				// orphan tool result in the model transcript).
+				q := pendByID[tc.CallID]
+				if len(q) > 0 {
+					for i := range q {
+						if !q[i].started {
+							q[i].started = true
+							break
+						}
+					}
+					pendByID[tc.CallID] = q
+					startedIDs[tc.CallID] = true
 				}
-				p.id, p.name, p.started = tc.CallID, tc.Name, true
-				pend[tc.CallID] = p
 			}
 		case EventToolResult:
 			var md MessageData
 			if json.Unmarshal(ev.Data, &md) == nil {
 				for _, b := range md.Message.Content {
 					if b.Type == llm.BlockToolResult {
-						delete(pend, b.ToolCallID)
+						removeOneOcc(b.ToolCallID)
 					}
 				}
 			}
@@ -505,15 +547,18 @@ func interruptedTurnClosers(events []Event) []Event {
 		case EventTurnEnd:
 			openTurn = false
 			openStep = false
-			pend = map[string]pending{}
-			order = nil
+			pendByID = map[string][]pendingOcc{}
+			pendingOrder = nil
+			startedIDs = map[string]bool{}
 		}
 	}
 	if !openTurn {
 		return nil
 	}
 	var out []Event
-	nextSeq := int64(len(events) + 1)
+	if nextSeq <= 0 {
+		nextSeq = 1
+	}
 	if len(events) > 0 && events[len(events)-1].Seq >= nextSeq {
 		nextSeq = events[len(events)-1].Seq + 1
 	}
@@ -529,15 +574,21 @@ func interruptedTurnClosers(events []Event) []Event {
 		nextSeq++
 		out = append(out, ev)
 	}
-	for _, id := range order {
-		p := pend[id]
-		if p.started {
-			text := "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
-			b := llm.Block{Type: llm.BlockToolResult, ToolCallID: id, Content: text, IsError: true}
-			mk(EventToolResult, MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{b}}}, AppendSurface)
-		} else {
-			b := llm.Block{Type: llm.BlockToolResult, ToolCallID: id, Content: "The tool call was interrupted before it started. Retry it if it is still needed.", IsError: true}
-			mk(EventToolResult, MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{b}}}, AppendSurface)
+	// Emit in deterministic original assistant-message order by iterating pendingOrder
+	// and draining each ID's queue.
+	for _, id := range pendingOrder {
+		for _, occ := range pendByID[id] {
+			if !occ.onSurf {
+				continue
+			}
+			if occ.started {
+				text := "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+				b := llm.Block{Type: llm.BlockToolResult, ToolCallID: id, Content: text, IsError: true}
+				mk(EventToolResult, MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{b}}}, AppendSurface)
+			} else {
+				b := llm.Block{Type: llm.BlockToolResult, ToolCallID: id, Content: "The tool call was interrupted before it started. Retry it if it is still needed.", IsError: true}
+				mk(EventToolResult, MessageData{Message: llm.Message{Role: llm.RoleTool, Content: []llm.Block{b}}}, AppendSurface)
+			}
 		}
 	}
 	if openStep {

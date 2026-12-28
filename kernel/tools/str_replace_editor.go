@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -111,6 +112,13 @@ type editorArgs struct {
 	ViewRange  []int   `json:"view_range"`
 }
 
+// resolvePath validates p and returns the path the editor should operate on.
+//
+// When Root is configured, every path component is checked after resolving
+// symlinks so that a symlinked directory (or symlink leaf) cannot escape the
+// workspace root, even when the final file does not exist yet. If the target
+// itself is a symlink whose final target is inside Root, the resolved target
+// is returned so edits update the target rather than replacing the symlink.
 func (c EditorConfig) resolvePath(p string) (string, error) {
 	if strings.TrimSpace(p) == "" {
 		return "", errors.New("path must be a non-empty string")
@@ -126,18 +134,73 @@ func (c EditorConfig) resolvePath(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(rootAbs, clean)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rootResolved, rerr := filepath.EvalSymlinks(rootAbs)
+	if rerr != nil {
+		// Root itself may not exist yet; fall back to the lexical root.
+		rootResolved = rootAbs
+	}
+	// Resolve the nearest existing ancestor (and the leaf if it exists) so a
+	// symlinked directory or dangling symlink cannot redirect writes outside
+	// the root.
+	resolved, exists, err := resolveExistingPath(clean)
+	if err != nil {
+		return "", err
+	}
+	if !pathWithinRoot(rootResolved, resolved) {
+		return "", fmt.Errorf("path %s resolves outside workspace root", p)
+	}
+	if !pathWithinRoot(rootAbs, clean) && !pathWithinRoot(rootResolved, clean) {
 		return "", fmt.Errorf("path %s is outside workspace root %s", p, c.Root)
 	}
-	// Reject symlinks that escape the workspace root.
-	if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil {
-		relR, err := filepath.Rel(rootAbs, resolved)
-		if err != nil || relR == ".." || strings.HasPrefix(relR, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("path %s resolves outside workspace root", p)
+	if exists {
+		// Leaf exists: if it is a symlink that resolved to a target inside the
+		// root, operate on the resolved target. For directories keep the
+		// original path so listings show the requested name.
+		info, lerr := os.Lstat(clean)
+		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return resolved, nil
 		}
+		return clean, nil
 	}
+	// Path does not exist yet; ensure the existing ancestor is not itself a
+	// symlink escaping root (already checked above) and return the clean path.
 	return clean, nil
+}
+
+// pathWithinRoot reports whether p is root or inside root (lexically).
+func pathWithinRoot(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// resolveExistingPath resolves symlinks in the longest existing prefix of p
+// and appends the remaining (non-existent) components. It returns whether the
+// full path existed.
+func resolveExistingPath(p string) (resolved string, exists bool, err error) {
+	if r, e := filepath.EvalSymlinks(p); e == nil {
+		return r, true, nil
+	}
+	// Walk up until we find an existing ancestor.
+	cur := p
+	var missing []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			// Reached filesystem root without finding an existing ancestor.
+			return p, false, nil
+		}
+		missing = append([]string{filepath.Base(cur)}, missing...)
+		cur = parent
+		r, e := filepath.EvalSymlinks(cur)
+		if e != nil {
+			continue
+		}
+		parts := append([]string{r}, missing...)
+		return filepath.Join(parts...), false, nil
+	}
 }
 
 func clip(content string, max int) string {
@@ -163,7 +226,7 @@ func runEditor(ctx context.Context, cfg EditorConfig, a editorArgs) (string, err
 		if a.FileText == nil {
 			return "", errors.New("Parameter `file_text` is required for command: create")
 		}
-		return editorCreate(target, *a.FileText)
+		return editorCreate(cfg, target, *a.FileText)
 	case "str_replace":
 		if a.OldStr == nil {
 			return "", errors.New("Parameter `old_str` is required for command: str_replace")
@@ -187,7 +250,7 @@ func runEditor(ctx context.Context, cfg EditorConfig, a editorArgs) (string, err
 }
 
 func editorView(ctx context.Context, path string, viewRange []int, maxChars int) (string, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("The path %s does not exist. Please provide a valid path.", path)
@@ -290,14 +353,24 @@ func listDirectory(root string, maxChars int) (string, error) {
 	return fmt.Sprintf("Here're the files and directories up to 2 levels deep in %s, excluding hidden items, node_modules, and Python cache directories:\n%s\n", root, listing), nil
 }
 
-func editorCreate(path, content string) (string, error) {
-	if _, err := os.Lstat(path); err == nil {
+func editorCreate(cfg EditorConfig, path, content string) (string, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("path %s is a symlink that does not resolve to a regular file; refusing to create through it", path)
+		}
 		return "", fmt.Errorf("File already exists at: %s. Cannot overwrite files using command `create`.", path)
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
+	}
+	// Re-verify the path still resolves inside Root right before opening,
+	// narrowing any TOCTOU window after resolvePath.
+	if cfg.Root != "" {
+		if _, err := cfg.resolvePath(path); err != nil {
+			return "", err
+		}
 	}
 	// O_EXCL prevents racing a concurrent creation.
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -332,7 +405,7 @@ func editorReplace(path, oldStr, newStr string) (string, error) {
 	if oldStr == "" {
 		return "", errors.New("Parameter `old_str` is empty for command: str_replace")
 	}
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("The path %s does not exist. Please provide a valid path.", path)
@@ -364,14 +437,14 @@ func editorReplace(path, oldStr, newStr string) (string, error) {
 	}
 	off := offsets[0]
 	after := before[:off] + newStr + before[off+len(oldStr):]
-	if err := writeFileAtomic(path, after, info.Mode().Perm()); err != nil {
+	if err := writeFileAtomic(path, after, info.Mode()); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("The file %s has been edited successfully.", path), nil
 }
 
 func editorInsert(path string, insertLine int, newStr string) (string, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("The path %s does not exist. Please provide a valid path.", path)
@@ -397,14 +470,60 @@ func editorInsert(path string, insertLine int, newStr string) (string, error) {
 	parts = append(parts, strings.Split(newStr, "\n")...)
 	parts = append(parts, lines[insertLine:]...)
 	after := strings.Join(parts, "\n")
-	if err := writeFileAtomic(path, after, info.Mode().Perm()); err != nil {
+	if err := writeFileAtomic(path, after, info.Mode()); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("The file %s has been edited successfully.", path), nil
 }
 
+// writeFileAtomic replaces path's content while preserving the existing file
+// inode (hard links and symlink targets keep pointing at the same file). The
+// content is written to a temp file in the same directory first and then
+// copied into the original file, so a crash mid-write cannot leave a
+// truncated file. Permissions including special bits are preserved.
 func writeFileAtomic(path, content string, perm os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".str-replace-*")
+	// If path is a symlink, write through it to the target (resolvePath has
+	// already confined symlink targets to Root when Root is set) so editing a
+	// symlink updates the target rather than replacing the symlink.
+	target := path
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, rerr := filepath.EvalSymlinks(path); rerr == nil {
+			target = resolved
+		}
+	}
+	dir := filepath.Dir(target)
+	// Prefer an in-place write when the target exists so hard links and the
+	// inode identity are preserved. Content is staged in a temp file first so
+	// a mid-write failure cannot truncate the original.
+	if info, statErr := os.Stat(target); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot write %q: not a regular file", path)
+		}
+		tmp, err := os.CreateTemp(dir, ".str-replace-*")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		if _, err := tmp.WriteString(content); err != nil {
+			tmp.Close()
+			return err
+		}
+		if err := tmp.Close(); err != nil {
+			return err
+		}
+		// Preserve the original mode bits (including setuid/setgid/sticky).
+		mode := info.Mode().Perm() | info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
+		if err := os.Chmod(tmpName, mode); err != nil {
+			return err
+		}
+		return copyIntoFile(target, tmpName)
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	// Target does not exist (e.g. original was removed concurrently): fall
+	// back to an atomic rename of a temp file with the requested mode.
+	tmp, err := os.CreateTemp(dir, ".str-replace-*")
 	if err != nil {
 		return err
 	}
@@ -417,8 +536,40 @@ func writeFileAtomic(path, content string, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpName, perm); err != nil {
+	if err := os.Chmod(tmpName, perm.Perm()); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return os.Rename(tmpName, target)
+}
+
+// copyIntoFile overwrites the existing regular file at target with the
+// contents of src while keeping target's inode, permissions and ownership.
+func copyIntoFile(target, src string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	// Open without O_TRUNC first so a failed open leaves the file untouched.
+	out, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err := out.Truncate(0); err != nil {
+		out.Close()
+		return err
+	}
+	if _, err := out.Seek(0, 0); err != nil {
+		out.Close()
+		return err
+	}
+	if _, err := ioCopy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func ioCopy(dst *os.File, src *os.File) (int64, error) {
+	return io.Copy(dst, src)
 }

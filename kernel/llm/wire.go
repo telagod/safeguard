@@ -173,10 +173,12 @@ type openAIChunk struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens        int64 `json:"prompt_tokens"`
-		CompletionTokens    int64 `json:"completion_tokens"`
-		TotalTokens         int64 `json:"total_tokens"`
-		PromptTokensDetails *struct {
+		PromptTokens          int64 `json:"prompt_tokens"`
+		CompletionTokens      int64 `json:"completion_tokens"`
+		TotalTokens           int64 `json:"total_tokens"`
+		PromptCacheHitTokens  int64 `json:"prompt_cache_hit_tokens"`
+		PromptCacheMissTokens int64 `json:"prompt_cache_miss_tokens"`
+		PromptTokensDetails   *struct {
 			CachedTokens int64 `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
@@ -229,8 +231,11 @@ func (s *streamAccumulator) feedOpenAI(data []byte) ([]StreamEvent, bool, error)
 	if ch.Usage != nil {
 		s.usage.InputTokens = ch.Usage.PromptTokens
 		s.usage.OutputTokens = ch.Usage.CompletionTokens
-		if ch.Usage.PromptTokensDetails != nil {
+		if ch.Usage.PromptTokensDetails != nil && ch.Usage.PromptTokensDetails.CachedTokens > 0 {
 			s.usage.CacheReadTokens = ch.Usage.PromptTokensDetails.CachedTokens
+		} else if ch.Usage.PromptCacheHitTokens > 0 {
+			// DeepSeek-compatible alias: prompt_cache_hit_tokens / prompt_cache_miss_tokens.
+			s.usage.CacheReadTokens = ch.Usage.PromptCacheHitTokens
 		}
 	}
 	var out []StreamEvent
@@ -334,11 +339,27 @@ func (s *streamAccumulator) message() Message {
 	return Message{Role: RoleAssistant, Content: blocks}
 }
 
-func (s *streamAccumulator) finalize() []StreamEvent {
+// finalize emits the terminal EventStop once the stream has ended. A stream is
+// complete only if it carried an explicit stop marker: an OpenAI finish_reason
+// / Anthropic message_delta stop_reason (sawExplicit) OR, for OpenAI, a
+// [DONE] sentinel (sawDone). A bare clean EOF with neither marker is a
+// truncated stream: it returns a retryable error instead of synthesizing a
+// partial completed turn.
+func (s *streamAccumulator) finalize(sawDone bool) ([]StreamEvent, error) {
 	if s.terminalSent {
-		return nil
+		return nil, nil
 	}
 	s.terminalSent = true
+	if !s.complete(sawDone) {
+		// Clean EOF (or a bare [DONE]) without any finish_reason / stop_reason
+		// / message_stop marker: the upstream stream was cut off. Surface a
+		// retryable error instead of synthesizing a partial "completed" turn
+		// (e.g. truncated tool-call JSON).
+		return nil, &Error{
+			Message:   "stream ended before completion (no stop marker)",
+			Retryable: true,
+		}
+	}
 	if s.ToolCalls() > 0 && s.stop == StopEndTurn {
 		s.stop = StopToolUse
 	}
@@ -346,11 +367,23 @@ func (s *streamAccumulator) finalize() []StreamEvent {
 	u := s.usage
 	var evs []StreamEvent
 	evs = append(evs, StreamEvent{Kind: EventStop, StopReason: s.stop, Message: msg, Usage: &u})
-	return evs
+	return evs, nil
 }
 
 // ToolCalls returns accumulated tool call count (helper for finalize).
 func (s *streamAccumulator) ToolCalls() int { return len(s.order) }
+
+// complete reports whether the stream reached a recognized explicit terminal
+// marker. For OpenAI: finish_reason (sawExplicit) or [DONE] (sawDone). For
+// Anthropic: message_delta stop_reason or message_stop (sawExplicit).
+// Only streams that saw NEITHER finish_reason NOR [DONE] (OpenAI) or neither
+// stop_reason NOR message_stop (Anthropic) are considered truncated.
+func (s *streamAccumulator) complete(sawDone bool) bool {
+	if s.sawExplicit {
+		return true
+	}
+	return s.format == FormatOpenAI && sawDone
+}
 
 // ---------------------------------------------------------------------------
 // Anthropic Messages wire encoding & SSE accumulation
@@ -441,8 +474,14 @@ func buildAnthropicRequest(req Request) ([]byte, error) {
 				case BlockText:
 					blocks = append(blocks, anthropicBlock{Type: "text", Text: b.Text})
 				case BlockToolCall:
-					var input any = map[string]any{}
-					_ = json.Unmarshal([]byte(nonEmptyJSON(b.ArgumentsJSON)), &input)
+					raw := nonEmptyJSON(b.ArgumentsJSON)
+					var input any
+					if err := json.Unmarshal([]byte(raw), &input); err != nil {
+						return nil, fmt.Errorf("assistant tool_call %q (%s): invalid JSON arguments: %w", b.Name, b.ID, err)
+					}
+					if _, ok := input.(map[string]any); !ok {
+						return nil, fmt.Errorf("assistant tool_call %q (%s): tool arguments must be a JSON object, got %T", b.Name, b.ID, input)
+					}
 					blocks = append(blocks, anthropicBlock{Type: "tool_use", ID: b.ID, Name: b.Name, Input: input})
 				}
 			}
@@ -451,7 +490,7 @@ func buildAnthropicRequest(req Request) ([]byte, error) {
 	}
 	var tools []anthropicTool
 	for _, t := range req.Tools {
-		schema := t.Parameters
+		schema := sanitizeAnthropicSchema(t.Parameters)
 		if schema == nil {
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
@@ -486,9 +525,10 @@ func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, err
 		} `json:"delta"`
 		Message struct {
 			Usage *struct {
-				InputTokens          int64 `json:"input_tokens"`
-				OutputTokens         int64 `json:"output_tokens"`
-				CacheReadInputTokens int64 `json:"cache_read_input_tokens"`
+				InputTokens              int64 `json:"input_tokens"`
+				OutputTokens             int64 `json:"output_tokens"`
+				CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+				CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 			} `json:"usage"`
 		} `json:"message"`
 		Usage *struct {
@@ -506,9 +546,14 @@ func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, err
 	switch ev.Type {
 	case "message_start":
 		if ev.Message.Usage != nil {
-			s.usage.InputTokens = ev.Message.Usage.InputTokens
-			s.usage.OutputTokens = ev.Message.Usage.OutputTokens
-			s.usage.CacheReadTokens = ev.Message.Usage.CacheReadInputTokens
+			u := ev.Message.Usage
+			// Anthropic's input_tokens excludes cache tokens; normalize to the
+			// repo-wide convention where InputTokens is total prompt tokens
+			// (InputTokens - CacheRead - CacheWrite = fresh input).
+			s.usage.CacheReadTokens = u.CacheReadInputTokens
+			s.usage.CacheWriteTokens = u.CacheCreationInputTokens
+			s.usage.InputTokens = u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+			s.usage.OutputTokens = u.OutputTokens
 		}
 	case "content_block_start":
 		idx := ev.Index
@@ -579,16 +624,82 @@ func (s *streamAccumulator) feedAnthropic(data []byte) ([]StreamEvent, bool, err
 			s.usage.OutputTokens = ev.Usage.OutputTokens
 		}
 	case "message_stop":
+		// message_stop is the explicit terminal marker for the Anthropic SSE
+		// protocol. A stream that sends message_stop without a stop_reason is
+		// still complete (empty response); stop_reason is normally present from
+		// the preceding message_delta.
+		s.sawExplicit = true
 		u := s.usage
 		out = append(out, StreamEvent{Kind: EventUsage, Usage: &u})
 		return out, true, nil
 	case "error":
-		msg := "anthropic stream error"
+		typ, errMsg := "", ""
 		if ev.Error != nil {
-			msg = ev.Error.Type + ": " + ev.Error.Message
+			typ, errMsg = ev.Error.Type, ev.Error.Message
 		}
-		// overloaded_error during stream is retryable.
-		return nil, false, &Error{Message: msg, Retryable: true}
+		return nil, false, anthropicErrorForStream(typ, errMsg)
 	}
 	return out, false, nil
+}
+
+// anthropicErrorForStream classifies an Anthropic mid-stream `error` SSE event.
+// overloaded_error / api_error / rate_limit_error are transient and retryable;
+// invalid_request_error / authentication_error / permission_error /
+// request_too_large are permanent (retrying would just burn retries/backoff).
+// The original subtype is preserved in Error.Type and in Message.
+func anthropicErrorForStream(typ, detail string) *Error {
+	msg := "anthropic stream error"
+	if typ != "" {
+		msg = typ + ": " + detail
+	} else if detail != "" {
+		msg = detail
+	}
+	retryable := false
+	switch typ {
+	case "overloaded_error", "api_error", "rate_limit_error":
+		retryable = true
+	case "invalid_request_error", "authentication_error", "permission_error", "request_too_large":
+		retryable = false
+	default:
+		// Unknown subtypes: be conservative, do not retry (avoid deterministic loops).
+		retryable = false
+	}
+	lower := strings.ToLower(msg)
+	ctxExceeded := typ == "request_too_large" ||
+		strings.Contains(lower, "prompt is too long") ||
+		strings.Contains(lower, "context length") ||
+		strings.Contains(lower, "maximum context") ||
+		strings.Contains(lower, "too many tokens")
+	return &Error{
+		Type:            typ,
+		Message:         msg,
+		Retryable:       retryable,
+		ContextExceeded: ctxExceeded,
+	}
+}
+
+// sanitizeAnthropicSchema returns a copy of schema suitable for Anthropic's
+// tool input_schema: the root "oneOf"/"anyOf"/"allOf" combinators are stripped
+// because Anthropic rejects them with 400, while type/properties/required are
+// kept. Nested combinators are allowed. Non-object root types are coerced to a
+// permissive object schema.
+func sanitizeAnthropicSchema(schema map[string]any) map[string]any {
+	if schema == nil {
+		return nil
+	}
+	out := make(map[string]any, len(schema))
+	for k, v := range schema {
+		switch k {
+		case "oneOf", "anyOf", "allOf":
+			continue
+		}
+		out[k] = v
+	}
+	if _, hasType := out["type"]; !hasType {
+		out["type"] = "object"
+	}
+	if _, hasProps := out["properties"]; !hasProps {
+		out["properties"] = map[string]any{}
+	}
+	return out
 }

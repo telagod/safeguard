@@ -12,13 +12,22 @@ import (
 )
 
 // runStep executes one model request (plus internal context-overflow retries)
-// and schedules its tool calls.
-func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndReason, error) {
+// and schedules its tool calls. It issues exactly ONE model request per step:
+// when the model requested tools and the batch completed normally, it returns
+// the step result with the executed-tools flag set and runTurn opens a new step
+// for the next model request (so PreStep and next-step steering run between
+// every model request). When the context is cancelled (before dispatch, during
+// the stream, or during tool execution) it returns reason "aborted" and no tool
+// execution occurs after cancellation.
+func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndReason, bool, error) {
 	system := a.opts.SystemPrompt
 	tools := a.reg.Definitions()
 	compactions := 0
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return session.TurnEndReason{Kind: "aborted", Detail: err.Error()}, false, context.Canceled
+		}
 		headerKey := fmt.Sprintf("%s|%s|%s|%d|%v", system, a.opts.Model, a.opts.SystemPrompt, a.opts.MaxTokens, toolNamesOf(tools))
 		if a.lastHeader != headerKey {
 			reason := "initial"
@@ -113,12 +122,12 @@ func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndRea
 					_, _ = a.sess.AppendAssistantMessage(partial, usage, turn, step)
 					a.emit(Event{Kind: EventAssistantDone, Turn: turn, Step: step, Message: partial, Usage: usage})
 				}
-				return session.TurnEndReason{Kind: "aborted"}, context.Canceled
+				return session.TurnEndReason{Kind: "aborted"}, false, context.Canceled
 			}
 			if llm.IsContextExceeded(streamErr) && a.opts.Compact != nil && compactions < a.opts.MaxCompactionsPerTurn {
 				ok, cerr := a.opts.Compact(ctx, a.sess, a.opts.Model)
 				if cerr != nil {
-					return session.TurnEndReason{}, cerr
+					return session.TurnEndReason{}, false, cerr
 				}
 				if ok {
 					compactions++
@@ -126,7 +135,7 @@ func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndRea
 					continue
 				}
 			}
-			return session.TurnEndReason{}, streamErr
+			return session.TurnEndReason{}, false, streamErr
 		}
 
 		if finalMsg.Role == "" {
@@ -169,19 +178,25 @@ func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndRea
 			finalMsg.Content = stripped
 		}
 		if _, err := a.sess.AppendAssistantMessage(finalMsg, usage, turn, step); err != nil {
-			return session.TurnEndReason{}, err
+			return session.TurnEndReason{}, false, err
 		}
 		_ = a.sess.Sync() // checkpoint before tool execution
 		a.emit(Event{Kind: EventAssistantDone, Turn: turn, Step: step, Message: finalMsg, Usage: usage, StopReason: stopReason})
 
 		if stopReason == llm.StopMaxTokens {
-			return session.TurnEndReason{Kind: "max-tokens"}, nil
+			return session.TurnEndReason{Kind: "max-tokens"}, false, nil
 		}
 		calls := finalMsg.ToolCalls()
 		if len(calls) == 0 {
-			return session.TurnEndReason{Kind: "completed"}, nil
+			return session.TurnEndReason{Kind: "completed"}, false, nil
 		}
-		a.executeToolCalls(ctx, turn, step, calls)
+		executed := a.executeToolCalls(ctx, turn, step, calls)
+		if ctx.Err() != nil {
+			// Cancellation landed before dispatch or mid-batch: the batch is
+			// balanced with synthetic results; never issue another model request.
+			return session.TurnEndReason{Kind: "aborted"}, executed, context.Canceled
+		}
+		return session.TurnEndReason{Kind: "completed"}, executed, nil
 	}
 }
 
@@ -192,12 +207,29 @@ func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndRea
 //   - On cancellation: stop starting new calls, drain started calls, commit
 //     their results, and append synthetic error results for unstarted calls
 //     so every tool_call has a matching tool/result in the session log.
-func (a *Agent) executeToolCalls(ctx context.Context, turn, step int, calls []llm.Block) {
+//
+// It reports whether any tool call was executed (dispatched and run) in this
+// batch; a batch where cancellation prevented any dispatch reports false.
+func (a *Agent) executeToolCalls(ctx context.Context, turn, step int, calls []llm.Block) bool {
 	planned := len(calls)
+	if planned == 0 {
+		return false
+	}
+	if ctx.Err() != nil {
+		for _, call := range calls {
+			a.appendSkippedToolCall(turn, step, call)
+		}
+		_ = a.sess.Sync()
+		return false
+	}
+	executedAny := false
 	next := 0
-	aborted := ctx.Err() != nil
-
+	aborted := false
 	for next < planned {
+		if err := ctx.Err(); err != nil {
+			aborted = true
+			break
+		}
 		mode := a.executionMode(calls[next])
 		groupEnd := next + 1
 		if mode == ModeParallel {
@@ -206,7 +238,10 @@ func (a *Agent) executeToolCalls(ctx context.Context, turn, step int, calls []ll
 			}
 		}
 		group := calls[next:groupEnd]
-		groupAborted := a.runToolGroup(ctx, turn, step, group, mode == ModeParallel)
+		groupAborted, started := a.runToolGroup(ctx, turn, step, group, mode == ModeParallel)
+		if started {
+			executedAny = true
+		}
 		next = groupEnd
 		if groupAborted {
 			aborted = true
@@ -219,6 +254,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, turn, step int, calls []ll
 		}
 	}
 	_ = a.sess.Sync()
+	return executedAny
 }
 
 func (a *Agent) executionMode(call llm.Block) ExecutionMode {
@@ -236,14 +272,20 @@ type slotResult struct {
 	result tool.Result
 }
 
-func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Block, parallel bool) bool {
+// runToolGroup executes one exclusive barrier or parallel pool. It returns
+// whether the group finished in an aborted state and whether at least one call
+// was dispatched.
+//
+// The scheduling loop only waits on doneCh when calls are in flight, so a
+// cancellation with unstarted calls remaining can never block forever.
+func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Block, parallel bool) (aborted bool, started bool) {
 	var mu sync.Mutex
 	slots := make([]slotResult, len(group))
 	doneCh := make(chan struct{}, len(group))
 	nextToStart := 0
 	committed := 0
 	inFlight := 0
-	aborted := false
+	aborted = ctx.Err() != nil
 	maxPar := max(1, a.opts.MaxParallelToolCalls)
 
 	execOne := func(cctx context.Context, call llm.Block) tool.Result {
@@ -280,17 +322,21 @@ func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Bl
 		a.emit(Event{Kind: EventToolCall, Turn: turn, Step: step, Call: call})
 	}
 
-	for nextToStart < len(group) || inFlight > 0 {
+	for (!aborted && nextToStart < len(group)) || inFlight > 0 {
 		if !aborted && ctx.Err() != nil {
 			aborted = true
 		}
 		commitReady()
+		if aborted && inFlight == 0 {
+			break
+		}
 
 		if !aborted && nextToStart < len(group) && (!parallel || inFlight < maxPar) {
 			idx := nextToStart
 			nextToStart++
 			call := group[idx]
 			logStart(call)
+			started = true
 
 			cctx := ctx
 			if a.opts.ToolContextEnricher != nil {
@@ -315,6 +361,11 @@ func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Bl
 			continue
 		}
 
+		if inFlight == 0 {
+			// Nothing in flight and nothing startable (cancelled or awaiting a
+			// slot that can never free): leave the loop instead of blocking.
+			break
+		}
 		<-doneCh
 		inFlight--
 	}
@@ -324,13 +375,14 @@ func (a *Agent) runToolGroup(ctx context.Context, turn, step int, group []llm.Bl
 	for i := nextToStart; i < len(group); i++ {
 		a.appendSkippedToolCall(turn, step, group[i])
 	}
-	return aborted || ctx.Err() != nil
+	return aborted || ctx.Err() != nil, started
 }
 
 func (a *Agent) appendSkippedToolCall(turn, step int, block llm.Block) {
 	_, _ = a.sess.Append(session.EventToolCall, session.ToolCallData{
 		Turn: turn, Step: step, CallID: block.ID, Name: block.Name, Arguments: block.ArgumentsJSON,
 	}, session.WithoutSurface(turn, step))
+	a.emit(Event{Kind: EventToolCall, Turn: turn, Step: step, Call: block})
 	res := tool.Result{
 		ToolCallID: block.ID, Name: block.Name,
 		Content: "Error: tool call aborted before dispatch", IsError: true,
