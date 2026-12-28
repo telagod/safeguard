@@ -5,9 +5,9 @@
 1. **立刻保存到当前工作目录的 `found_creds.txt`**（防止上下文丢失），并核实它是不是占位符（如 `your-api-key`、`xxxx`、`${ENV_VAR}`、全 0、文档示例 `sk_test_123`）。`verifier` 自带占位符过滤，假 Key 报了也会被封存，别浪费时间反复测同一把。
 2. **不要从沙箱里 curl api.openai.com / generativelanguage.googleapis.com**：
    - 沙箱网络默认只放行目标 scope（严格白名单），连公网官方 API 大概率会被 403 policy_denied 拦截。
-   - 正确做法：**直接发 `CLAIM` 给宿主验证器**，宿主不在沙箱里，它有自己的网络与生产级厂商探针库，会自动测：
-     - 官方厂商 Key（OpenAI / Anthropic / Gemini / DeepSeek / Groq / Bedrock / Vertex `AQ.` / 阿里云 DashScope / 火山 / Moonshot 等 40+ 种）：走原生探针，测存活、真实模型调用、可用额度 > $5。
-     - OpenAI 兼容网关 Key（LiteLLM / OneAPI / NewAPI）：把网关地址 `base_url` 填上，宿主会查 `/key/info` 和 `/v1/models` 并实测 1-token 对话。
+   - 正确做法：**用 `CLAIM`（kind=credential）把 Key 交给宿主**，原文只放在 `secret` 字段，不要写进笔记/报告散文。
+   - 默认情况下宿主**不会向第三方服务发任何请求**：只记录一条脱敏的「疑似凭据泄露」线索（`cred:<provider>:<hash>`，不含原文），放进 `open_leads.md`。
+   - 只有部署方显式启用外部凭据验证（`CredentialVerifier`）时，宿主才用生产探针测存活 + 可用额度 > $5（官方厂商 Key 走原生探针；OpenAI 兼容网关 Key 填 `base_url`，查 `/key/info`、`/v1/models` 并实测 1-token 对话）。
 3. **凭据 CLAIM 格式**（一行一条）：
    - 官方 Key：
      `CLAIM: {"kind":"credential","target":"openai","provider":"openai","secret":"sk-完整原文","plain":"泄露了一把 OpenAI 官方 Key，账户有可用额度能白嫖模型","fix":"立刻吊销该 Key 并从代码中移除，改用环境变量注入"}`

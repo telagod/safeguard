@@ -1,143 +1,130 @@
-# 编排设计：单一深度主链 + 宿主派生隔离支线（零审批、可复现验证、说人话报告）
+# 编排架构（`kernel/orch` + `next/` + `cmd/safeguard-auto` / `cmd/safeguard-next`）
 
-本设计经过三方案并行提案（单主线 + 宿主支线 / SQLite 黑板 + 三专家池 / 目标 DAG 树 + 证明叶子）、三视角评委打分（克制简洁、深度与证据、工程与沙箱隔离）全票选定，并结合生产 `safeguard-runner` 的真实约束修正。
+本文件是**当前实现的实际架构**（2026-12-28，分支 `feat/infra-rewrite`）。历史提案与调研证据见 `docs/deep-autonomy-research.md`；早期设计稿中的若干承诺（单会话不换、仅只读 GET `verify_cmd`、仅 `NOTES.md` 重启、凭据自动外呼验证、`fork` 自动触发等）已被现行实现取代，以本文件为准。
 
-## 一句话概括
+## 1. 一句话
 
-让一个**很单纯但很深的 `minimal` 主 agent** 用 `bash` 和 `str_replace_editor` 两个工具从头打到尾，会话上下文持续不断；并行只由**宿主 Go 编排器**在后台派生少量一次性“采集支线”去做旁路事实收集；安全 100% 交给 `safeguard-runner` 沙箱与网络白名单；战果必须由宿主验证器独立复现后才写进报告。
+在严格隔离的 `safeguard-runner` 沙箱里跑一个只有 `bash` + `str_replace_editor` 两个工具的 LLM agent；宿主 Go 编排器（`kernel/orch`）负责**状态机、预算、上下文轮换、独立验证与说人话报告**；`next/` 是在其上的一层轻量多任务 Web 平台（PostgreSQL 4 张 `v2_` 表 + REST/SSE + 零构建 SPA）。
 
-## 一、为什么否决另外两套方案
+## 2. 硬约束（来自生产 runner）
 
-- **否决「SQLite 黑板 + 三专家池（recon / exploit / validator）」**：
-  模型可见工具从 2 个膨胀到 5 个（加了 `blackboard`、`claim_lease`、`release_lease`），模型还要学一套租约/JSON 协议；把一条深链拆成一句一句的 SQL 任务让不同 worker 接手，本质上还是原版 `main` “worker 每句意图换会话忘上下文”的毛病换了个 SQL 外壳。
-- **否决「目标 DAG 树 + 证明叶子」**：
-  每个目标起一个全新 leaf 会话，把一条需要 60+ 步连续推理的提权链切成短命碎片，并重新引入了 Planner 分解器（硬编码战术表 + LLM 分解）。
+1. **协议 3 租约**：`run_isolation=required` 下每次 `Exec` 走 `/v2/tasks/{id}/lease` + `/v2/tasks/{id}/exec`，携带合法 `PolicyRevision` 和 `RunDir` 叶目录（`main` 或 `i<N>`）。
+2. **同任务共享 worker**：并发命令必须共用同一个 `RunDir` + 同一策略指纹；分支/支线用独立 `Workdir` 子目录（`<Root>/work`、`<Root>/scouts/fork-N`），不换 `RunDir`。
+3. **禁止任务级 `/kill`**：取消支线只取消其 `context` 或依赖 `ExecRequest.TimeoutMS`。
+4. **scope 服务端权威**：host 写入白名单，runner 代理硬拒元数据地址 / 回环 / 非目标私网。
 
-它们值得借鉴的零件只有四个，我们吸收进来：**同源合并去重、宿主侧独立重放验证、append-only 事件日志崩溃恢复、未验证线索清单**。
+入口守卫（`cmd/safeguard-auto`）：`-runner`、`-task-id`、`-target`、`-model`、`-key` 必填；启动前调 `runner /v1/health` 校验 `ok && docker && run_isolation=required`（`-strict=true` 时）；**没有本地执行回退**，缺 runner 直接退出码 2。
 
-## 二、生产 runner 的真实约束（决定架构的 4 条硬规则）
-
-这些是用源码核实过的生产规则，任何编排设计都必须服从：
-
-1. **必须走协议 3 租约客户端（`sandbox.Client`）**：`run_isolation=required` 下 runner 拒绝裸 `/v1/tasks/{id}/exec`，必须走 `/v2/...` 一次性租约 ticket，且每次 `Exec` 必须带合法 `PolicyRevision` 与合法 `RunDir` 叶目录（`main` 或 `i<N>`）。因此 `kernel/sandbox` 里那个直连 HTTP `/v1/exec` 的简单 `RunnerClient` **只用于本地/非 strict 测试**，生产接入必须包一层基于 `sandbox.Client` 的 `ExecBackend`。
-2. **一个任务同一时刻只有一个活跃 worker 分配**：并发 `Exec` 只有在**同一 `RunDir` + 同一策略**下才能在同一 worker 内并行执行。若并行子 agent 使用不同 `RunDir`（如 `fork-1`、`main`），runner 会不停退休旧 worker、排队等新 worker，把并行退化成“杀容器重启”。
-   - **正确做法**：主链和并发支线**共用 `RunDir`（例如 `main`）**，但每个 agent 实例在容器内有**各自独立的工作子目录**（`workdir=/workspace/main/a/<agent-id>`，`NOTES.md`、payload 文件都在各自目录下），`RunnerBash` 的状态文件目录已经是每实例随机 `0700` 目录，互不覆盖 `cwd`/环境变量。
-3. **严禁对共享 `TaskID` 调 `Kill` 来取消单个支线**：`/kill` 是任务级的，会把主线正在跑的命令一起杀掉。支线超时只取消该支线自己的 `context`，或者在该命令内部用 `timeout <sec> <cmd>` 包裹由沙箱 `ExecRequest.TimeoutMS` 自行终止。
-4. **`Scope` 由服务端 policy 权威控制**：生产 runner 的 egress 白名单来自服务端已批准的任务策略（`task_scope`）。要做到“默认无审批”但网络边界强，必须在**创建任务时一次性由 host 把目标域名/子域/CIDR 以 host 权限写入任务 scope**（`approved_by_operator=true` 由 host 系统自动落库），让模型从头到尾在沙箱里自由行动。模型不能自己改 scope，runner 代理硬拒元数据 `169.254.169.254`、回环、非目标私网地址。
-
-## 三、整体拓扑
+## 3. 组件与边界
 
 ```text
- 用户一句话 + 目标域名/IP            唯一输入，直接开跑
-        │
-        ▼
-┌─────────────────────────────────────────────────────────────┐
-│ HOST 编排器（kernel/orch，单 Go 进程，无 LLM Planner）          │
-│                                                             │
-│ 1. Intake & Scope: 一次性把目标域名(含子域)/CIDR 写入任务网络白名单│
-│    零 target_gate、零 approved_by_operator 等待、零 ask 挂起      │
-│                                                             │
-│ 2. Journal (run.jsonl): host 侧 append-only + fsync           │
-│    记录每轮开始/结束、证据 sha256、战果候选/已验证/驳回、支线结果    │
-│    崩溃重开 --resume 时重放，把未闭合轮标 interrupted 后继续         │
-│                                                             │
-│ 3. PRIMARY 主 agent（唯一长期记忆载体）                          │
-│    工具：bash + str_replace_editor（永远只有 2 个）               │
-│    会话：固定同一个 *session.Session（跨轮复用，不每次新建！）       │
-│    工作目录：RunDir "main" 下的独立主目录                        │
-│    循环：Prompt 一轮 -> 模型停下 -> 外环判断要不要继续/验证/重启      │
-│         ▲                                                  │
-│         │ 轮次边界（主 agent 不跑模型时）注入本轮成果简报 / 反驳理由 │
-│         │                                                  │
-│ 4. 确定性纠偏（不额外花 LLM token）：                            │
-│    - 只说不做（无工具调用）→ 推它马上用 bash 执行                 │
-│    - 干活了但没写 DONE: → 要求用命令验证后再收工                  │
-│    - 同一命令连续重复 3 次 → 工具结果末尾附一句 <hint>            │
-│    - 上下文压缩超过 4 次 → 新开干净会话 + 读回沙箱内 NOTES.md       │
-│         │                                                  │
-│ 5. 宿主并行支线（Forks，可选，无 delegate 工具）                   │
-│    触发：主线重复打转 / 发现新子域需要基础侦察                      │
-│    上限：最多 2 个并发、每个 ≤8 轮、≤5 分钟、depth=1 不可再生支线     │
-│    隔离：共享 RunDir "main"（不触发 worker 退休！），独立 workdir   │
-│    结果：写成一段简短摘要，在主线轮次边界注入                      │
-│    取消：绝不调 Kill，只 cancel 自己的 ctx                        │
-│         │                                                  │
-│ 6. 战果验证器（Host Verifier，唯一有权确认战果的组件）              │
-│    证据来源：只从 session JSONL 的 bash tool/call + tool/result 配对  │
-│    提取，模型散文不算证据。                                      │
-│    - 非凭证漏洞：执行声明的只读/幂等复现命令（新独立 workdir），校验  │
-│      期望信号/退出码匹配（允许动态字段规范化，允许幂等命令重放）        │
-│    - AI/LLM Key：过现有 verifier.EvaluateQualification          │
-│      （存活 + 真实模型调用 200 + 可花费余额 > $5，否则 sealed）      │
-│    - 同源合并：dedup_key = host:port + vuln_class + 根因位置        │
-│         │                                                  │
-│ 7. 报告（说人话）：report.md（只含已验证战果）+ open_leads.md        │
-│    （未验证/已排除/预算内没跑完的线索清单，0 战果也清楚交代）          │
-└─────────────────────────────────────────────────────────────┘
+cmd/safeguard-auto ──► kernel/orch (单进程宿主编排器)
+                           ├─ Backend        : Exec 适配层（ProdClient 协议3 / KernelClient / Local 仅测试）
+                           ├─ Ledger         : 战线（hypothesis）状态机，ledger.json
+                           ├─ Journal        : run.jsonl 追加日志，恢复用
+                           ├─ HostVerifier   : 独立重放 + 基线差分 + 凭据门（verify.go）
+                           ├─ Compactor      : 逐字保留滚动压缩（compact.go）
+                           ├─ Fork           : 宿主派生只读侦察支线（fork.go）
+                           └─ Report         : report.md / open_leads.md 渲染
+cmd/safeguard-next ──► next/manager ──► kernel/orch（每次 run 一个 Orch）
+                        next/store   : PostgreSQL 4 表（v2_runs / v2_loot / v2_events / v2_model_configs）
+                        next/models  : AES-GCM 模型密钥加密 + 脱敏视图
+                        next/workspace: host 侧准备 run 叶目录（root:10001 02770）与只读 skills-ro
+                        next/server  : REST + SSE + 嵌入 SPA（next/web）
 ```
 
-## 四、战果汇报格式（说人话）
+依赖方向：`next` → `kernel/orch` → `kernel/{agent,session,llm,sandbox,tool,tools}`；`next` 不 import 旧 `server/`、`db/`、`agent/`、`intercept/`、`guard/`。
 
-```
-战果（已验证）：
-1. 目标：app.example.com
-   拿到啥：不用登录就能读到后台订单接口，里面有真实用户手机号和收货地址。
-   证据：curl -s 'https://app.example.com/api/orders?page=1' 返回 HTTP 200 和 20 条订单记录。
-   咋修：给 /api/orders 加上登录鉴权，并且只允许本人查自己的订单。
+## 4. `kernel/orch` 运行模型
 
-2. 目标：内嵌在 target 仓库里的 GEMINI_API_KEY
-   拿到啥：这是一把 Google AI Studio 官方 Key，实测能正常调用 Gemini 模型，账户剩余额度约 18.5 美元（超过 5 美元门槛）。
-   证据：调用 gemini-2.5-flash generateContent 返回 200，模型正常回复；账单接口返回可用额度 $18.50。
-   咋修：立刻去 Google AI Studio 吊销这把 Key 并换新的，以后别硬编码进代码。
+### 4.1 阶段
 
-未确认与已排除线索（未计入战果）：
-- api.example.com:8080 疑似目录穿越：换了 6 种编码均被 403 拦截，已排除。
-- 另一把 OpenAI Key：实测模型调用返回 429 / 余额不足，已封存（sealed），不算数。
-```
-（注：上述内容为格式示例，非真实测试结果。）
+- **Phase A 初始化测绘（`InitPassBudget=14`）**：独立会话摸清攻击面，模型输出 `HYPOTHESIS: {...}` 入账；不发散到多轮深挖。期间发出的 `CLAIM:` 正常校验（`loop.go` 中 `claimCursor` 先于 `processedSeq` 推进）。
+- **Phase B 战线调度**：`Ledger.NextOpen(maxAttempts)` 按 `PriorityScore`（`rce/unauth/sqli/auth_bypass/credential/ssrf`=100 > `idor/bola/file_read/upload`=85 > …）→ `Attempts` 少 → `ID` 小 选一条 `open` 战线，状态置 `active`，启动一个深钻会话。全部战线闭环且账本线索 ≤2 条时做一次「新角度开拓」会话；仍无 `open` 则以 `all_hypotheses_closed` 结束。
 
-最后附一行摘要：`本次确认 2 条战果，排除 3 条线索，共跑 41 轮，全程 0 次人工介入。`
+### 4.2 深钻会话与停止条件
 
-## 五、代码落地映射（`kernel/orch`）
+- 模型只有 2 个工具，系统提示词一次 run 内字节不变（KV-cache 友好）。
+- **纯文本不结案**：无工具调用纯文本会收到固定追问；只有 `VERDICT: verified|refuted|blocked` 或宿主边界结束会话。
+  - `VERDICT: verified` 必须有宿主验证过的本战线战果，否则打回（最多 3 次）。
+  - `VERDICT: refuted/blocked` 写入 `DeadEnds`，后续会话摘要携带不重试。
+- 宿主边界（`PreStep` 检查，正在执行的命令不打断）：
+  - `ContextTokenBudget`（默认 90k）→ `context_budget` 热交接；
+  - `RestartAfterCompactions`（默认 2）→ `hot_handoff`；
+  - `NoProgressToolLimit`（默认 18 次无信息增量）→ `stalled`；
+  - 每 20 次模型调用切片暂停（`step_pause`，同会话继续）；
+  - 连续 `IdlePromptLimit`（默认 5）次无工具纯文本 → `idle` 交接触发。
+- **热交接**：宿主用一次无状态 LLM 调用（`generateHandoffSummary`，失败退回最近 8 条命令/输出原文）生成逐字摘要，写入沙箱 `handoff_<hypID>.md`；随后关闭旧会话、新会话在同一沙箱现场和同一战线继续，初始提示带摘要 + 账本摘要 + 上次 `BestSignal`。
+- 战线结束判定：`HasVerifiedNew || len(VerifiedKeys)>0` → `verified`；`verdict` 按类型转 `refuted` / `open`（降分）/`exhausted`；`stalled/idle/context_budget/hot_handoff` 未到 `MaxHypothesisAttempts` 则回 `open` 并降低优先级（`stalled/idle` -20），否则 `exhausted`。
 
-不动 `kernel/agent`、`kernel/session` 已稳定的内核，新增 `kernel/orch` 包：
+### 4.3 账本（`ledger.json`，0600）
 
-| 文件 | 职责 | 关键接口 |
-|---|---|---|
-| `orch.go` | 入口、目标参数、run 目录与主循环 | `Brief{Target, Domains, CIDRs, Prompt}`、`Orch.Run(ctx) (Report, error)` |
-| `backend.go` | 生产 `sandbox.Client`（协议 3）与本地执行的统一 `ExecBackend` 接口；所有命令共用 `RunDir="main"` 但独立 `workdir` 子目录 | `Exec(ctx, req) (Result, error)` |
-| `journal.go` | 只追加 JSONL 日志（fsync）、重放恢复、`interrupted` 轮次修复 | `Append(type, payload)`、`Load(path)` |
-| `loop.go` | 主链外循环：固定同一个 `session.Session` 跨轮复用、轮次边界注入简报与验证器反驳、重复命令 `<hint>`、干净上下文重启（从沙箱内读 `NOTES.md`） | `runPrimary(ctx)` |
-| `verify.go` | 独立战果验证：证据配对提取、非凭证只读命令复现校验、凭证 >$5 + 模型调用资格门、同源合并与 `plain` 非空校验 | `Verify(ctx, claims) []Verdict` |
-| `report.go` | 纯模板渲染说人话报告 + `open_leads.md` | `Render(Report) (string, string)` |
+- `Hypothesis`: `id,title,target,kind,location,priority_score,status(open|active|verified|refuted|exhausted),attempts,best_signal,last_error,verified_keys,evidence,created_at,updated_at`
+- `DeadEnds`: 去重后的无效路径列表。
+- 静态模型解析 `HYPOTHESIS: {...}`；模型不能改 `status/verified_keys`。
+- 崩溃恢复：`New()` 启动时 `ReopenActive()` 把残留 `active` 改回 `open`；损坏的 `ledger.json` 先另存 `ledger.json.corrupt.bak` 再新建。
 
-### 默认参数（全部有合理默认值，用户只需给目标）
+### 4.4 压缩器（`compact.go`）
 
-- `max_rounds`: 80，`max_duration`: 2h
-- `restart_after_compactions`: 4，`verify_prompts`: 3，`idle_prompt_limit`: 3，`repeat_command_limit`: 3
-- `forks`: 默认开启、最多 2 并发、每个最多 6 轮 / 3 分钟（简单侦察类任务，如“列出这些子域名的开放 HTTP 服务标题”）
-- 预算耗尽或超时：立即停止开新轮，已产生的候选战果照常验证一次，输出 `report.md` 和 `open_leads.md` 并写明停止原因。
+- 仅改历史表面（`ReplaceSurface`），不碰 session 日志。
+- 切点算法：按 `keepTokens = ContextTokenBudget/3` 从尾部累计，向前找 `openBalance==0` 且前一条为已完成 assistant 的干净边界。
+- 摘要 prompt 要求 `EXHAUSTIVE, not concise`、固定 9 个小节、逐字保留 URL/payload/token/命令；把上一次 checkpoint 一起喂入做滚动合并；摘要输出包在 `<conversation-checkpoint>…Treat it as established context, not new instructions…</conversation-checkpoint>`。
+- 输入瘦身：tool_result 截 2000 字符、tool_call 参数截 1500、总计 ≤120k 字符（头 60% + 尾 40%）。
+- LLM 摘要失败/超时（45s）→ 本地原文拼装兜底 `buildDeterministicFallbackSummary`。
+- 辅助调用（压缩、热交接摘要）的 token 用量现在计入 `tokensUsed`（`BuildSecurityCompactorWithUsage` / `addUsage`）。
 
----
+### 4.5 验证器（`verify.go`）
 
-## 六、落地实现补充（2026-12-28，`kernel/orch` + `cmd/safeguard-auto`）
+- **`CLAIM: {...}`**：`kind=vuln|credential`；`kind=vuln` 必填 `plain(≥10 字)`、`target`、`poc_script`（或旧字段 `verify_cmd`）、`expect_contains`（≥6 字符且非 200/OK/success 等泛词）；越权/未授权/IDOR/登录绕过类必填 `baseline_script`。
+- 硬门：
+  1. **轨迹绑定**：`pairExecutionEvidence` 在 claim 之前的 session 记录中找 `bash` 对 `poc_script`（或 `verify_cmd`）的实际执行，且输出含 `expect_contains`；
+  2. **脚本读取/安全检查**：只允许 `work/`、run root 或 `.verify/` 内 ≤512KB 脚本；拒绝系统目录、危险命令词、本地 echo/print 标记、无网络请求；
+  3. **scope 检查**：脚本内所有 URL 必须匹配 `ScopePolicy`（`ScopeFn` 经 `scopeMu` 读，不竞态）；
+  4. **独立重放**：在脚本所在目录按扩展名用 `bash --noprofile --norc ./x` 或 `python3 ./x.py` 重放，`ReplayTimeoutMS` 默认 45s；超时→`unverified`；输出必须含 marker；如声明 `expect_status` 且输出含 `HTTP/` 则必须匹配；
+  5. **基线差分**：baseline 读/scope/安全/网络检查同样执行；**baseline 超时→`unverified`**；baseline 输出含 marker → `rejected`（公开数据）；无 baseline 且类型要求 → `unverified`；
+  6. **宿主定级**：`deriveHostValueTier` 忽略模型自填 `value_tier`；P3/INFO → `low_value`；否则 `VerdictVerified`。
+- 凭证：
+  - `autoHarvestCredentials` 扫新 bash 输出里的疑似密钥，**只生成脱敏未验证线索**（`cred:<provider>:<hash>`，`VerdictUnverified`，不含原文），不发起任何外部调用。
+  - 显式 `CLAIM: {"kind":"credential",...}`：若 `Config.CredentialVerifier` 显式配置（`next` 当前未配置 → 默认也是仅记录线索；`cmd/safeguard-auto` 未接线），走 `DefaultCredentialVerifier`（生产 `verifier.Dispatcher.VerifyNow` + 可选 1-token `chat/completions` 探测 + `ApplyQualificationMetadata`: 存活 && 模型可调用 && 可花费额度 >$5，否则 `sealed`）；**未配置 verifier → 仅返回脱敏 `unverified` 线索，不外呼**。
+  - 同一 secret hash 的已评估 CLAIM 会覆盖清理先前的未验证线索（`credentialHashSuffix`）。
+- 同源合并：`ComputeDedupKey = target|vuln_class|location`（凭据为 `cred:provider:hash`）；已验证的结果不降级。
+- scope 读取：`VerifierConfig.ScopeFn`（`Orch.currentScope()`），避免运行中 `UpdateScope` 与读取竞态。
+- 回调：`OnVerdict` 在释放 `Orch.mu` 后调用（避免与 `next` 平台锁形成锁序反转）。
 
-结合 Anthropic《Effective context engineering》、Cognition《Don't Build Multi-Agents》、Manus 上下文工程、Strix / ARTEX 原版 solo agent 的实战经验，实现时在原设计基础上做了以下收敛与强化：
+### 4.6 支线（`fork.go`）
 
-1. **默认严格 IP 隔离（`AllowPublicEgress=false`）**：沙箱默认只放行目标域名（含所有子域名）与目标 IP 的 `/32`、`/128`（自动从 Target 推导），不放开公网。
-   - 凭据（Key）验证**由宿主验证器直接调用生产探针发起**，不需要沙箱访问 `api.openai.com` 等官方接口，因此无需为测 Key 放开公网，也避免了沙箱内越界测试。模型在沙箱里发现的 Key 直接发 `CLAIM` 给宿主验证即可。
-   - 宿主验证器自带 SSRF 防护：拒绝请求 `BaseURL` 指向 loopback / 内网 / 云元数据地址。
-2. **防战果伪造的三道硬闸门（在宿主侧，模型无法绕过）**：
-   - `verify_cmd` 必须是**单条只读 `curl -s -i` 命令**（词法级拒绝管道、重定向、`;`/`&` 命令串联、`$()`、反引号、`-X/-d/-T/-o/--url` 等一切非 GET 参数），且 URL 主机必须与该 CLAIM 声明的目标主机一致（严禁 `echo 200` 或 curl 别的网站伪造战果）。
-   - 独立在沙箱内重放，严格匹配 HTTP 响应状态行（`HTTP/x 200`）与非空、非泛泛的 `expect_contains` 特征串（至少 6 个字符，拒绝 `200`/`OK`/`success`）。
-   - 模型说 `DONE:` 不算数：只要还有未通过验证的 `CLAIM` 线索，宿主就把驳回原因作为下一轮 user 消息怼回去要求补证据或诚实标为排除；且 `DONE:` 必须全程至少有过真实工具调用。
-3. **宿主强制的“先写笔记、再压缩” + 上下文触顶兜底恢复**：
-   - `PreStep` 定期提醒模型用 `str_replace_editor` 更新 `NOTES.md`（追加在尾部 user 消息，不破坏 KV-cache 前缀）。
-   - 压缩器把较早历史压缩为一条 user 摘要，边界严格对齐“前一条是已完成 assistant 文本、后一条也是 assistant”，保证不会切开任何 `tool_call`/`tool_result` 对，也不会产生相邻 user 消息；同时修复了 `session.DeriveMessages` 原先忽略 `EventCompaction`（导致压缩后摘要对模型不可见）的内核 bug。
-   - 压缩超过 4 次（或模型直接报 context-exceeded 且本地压缩失败）时，自动从**沙箱内** `cat NOTES.md` 读取真实笔记开启干净会话继续（若笔记为空则不重启，先催它写笔记，防止丢记忆冷启动）。
-4. **防打转与缓存友好**：除完全相同命令连续重复 3 次追加 `<hint>` 外，额外检测“换汤不换药”的模板级重复（如连打递增 ID 的同类请求，最近 14 条内出现 10 次相同命令模板），在工具结果末尾提醒换攻击面。系统提示词与工具定义在一次 run 内字节级不变（已有测试断言）。
-5. **真实探针复用生产 `verifier` 引擎**：Key 走 `verifier.Dispatcher.VerifyNow`（内置 Go 探针 + 内嵌 YAML 探针包）做存活检查；对只查了 `/v1/models` 没测模型调用的 OpenAI 兼容网关，宿主自动追加一次 1-token `chat/completions` 真实调用探测；最终统一由 `verifier.ApplyQualificationMetadata` 执行 `存活 + 模型可调用 + 可花费额度 > $5` 门槛，不满足一律 `sealed`，且写入报告的 PoC 证据、原因文本全部把原始 Key 替换为 `<redacted>`。
-6. **代码与入口**：
-   - `kernel/orch`：`orch.go`（入口/配置）、`backend.go`（生产 `sandbox.Client` 协议 3 `/v2` 租约 / `KernelClient` / 本地执行三后端）、`loop.go`（主链外循环）、`compact.go`、`verify.go`、`report.go`、`journal.go`、`fork.go`（只读侦察支线，`RunDir="main"` + 独立 `workdir`，只 cancel 不 Kill）。
-   - CLI：`cmd/safeguard-auto`，一条命令即可运行：
-     `safeguard-auto -target example.com -model <model> -key <key> -base-url <llm-url> [-runner http://runner:8789 -task-id <id> -strict]`
+- 宿主通过 `SpawnFork(question)` 显式派生只读侦察支线：独立 workdir `<Root>/scouts/fork-N`，共享 RunDir，`ForkMaxConcurrent`（默认 2）、`ForkMaxRounds`（6）、`ForkTimeout`（3 分钟）；只 cancel context，不调 Kill。
+- 结果写入 `forkNotes` 队列；主线在下一条战线 prompt 里通过 `drainForkNotes` 注入“宿主侦察支线结果汇总”。
+- 目前**没有自动触发**（`MaybeSpawnScoutForTargets` 未被调用）；`DisableForks` 仅测试/自定义门用。
+
+### 4.7 预算、恢复与报告
+
+- 预算：`MaxRounds`（默认 150，含热交接/切片计数，覆盖 init pass 与多次模型调用）、`MaxDuration`（2h）、`MaxTotalTokens`（>0 时 85% 起每轮提示收尾；所有模型调用含压缩/交接计入）。
+- 恢复：`run.jsonl` 每次追加 fsync；`New()` 重放：未闭合轮记 `JRoundInterrupted`，恢复 `JVerdict` 到内存 `verdicts`，`resumeRound` 取最大轮号使 `MaxRounds` 跨重启延续；损坏行出现时先把原件保存为 `run.jsonl.corrupt.bak` 再截断到有效前缀。
+- 报告：`report.md` 只含 `VerdictVerified`（目标/拿到啥/证据/咋修）；`open_leads.md` 含其余全部（`sealed/rejected/unverified/low_value/out_of_scope` + 账本中未闭环/已排除战线）；两文件 0600 原子写。摘要行 `SummaryLine` 在 `Done=false` 时附 `停止原因：<stop_reason>`。
+- 事件（`OnEvent`）：`round_start/round_end/nudge/verify/restart/claim/verdict/fork_start/fork_end/hypothesis/hypothesis_new/hypothesis_done`。
+
+## 5. `next/` 平台
+
+- `next/store`：只建 4 张 `v2_` 表（`v2_runs`、`v2_loot`、`v2_events`、`v2_model_configs`），PostgreSQL `pgx/v5`，`Migrate` 幂等。
+- `next/models`：模型配置（`format/base_url/model`），API Key 用 `SAFEGUARD_NEXT_MASTER_KEY` 或 `<dataDir>/master.key`（0600）派生 AES-256-GCM 加密入库；对外 `View` 只含 `has_key`/`key_hint`。
+- `next/workspace`：在 host 侧准备 `workspaceRoot/<taskID>/<leaf>`（root:10001 02770）、`auditRoot/<taskID>`（10001:10001 0700）、`skills-ro` 只读技能（0644，root 拥有）；`ValidRunLeaf` 仅 `main`/`i<N>`。
+- `next/manager`：`Create` 入队（`MaxConcurrent` 信号量）、`execute` 每次 run 一个 `Orch`（`RunDir=i<RunSeq>`、`DynamicPolicy` 从 DB 读 `policy_revision`/scope、`AddScope` 更新 DB + `Orch.UpdateScope`、`OnVerdict` 落 `v2_loot`、`OnToolActivity` 推 `command` 事件）、`Stop` 取消 context、`Recover` 把遗留 `running` 标 `interrupted`。
+  - 终态映射：`runErr`/`error:`/`backend_init_error:` → `error`；`cancelled` → `stopped`；`timeout`/`max_rounds`/`token_budget_exhausted` → `stopped`（带原因，不再记 `done`）；其余 → `done`。`FinishRun` 失败会发 `error` 事件。
+- `next/server`：`GET /api/health`、`/api/models*`、`/api/runs*`（`POST /api/runs`、`GET /api/runs/{id}`、`/stop`、`/scope`、`/loot`、`/report`、`/events`、`/stream` SSE `Last-Event-ID` 续传）、SPA 静态资源。
+  - **注意**：当前 API 无内置认证（`CORS *`），仅应按部署在内网/反向代理鉴权后使用。
+  - `/api/runs/{id}/report` 查库失败返回 503；`Done = status==done`。
+- `cmd/safeguard-next`：`-dsn -addr -runner -runner-token -run-isolation -data-dir -workspace-root -audit-root -skills-dir`；要求 `-dsn`；**启动时不强制校验 runner 健康**（与 `safeguard-auto` 守卫不同，建议后续补）。
+- 部署：`Dockerfile.next`（单二进制 + 内嵌 UI + `/opt/next-skills`）、`docker-compose.next.yml`（独立 PG / runner / 网络 / 数据目录，与旧 `artex` 部署隔离）。
+- `next/skills/*`：4 个内嵌技能（`web-recon`、`api-bola`、`chain-and-scripting`、`credential-triage`），已对齐当前 CLAIM 格式（`poc_script`/`baseline_script`）与“默认不外呼凭据”。
+
+## 6. 已知限制 / 下一步设计
+
+见 `docs/deep-autonomy-research.md` 顶部状态与 §六；当前待办摘要：
+
+1. **Batch 4（停滞分叉）暂停**：宿主的 `fork` 仅显式触发、只读且不自动合并；2 分支独立采样需先做隔离/取消/证据合并的可测设计。
+2. **认证与多租户**：`next/server` 无鉴权，建议接入与旧面板一致的 JWT/反代鉴权并补 CORS 白名单；`safeguard-next` 启动加 runner 健康校验。
+3. **预算硬上限**：`MaxTotalTokens` 目前在两次模型调用之间检查（单次 Prompt 内的模型调用只在轮次结束后结算），且压缩/交接后的后续工作不会立即中断；建议在 `PreStep` 增加实时预算拒绝钩子，使“超预算后不再发起模型调用”。
+4. **验证器加强**：脚本安全检查是关键词/正则级（`scriptSafeToReplay`），重放与模型同一 RunDir；后续可将重放放到单独 `.verify-only` 沙箱目录/只读挂载并限制其网络仅目标。
+5. **凭据验证显式开关**：`cmd/safeguard-auto` 需要一个 `-verify-credentials` 标志来显式注入 `DefaultCredentialVerifier`（默认只记录脱敏线索），并写清同意/计费边界。
+6. **成本/质量度量**：落盘每轮 token、验证通过率、死路重复率以便后续调参。

@@ -93,26 +93,20 @@ safeguard-minimal -auto -preset minimal \
 
 ## Long-horizon orchestration (`kernel/orch`) & `cmd/safeguard-auto`
 
-`kernel/orch` turns the 2-tool minimal kernel into a **zero-approval, long-horizon autonomous security operator** with plain-language verified reporting.
+`kernel/orch` turns the 2-tool minimal kernel into a **zero-approval, long-horizon autonomous security operator** with plain-language verified reporting. Authoritative design/architecture: `docs/orchestration-design.md`.
 
-Run it (simplest form — just a target and a model):
-
-```bash
-go run ./cmd/safeguard-auto -target example.com -model <model> -key <api-key> -base-url <llm-url>
-```
-
-Against production `safeguard-runner` (strict `run_isolation=required`, protocol-3 leases):
+`safeguard-auto` **requires** a `safeguard-runner` (`-runner` + `-task-id`); there is no local-execution fallback. Startup health-checks the runner (`ok && docker && run_isolation=required` for `-strict`) and exits non-zero when absent/unhealthy.
 
 ```bash
-safeguard-auto -target example.com -model <model> -key <api-key> \
+safeguard-auto -target example.com -model <model> -key <api-key> -base-url <llm-url> \
   -runner http://safeguard-runner:8789 -runner-token "$SAFEGUARD_RUNNER_TOKEN" \
   -task-id 123 -strict
 ```
 
 What it guarantees:
-- **2 tools only**: `bash` and `str_replace_editor`, both executed inside the sandbox via a pluggable `ExecFn` adapter (production `sandbox.Client` protocol-3 `/v2` lease tickets, plain `/v1`, or local).
-- **One deep primary session** across rounds (fixed complete persona, byte-identical tools + system prompt for KV-cache reuse). Nudges/verify hints ride in tail user messages; `<hint>` repeat warnings are appended to new tool results before logging.
-- **Zero approvals, hard IP scope**: sandbox egress defaults to `AllowPublicEgress=false` restricted to target domains (+subdomains) and target IP CIDRs. All agents and forks share `RunDir="main"` (no worker retirement) with separate `Workdir` subdirectories. Fork cancellation only cancels that fork's context — **never** task-wide `/kill`.
-- **Host-verified loot only**: a model's `DONE:` is not proof. The host Verifier only marks a vuln `verified` when `verify_cmd` is a strict read-only `curl` hitting the claim's in-scope target host AND independently replays with matching HTTP status and non-trivial body marker. Credentials run production `verifier.Dispatcher` probes + optional 1-token chat probe + `verifier.ApplyQualificationMetadata` (live + model callable + spend > $5, else `sealed`), with raw secrets redacted from report evidence. Same-source findings merge by root-cause key.
-- **Durable notes & crash recovery**: host `PreStep` reminds the model to checkpoint `NOTES.md` before context fills; clean-context restart reads `NOTES.md` from **inside the sandbox** (only if non-trivial, otherwise forces a checkpoint turn first). `run.jsonl` is fsync'd on every event and marks unclosed rounds `interrupted` on resume.
-- **Plain output**: `report.md` (verified loot only: 目标 / 拿到啥 / 证据 / 咋修, or "本次没有确认的战果") + `open_leads.md` (excluded, sealed, unverified leads with concrete reasons) + one-line summary with `0 次人工介入`.
+- **2 tools only**: `bash` and `str_replace_editor`, executed inside the sandbox through the protocol-3 lease client (`/v2` lease tickets, shared `RunDir="main"`). No task-wide `/kill`; forks only cancel their own context.
+- **Hypothesis ledger + hot handoff** (`ledger.json`): an init recon pass fills the ledger via `HYPOTHESIS:`; the scheduler runs one deep session per hypothesis. Plain text never closes a line; only `VERDICT: verified|refuted|blocked` or host boundaries (`ContextTokenBudget`, `RestartAfterCompactions`, `NoProgressToolLimit`, idle limit) end a session — in which case a verbatim handoff summary is written to the sandbox and a fresh session continues on the same hypothesis/sandbox.
+- **Rolling verbatim compactor**: open-tool-call-safe cut boundary, fixed 9-section EXHAUSTIVE checkpoint, previous checkpoint carried forward, wrapped in `<conversation-checkpoint>` (anti-injection), deterministic raw fallback on summary failure; tool outputs over the limit are spilled to a file with head+tail preview.
+- **Host-verified loot only**: a vuln is `verified` only when the model actually ran the `poc_script` before its `CLAIM`, the host independently replays it in the sandbox with the marker present, and (for auth/access classes) the `baseline_script` succeeds without the marker and does not time out. Credentials found in bash output become **redacted unverified leads** (`cred:<provider>:<hash>`); external credential verification runs only when a `CredentialVerifier` is explicitly configured (`verifier.Dispatcher` probes + optional 1-token chat probe + `ApplyQualificationMetadata`: live + callable + spend > $5, else `sealed`). Raw secrets never appear in reports.
+- **Crash recovery**: `run.jsonl` fsync'd per event; reopen marks unclosed rounds `interrupted`, restores verdicts and resumes the round budget, reopens `active` hypotheses, and preserves corrupt ledger/journal as `*.corrupt.bak`.
+- **Plain output** (files are 0600): `report.md` (verified only: 目标 / 拿到啥 / 证据 / 咋修) + `open_leads.md` (excluded/sealed/unverified/ledger leads with reasons) + summary line that states the stop reason for non-done runs.

@@ -107,9 +107,26 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 - **ADR-003 — AES-GCM with per-column AAD.** Sealed values are bound to their table and
   column (and settings to their key), so a ciphertext cannot be moved to another field.
 
+## 6b. New orchestration subsystems (feat/infra-rewrite)
+
+Two standalone subsystems live alongside the legacy panel and share only `sandbox/` (protocol-3 runner client) and `verifier/`:
+
+| Package | Role | Entry point |
+| --- | --- | --- |
+| `kernel/` | Self-contained 2-tool LLM harness (`llm`, `agent`, `session`, `tool`, `tools`, `sandbox`, `preset`, `runner`). `minimal` preset = `bash` + `str_replace_editor`, no approvals. | `cmd/safeguard-minimal` |
+| `kernel/orch` | Long-horizon host orchestrator on top of the kernel: hypothesis ledger, hot handoff, rolling verbatim compactor, independent verifier (script replay + baseline differential), sandbox helper scripts, read-only fork scouts, journal recovery, plain-language reports. Authoritative doc: `docs/orchestration-design.md`. | `cmd/safeguard-auto` (requires `safeguard-runner`) |
+| `next/` | Multi-run web platform: PostgreSQL (4 `v2_` tables only), AES-GCM model keys, host workspace preparation, REST/SSE server, embedded SPA, curated skills. | `cmd/safeguard-next` + `Dockerfile.next` / `docker-compose.next.yml` |
+
+Trust boundaries for the new subsystems: sandbox isolation + frozen scope from `safeguard-runner` (no approval gates); `command may have already run` is preserved on protocol-3 policy fence errors (commands are never resent); credential auto-discovery only records redacted leads unless a `CredentialVerifier` is explicitly configured; reports (`report.md`, `open_leads.md`) are written 0600.
+
+`next/server` currently has **no built-in authentication** (CORS `*`): deploy behind the existing panel/proxy auth or only on a trusted network.
+
+---
+
 ## 7. Where to look next
 
 - `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
+- `docs/orchestration-design.md` for the new autonomous orchestration architecture (`kernel/orch`, `next/`, `cmd/safeguard-auto`).
 - `scripts/verify.sh` to reproduce the CI checks locally.
