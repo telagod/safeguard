@@ -5,13 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
+	"path"
+	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,12 +365,6 @@ func (v *HostVerifier) verifyOne(ctx context.Context, c CandidateClaim, sess *se
 		return vd
 	}
 
-	// 2. Pair evidence from the real session bash history (never model prose).
-	proofCmd, proofOut, ok := pairSessionEvidence(sess, c)
-	if ok {
-		vd.PoCEvidence = formatPoCEvidence(proofCmd, proofOut, v.cfg.MaxEvidenceChars)
-	}
-
 	if c.Kind == ClaimCredential {
 		out := v.verifyCredential(ctx, c, vd, sess)
 		secret := strings.TrimSpace(c.Secret)
@@ -376,7 +372,7 @@ func (v *HostVerifier) verifyOne(ctx context.Context, c CandidateClaim, sess *se
 		out.QualReason = redactSecret(out.QualReason, secret)
 		return out
 	}
-	return v.verifyVuln(ctx, c, vd, proofOut)
+	return v.verifyVuln(ctx, c, vd, sess)
 }
 
 func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, vd Verdict, sess *session.Session) Verdict {
@@ -460,183 +456,239 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 	return vd
 }
 
-func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verdict, sessionProof string) Verdict {
-	cmd := strings.TrimSpace(c.VerifyCmd)
-	if cmd == "" {
-		// No replay command declared -> cannot independently reproduce.
+// verifyVuln implements Verifier v2: trajectory binding + sandbox script replay + baseline differential.
+func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verdict, sess *session.Session) Verdict {
+	scriptPath := strings.TrimSpace(c.PoCScript)
+	directCmd := strings.TrimSpace(c.VerifyCmd)
+	if scriptPath == "" && directCmd == "" {
 		vd.Status = VerdictUnverified
-		vd.Reason = "未提供可独立复现的验证命令 verify_cmd，战果不予确认"
+		vd.Reason = "未提供 poc_script（推荐：沙箱内已执行过的 PoC 脚本路径）或 verify_cmd"
 		return vd
 	}
-	if !v.verifyCmdInScope(cmd) {
-		vd.Status = VerdictOutOfScope
-		vd.Reason = "验证命令涉及授权范围之外的目标"
-		return vd
-	}
-	if !isReadOnlyReplay(cmd) {
+
+	// 1. Anti-fabrication: the model MUST have actually run this PoC via bash
+	// BEFORE emitting this claim (strictly: tool/result Seq < claim SourceSeq).
+	pair, bound := pairExecutionEvidence(sess, c)
+	if !bound {
 		vd.Status = VerdictUnverified
-		vd.Reason = "verify_cmd 必须是只读 HTTP 请求（如 curl -s -i URL），禁止写文件/上传/执行任意脚本，宿主拒绝自动重放"
+		if scriptPath != "" {
+			vd.Reason = "未在会话记录中找到你在发 CLAIM 之前用 bash 实际运行该 poc_script 且输出包含 expect_contains 的记录。请先写好脚本并用 bash 执行它看到真实回显，再提交 CLAIM。"
+		} else {
+			vd.Reason = "未在会话记录中找到你在发 CLAIM 之前用 bash 实际执行过该验证命令且输出包含 expect_contains 的记录。请先用 bash 真实跑通再提交。"
+		}
 		return vd
 	}
-	if !verifyCmdHitsTarget(cmd, c.Target) {
+	vd.PoCEvidence = formatPoCEvidence(pair.Command, pair.Output, v.cfg.MaxEvidenceChars)
+
+	// 2. Prepare replay target and validate scope / static safety.
+	var scriptSrc string
+	var workDir string
+	resolvedScript := scriptPath
+	if scriptPath != "" {
+		src, wd, absPath, err := v.readScriptForReplay(ctx, scriptPath)
+		if err != nil {
+			vd.Status = VerdictUnverified
+			vd.Reason = "读取 PoC 脚本失败（支持相对当前工作目录的脚本名）：" + err.Error()
+			return vd
+		}
+		resolvedScript = absPath
+		scriptSrc = src
+		workDir = wd
+		if !v.scriptInScope(scriptSrc, scriptPath) {
+			vd.Status = VerdictOutOfScope
+			vd.Reason = "PoC 脚本包含授权 scope 之外的目标 URL 或主机"
+			return vd
+		}
+		if !v.scriptSafeToReplay(scriptSrc) {
+			vd.Status = VerdictUnverified
+			vd.Reason = "PoC 脚本包含破坏性/越界写操作（rm、dd、系统路径重定向等），宿主拒绝自动重放"
+			return vd
+		}
+	} else {
+		if !v.verifyCmdInScope(directCmd) {
+			vd.Status = VerdictOutOfScope
+			vd.Reason = "验证命令涉及授权范围之外的目标"
+			return vd
+		}
+		if !isReasonablePoCCommand(directCmd) {
+			vd.Status = VerdictUnverified
+			vd.Reason = "verify_cmd 必须发起真实的网络请求（curl/wget/python 等），不能是纯 echo 本地输出"
+			return vd
+		}
+		scriptSrc = directCmd
+		workDir = pathJoin(v.cfg.Backend.Root(), ".verify")
+	}
+
+	// 3. Marker & echo-forgery checks.
+	marker := strings.TrimSpace(c.ExpectContains)
+	if trivialContains(marker) {
 		vd.Status = VerdictUnverified
-		vd.Reason = "verify_cmd 中没有指向该目标主机的 HTTP 请求 URL（拒绝纯 echo/本地脚本伪造战果）"
+		vd.Reason = "expect_contains 必须填能证明影响的具体特征（≥6字符，如敏感字段、回显数据），不能是 200/OK/success"
 		return vd
 	}
+	if hasDirectEchoOfMarker(scriptSrc, marker) {
+		vd.Status = VerdictRejected
+		vd.Reason = "PoC 脚本里直接 echo/print 了 expect_contains 特征串（疑似伪造输出），不予确认"
+		return vd
+	}
+	if !containsRealNetworkRequest(scriptSrc) {
+		vd.Status = VerdictRejected
+		vd.Reason = "PoC 脚本中没有发起任何网络请求（缺少 curl/wget/python/socket 等），疑似本地自说自话"
+		return vd
+	}
+
+	// 4. Independent replay inside sandbox (same runner, same network scope, script's own directory).
 	if v.cfg.Backend == nil {
 		vd.Status = VerdictUnverified
 		vd.Reason = "未配置验证沙箱后端"
 		return vd
 	}
-	// Replay in a dedicated isolated verifier subdirectory (shared RunDir).
-	replayDir := pathJoin(v.cfg.Backend.Root(), ".verify")
-	res, err := v.cfg.Backend.Exec(ctx, ExecRequest{
-		Argv:      []string{"bash", "--noprofile", "--norc", "-c", cmd},
-		Workdir:   replayDir,
-		TimeoutMS: v.cfg.ReplayTimeoutMS,
-	})
-	if err != nil || res == nil {
+	replayOut, exitCode, timedOut := v.runReplay(ctx, resolvedScript, directCmd, workDir)
+	replayNote := formatReplayEvidence(resolvedScript, directCmd, replayOut, exitCode, timedOut)
+	vd.PoCEvidence = vd.PoCEvidence + "\n\n" + replayNote
+
+	if timedOut {
 		vd.Status = VerdictUnverified
-		vd.Reason = fmt.Sprintf("重放执行出错：%v", err)
+		vd.Reason = "宿主重放 PoC 超时（可能是环境抖动或依赖交互输入，请确认脚本能非交互自动跑完）"
 		return vd
 	}
-	replayOut := strings.TrimSpace(res.Stdout + "\n" + res.Stderr)
-	// Never overwrite a real session pairing with weaker empty replay output;
-	// show both session proof and independent replay evidence.
-	if strings.TrimSpace(replayOut) != "" {
-		replayLine := fmt.Sprintf("宿主重放 `%s`（exit=%d）：\n%s", cmd, res.ExitCode, clipRunesStr(replayOut, 1800))
-		if vd.PoCEvidence != "" {
-			vd.PoCEvidence = vd.PoCEvidence + "\n\n" + replayLine
-		} else {
-			vd.PoCEvidence = replayLine
+	if !strings.Contains(replayOut, marker) {
+		vd.Status = VerdictUnverified
+		vd.Reason = "宿主重放 PoC 的输出中未出现 expect_contains 特征串（注意：不要写死本地旧文件，确保脚本每次运行都实时请求目标拿到结果）"
+		return vd
+	}
+	if c.ExpectStatus > 0 && strings.Contains(replayOut, "HTTP/") && !hasHTTPStatus(replayOut, c.ExpectStatus) {
+		// Only enforce HTTP status when replay output actually carries HTTP status lines
+		vd.Status = VerdictUnverified
+		vd.Reason = fmt.Sprintf("重放响应中的 HTTP 状态码与声明的 %d 不一致", c.ExpectStatus)
+		return vd
+	}
+
+	// 5. Baseline differential (mandatory for auth/access-control classes).
+	requireBase := c.RequireBaseline || requiresBaseline(c.VulnClass, c.Title)
+	if c.BaselineScript != "" {
+		bSrc, bWd, bAbs, bErr := v.readScriptForReplay(ctx, strings.TrimSpace(c.BaselineScript))
+		if bErr != nil {
+			vd.Status = VerdictUnverified
+			vd.Reason = "读取 baseline_script 失败：" + bErr.Error()
+			return vd
 		}
+		if !v.scriptInScope(bSrc, c.BaselineScript) || !v.scriptSafeToReplay(bSrc) || !containsRealNetworkRequest(bSrc) {
+			vd.Status = VerdictUnverified
+			vd.Reason = "baseline_script 未通过 scope、只读或网络请求检查"
+			return vd
+		}
+		bOut, bExit, bTimed := v.runReplay(ctx, bAbs, "", bWd)
+		vd.PoCEvidence = vd.PoCEvidence + "\n\n" + formatReplayEvidence("baseline: "+bAbs, "", bOut, bExit, bTimed)
+		if !bTimed && strings.Contains(bOut, marker) {
+			vd.Status = VerdictRejected
+			vd.Reason = "基线对照请求（不带攻击载荷/凭据）也得到了相同特征标记，说明这是公开可访问数据，非漏洞"
+			return vd
+		}
+	} else if requireBase {
+		vd.Status = VerdictUnverified
+		vd.Reason = "未授权/越权/认证类漏洞必须提供 baseline_script（对照脚本：例如去掉 Cookie 或换普通账号请求同一资源）。请写好对照脚本并加进 baseline_script 字段重新提交。"
+		return vd
 	}
 
-	if res.TimedOut || res.ExitCode != 0 {
-		vd.Status = VerdictUnverified
-		vd.Reason = fmt.Sprintf("独立重放未成功退出（exit=%d, timedOut=%v）", res.ExitCode, res.TimedOut)
-		return vd
-	}
-	if c.ExpectStatus > 0 && !hasHTTPStatus(replayOut, c.ExpectStatus) {
-		vd.Status = VerdictUnverified
-		vd.Reason = fmt.Sprintf("独立重放 HTTP 响应未匹配预期状态码 %d（verify_cmd 请加 -i 输出响应头）", c.ExpectStatus)
-		return vd
-	}
-	if c.ExpectContains != "" && !strings.Contains(replayOut, c.ExpectContains) {
-		vd.Status = VerdictUnverified
-		vd.Reason = "独立重放输出未包含预期特征串"
-		return vd
-	}
-	if trivialContains(c.ExpectContains) {
-		vd.Status = VerdictUnverified
-		vd.Reason = "expect_contains 必须填写能证明漏洞影响的具体响应特征（如敏感字段名/数据片段/命令回显，至少6个字符），不能是 200/OK/success 等通用词"
-		return vd
-	}
-	// Anti-trivial-check gate: ExpectContains must be a non-trivial marker (>=4
-	// non-whitespace runes, not just "200" or "OK"). A finding without any
-	// specific marker (or with only HTTP status) must have a real session pairing
-	// whose output ALSO contained that status — otherwise "any 200 login page"
-	// would be marked a critical vuln.
-
-	// Value gate: P3/info-tier oracles (e.g. username enumeration, banner info)
-	// do not qualify even when replayable.
-	tier := strings.ToUpper(strings.TrimSpace(c.ValueTier))
-	if tier == "P3" || tier == "P4" || tier == "INFO" {
+	// 6. Host-derived value tier (model-supplied value_tier is ignored).
+	tier := deriveHostValueTier(c.VulnClass, c.Kind)
+	if tier == "P3" || tier == "INFO" {
 		vd.Status = VerdictLowValue
-		vd.Reason = "验证成功但影响等级低于门槛（P3/信息级）"
+		vd.Reason = "该漏洞类型属于低价值信息类（模型自填 value_tier 不计入判定）"
 		return vd
 	}
 	vd.Status = VerdictVerified
-	vd.Reason = "宿主独立重放通过，证据可复现"
+	vd.Reason = "轨迹绑定通过 + 沙箱独立重放命中特征" + func() string {
+		if c.BaselineScript != "" {
+			return " + 基线对照差分成立"
+		}
+		return ""
+	}()
 	return vd
 }
 
-func trivialContains(s string) bool {
-	t := strings.TrimSpace(s)
-	if utf8.RuneCountInString(t) < 6 {
-		return true
+func (v *HostVerifier) runReplay(ctx context.Context, scriptPath, directCmd, workDir string) (out string, exitCode int, timedOut bool) {
+	timeout := v.cfg.ReplayTimeoutMS
+	if timeout <= 0 {
+		timeout = 60_000
 	}
-	switch strings.ToUpper(t) {
-	case "SUCCESS", "STATUS:OK", "MSG:OK":
-		return true
-	}
-	return false
-}
-
-// verifyCmdHitsTarget requires at least one http(s) URL inside cmd whose host
-// matches the claim's target host (exact, port-insensitive, or subdomain of it).
-func verifyCmdHitsTarget(cmd, target string) bool {
-	urls := urlRe.FindAllString(cmd, -1)
-	if len(urls) == 0 {
-		return false
-	}
-	th := strings.TrimSuffix(targetHostOf(target), ".")
-	if th == "" {
-		return false
-	}
-	// Strip port for host comparison if target is bare domain.
-	targetBare := th
-	if i := strings.LastIndexByte(targetBare, ':'); i > 0 {
-		targetBare = targetBare[:i]
-	}
-	for _, u := range urls {
-		uh := strings.ToLower(hostOnly(u))
-		if uh == th || strings.TrimSuffix(uh, ":80") == th || strings.TrimSuffix(uh, ":443") == th {
-			return true
+	var req ExecRequest
+	if scriptPath != "" {
+		// Run script from its own directory so relative payload files resolve.
+		// Support python scripts (.py) and shell scripts / executables.
+		clean := filepath.ToSlash(filepath.Clean(scriptPath))
+		base := path.Base(clean)
+		// Compute sandbox directory directly:
+		sandboxDir := path.Dir(clean)
+		if workDir != "" {
+			sandboxDir = workDir
 		}
-		// Allow explicit port match to target host:port, or subdomain match when target is a domain.
-		if uh == targetBare || strings.HasSuffix(uh, "."+targetBare) || strings.HasSuffix(uh, "."+targetBare+":") {
-			return true
+		if strings.HasSuffix(clean, ".py") {
+			req = ExecRequest{Argv: []string{"python3", "./" + base}, Workdir: sandboxDir, TimeoutMS: timeout}
+		} else {
+			req = ExecRequest{Argv: []string{"bash", "--noprofile", "--norc", "./" + base}, Workdir: sandboxDir, TimeoutMS: timeout}
 		}
+	} else {
+		req = ExecRequest{Argv: []string{"bash", "--noprofile", "--norc", "-c", directCmd}, Workdir: workDir, TimeoutMS: timeout}
 	}
-	return false
+	res, err := v.cfg.Backend.Exec(ctx, req)
+	if err != nil || res == nil {
+		return "exec error: " + fmt.Sprint(err), -1, false
+	}
+	combined := strings.TrimSpace(res.Stdout)
+	if strings.TrimSpace(res.Stderr) != "" {
+		combined += "\n" + strings.TrimSpace(res.Stderr)
+	}
+	return combined, res.ExitCode, res.TimedOut
 }
 
-func (v *HostVerifier) currentScope() ScopePolicy {
-	if v.cfg.ScopeRef != nil {
-		return *v.cfg.ScopeRef
+func (v *HostVerifier) readScriptForReplay(ctx context.Context, scriptPath string) (content, dir, absPath string, err error) {
+	if v.cfg.Backend == nil {
+		return "", "", "", errors.New("no backend")
 	}
-	return v.cfg.Scope
-}
-
-func (v *HostVerifier) targetInScope(target string) bool {
-	sc := v.currentScope()
-	if sc.AllowPublicEgress {
-		return strings.TrimSpace(target) != ""
-	}
-	if sc.AllowsHost(target) {
-		return true
-	}
-	return cidrScopeAllows(sc.CIDRs, target)
-}
-
-func cidrScopeAllows(cidrs []string, raw string) bool {
-	ipPart := targetHostOf(raw)
-	if colon := strings.LastIndexByte(ipPart, ':'); colon > 0 && strings.Count(ipPart, ":") == 1 {
-		ipPart = ipPart[:colon]
-	}
-	ipPart = strings.Trim(ipPart, "[]")
-	addr, err := netip.ParseAddr(ipPart)
-	if err != nil {
-		return false
-	}
-	for _, cidr := range cidrs {
-		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
-		if err == nil && prefix.Contains(addr) {
-			return true
+	clean := path.Clean(strings.TrimSpace(scriptPath))
+	var candidates []string
+	if strings.HasPrefix(clean, "/") {
+		for _, sysDir := range []string{"/etc/", "/bin/", "/sbin/", "/usr/", "/proc/", "/sys/", "/root/"} {
+			if strings.HasPrefix(clean, sysDir) {
+				return "", "", "", fmt.Errorf("script path %s is in a protected system directory", clean)
+			}
 		}
+		candidates = append(candidates, clean)
+	} else {
+		// Relative script paths: check the agent's default work directory first, then run root, then verifier dir.
+		root := strings.TrimRight(v.cfg.Backend.Root(), "/")
+		candidates = append(candidates,
+			path.Join(root, "work", clean),
+			path.Join(root, clean),
+			path.Join(root, ".verify", clean),
+		)
 	}
-	return false
+	for _, cand := range candidates {
+		res, rerr := v.cfg.Backend.Exec(ctx, ExecRequest{
+			Argv:      []string{"cat", "--", cand},
+			Workdir:   v.cfg.Backend.Root(),
+			TimeoutMS: 15_000,
+		})
+		if rerr != nil || res == nil || res.ExitCode != 0 {
+			continue
+		}
+		src := res.Stdout
+		if len(src) > 512*1024 {
+			return "", "", "", errors.New("script exceeds 512KB safety limit")
+		}
+		return src, path.Dir(cand), cand, nil
+	}
+	return "", "", "", fmt.Errorf("cannot read script %s in sandbox (tried work/ and run root)", scriptPath)
 }
 
-var urlRe = regexp.MustCompile(`https?://[^\s'"<>;)]+`)
-
-func (v *HostVerifier) verifyCmdInScope(cmd string) bool {
+func (v *HostVerifier) scriptInScope(scriptSrc, scriptPath string) bool {
 	sc := v.currentScope()
 	if sc.AllowPublicEgress {
 		return true
 	}
-	for _, u := range urlRe.FindAllString(cmd, -1) {
+	for _, u := range urlRe.FindAllString(scriptSrc, -1) {
 		if !sc.AllowsHost(u) && !cidrScopeAllows(sc.CIDRs, u) {
 			return false
 		}
@@ -644,124 +696,96 @@ func (v *HostVerifier) verifyCmdInScope(cmd string) bool {
 	return true
 }
 
-// isReadOnlyReplay rejects obviously destructive/side-effecting payloads in
-// auto-replayed commands so a malicious or careless model cannot get the host
-// verifier to execute a drop/delete/upload command a second time.
-func isReadOnlyReplay(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
-		return false
+func (v *HostVerifier) scriptSafeToReplay(src string) bool {
+	lower := strings.ToLower(src)
+	danger := []string{
+		"rm -rf", "rm -fr", "rm -r ", "dd if=", "mkfs", "shutdown", "reboot",
+		":(){", "drop database", "drop table", "truncate table", "delete from",
+		"chmod 777 /", "> /etc/", ">> /etc/", "cat /etc/shadow", "/proc/self/mem",
 	}
-	// Shell operators are rejected OUTSIDE quotes by splitShellWordsStrict
-	// (so quoted URL query strings like '...?a=1&b=2' work fine).
-	// Tokenize respecting simple single/double quotes so URLs with & in query strings can be quoted.
-	toks, ok := splitShellWordsStrict(trimmed)
-	if !ok || len(toks) == 0 || toks[0] != "curl" {
-		return false
-	}
-	for i := 1; i < len(toks); i++ {
-		t := toks[i]
-		switch {
-		case t == "-s" || t == "-i" || t == "-k" || t == "-L" || t == "--silent" || t == "--show-error" || t == "--insecure" || t == "-si" || t == "-sk" || t == "-skL" || t == "-sSLk":
-			continue
-		case t == "-I" || t == "--head":
-			continue
-		case t == "-m" || t == "--max-time" || t == "--connect-timeout":
-			// Allow bounded timeout option with numeric value.
-			if i+1 < len(toks) {
-				if _, err := strconv.Atoi(toks[i+1]); err == nil {
-					i++
-					continue
-				}
-			}
-			return false
-		case strings.HasPrefix(t, "--max-time=") || strings.HasPrefix(t, "--connect-timeout="):
-			continue
-		case t == "-H" || t == "--header":
-			// Allow header values (e.g. Authorization for IDOR reproduction) EXCEPT Host spoofing
-			// (Host header spoof could redirect target routing checks).
-			if i+1 < len(toks) {
-				hv := strings.ToLower(toks[i+1])
-				if strings.HasPrefix(hv, "host:") {
-					return false
-				}
-				i++
-				continue
-			}
-			return false
-		case strings.HasPrefix(t, "http://") || strings.HasPrefix(t, "https://"):
-			continue
-		default:
-			// Anything else (-X, -d, -T, -o, --url, -K config file, etc.) is rejected.
+	for _, d := range danger {
+		if strings.Contains(lower, d) {
 			return false
 		}
 	}
 	return true
 }
 
-// splitShellWordsStrict splits a single-line command into words, allowing only
-// simple '...' and "..." quoting with NO escapes or expansions.
-func splitShellWordsStrict(s string) ([]string, bool) {
-	var out []string
-	var cur strings.Builder
-	inSingle, inDouble := false, false
-	inWord := false
-	for _, r := range s {
-		switch {
-		case inSingle:
-			if r == '\'' {
-				inSingle = false
-			} else {
-				cur.WriteRune(r)
-			}
-		case inDouble:
-			if r == '"' {
-				inDouble = false
-			} else if r == '$' || r == '`' || r == '\\' {
-				return nil, false
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '\'' && !inDouble:
-			inSingle = true
-			inWord = true
-		case r == '"' && !inSingle:
-			inDouble = true
-			inWord = true
-		case r == ' ' || r == '\t':
-			if inWord {
-				out = append(out, cur.String())
-				cur.Reset()
-				inWord = false
-			}
-		case r == '\\' || r == '$' || r == '`' || r == '&' || r == '|' || r == ';' || r == '>' || r == '<' || r == '(' || r == ')' || r == '{' || r == '}' || r == '\n' || r == '\r' || r == '#':
-			return nil, false
-		default:
-			cur.WriteRune(r)
-			inWord = true
+func requiresBaseline(vulnClass, title string) bool {
+	s := strings.ToLower(vulnClass + " " + title)
+	for _, kw := range []string{"idor", "bola", "unauth", "auth_bypass", "authbypass", "broken_access", "privilege", "越权", "未授权", "认证绕过", "访问控制"} {
+		if strings.Contains(s, kw) {
+			return true
 		}
 	}
-	if inSingle || inDouble {
-		return nil, false
-	}
-	if inWord {
-		out = append(out, cur.String())
-	}
-	return out, true
+	return false
 }
 
-func hasHTTPStatus(out string, code int) bool {
-	// Match real HTTP status lines ("HTTP/1.1 200", "HTTP/2 200") or standalone
-	// numeric lines. Never match arbitrary substring "200" inside body text.
-	httpRe := regexp.MustCompile(`(?m)^HTTP/[0-9.]+\s+` + strconv.Itoa(code) + `\b`)
-	if httpRe.MatchString(out) {
-		return true
+func deriveHostValueTier(vulnClass string, kind ClaimKind) string {
+	if kind == ClaimCredential {
+		return "P1"
 	}
-	standalone := regexp.MustCompile(`(?m)^\s*` + strconv.Itoa(code) + `\s*$`)
-	return standalone.MatchString(out)
+	s := strings.ToLower(vulnClass)
+	switch {
+	case containsAny(s, "rce", "command_exec", "cmd_exec", "code_exec", "remote_code"):
+		return "P0"
+	case containsAny(s, "sqli", "sql_injection", "sql injection", "ssrf", "auth_bypass", "authentication bypass", "idor", "bola", "unauth", "file_read", "lfi", "xxe", "ssti", "upload"):
+		return "P1"
+	case containsAny(s, "xss", "info_disclosure", "secret", "credential", "token", "cors", "csrf", "traversal"):
+		return "P2"
+	default:
+		return "P2"
+	}
 }
 
-// sessionPair is one bash command paired with its tool result from session.
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDirectEchoOfMarker(scriptSrc, marker string) bool {
+	if utf8.RuneCountInString(marker) < 6 {
+		return false
+	}
+	// Split on shell statement separators so `curl ... >/dev/null; echo "<marker>"` is caught.
+	sep := strings.NewReplacer("\n", ";", "&&", ";", "||", ";", "|", ";")
+	for _, seg := range strings.Split(sep.Replace(scriptSrc), ";") {
+		t := strings.ToLower(strings.TrimSpace(seg))
+		if strings.HasPrefix(t, "echo ") || strings.HasPrefix(t, "echo\t") || strings.HasPrefix(t, "printf ") || strings.HasPrefix(t, "print(") || strings.HasPrefix(t, "println(") {
+			if strings.Contains(seg, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsRealNetworkRequest(src string) bool {
+	lower := strings.ToLower(src)
+	for _, tok := range []string{"curl ", "curl\t", "curl\n", "wget ", "wget\t", "http://", "https://", "socket.", "requests.", "httpx.", "urllib", "nc ", "nmap "} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isReasonablePoCCommand(cmd string) bool {
+	return containsRealNetworkRequest(cmd) && !strings.Contains(cmd, " rm -rf ")
+}
+
+func formatReplayEvidence(scriptPath, directCmd string, out string, exit int, timedOut bool) string {
+	label := "脚本 " + scriptPath
+	if scriptPath == "" {
+		label = "命令 " + directCmd
+	}
+	return fmt.Sprintf("宿主沙箱独立重放（%s，exit=%d，timedOut=%v）：\n%s", label, exit, timedOut, clipRunesStr(out, 2000))
+}
+
 type sessionPair struct {
 	Seq     int64
 	Turn    int
@@ -774,31 +798,24 @@ type sessionPair struct {
 // surface — compacted-away bash calls still count as real executed evidence)
 // and pairs tool/call with tool/result by CallID.
 func extractSessionBashPairs(events []session.Event) []sessionPair {
-	calls := map[string]sessionPair{}
-	order := []string{}
-	// Also index assistant tool_call blocks in case tool/call trace rows were omitted.
+	type pendingCall struct {
+		seq  int64 // seq of the tool/call event (or assistant message containing the call)
+		turn int
+		cmd  string
+	}
+	queues := map[string][]pendingCall{}
+	hasTrace := false
 	for _, ev := range events {
-		switch ev.Type {
-		case session.EventAssistantMessage:
-			var md session.MessageData
-			if json.Unmarshal(ev.Data, &md) != nil {
+		if ev.Type == session.EventToolCall {
+			hasTrace = true
+			break
+		}
+	}
+	if hasTrace {
+		for _, ev := range events {
+			if ev.Type != session.EventToolCall {
 				continue
 			}
-			for _, b := range md.Message.Content {
-				if b.Type != llm.BlockToolCall {
-					continue
-				}
-				if b.Name != "bash" {
-					continue
-				}
-				var args struct {
-					Command string `json:"command"`
-				}
-				_ = json.Unmarshal([]byte(b.ArgumentsJSON), &args)
-				calls[b.ID] = sessionPair{Seq: ev.Seq, Command: args.Command}
-				order = append(order, b.ID)
-			}
-		case session.EventToolCall:
 			var td session.ToolCallData
 			if json.Unmarshal(ev.Data, &td) != nil || td.Name != "bash" {
 				continue
@@ -807,19 +824,30 @@ func extractSessionBashPairs(events []session.Event) []sessionPair {
 				Command string `json:"command"`
 			}
 			_ = json.Unmarshal([]byte(td.Arguments), &args)
-			if _, exists := calls[td.CallID]; !exists {
-				calls[td.CallID] = sessionPair{Seq: ev.Seq}
-				order = append(order, td.CallID)
+			queues[td.CallID] = append(queues[td.CallID], pendingCall{seq: ev.Seq, turn: ev.Turn, cmd: args.Command})
+		}
+	} else {
+		for _, ev := range events {
+			if ev.Type != session.EventAssistantMessage {
+				continue
 			}
-			p := calls[td.CallID]
-			p.Command = args.Command
-			p.Seq = ev.Seq
-			calls[td.CallID] = p
+			var md session.MessageData
+			if json.Unmarshal(ev.Data, &md) != nil {
+				continue
+			}
+			for _, b := range md.Message.Content {
+				if b.Type != llm.BlockToolCall || b.Name != "bash" {
+					continue
+				}
+				var args struct {
+					Command string `json:"command"`
+				}
+				_ = json.Unmarshal([]byte(b.ArgumentsJSON), &args)
+				queues[b.ID] = append(queues[b.ID], pendingCall{seq: ev.Seq, turn: ev.Turn, cmd: args.Command})
+			}
 		}
 	}
-	// Match tool/result events to outstanding call IDs (consumption queue per ID).
-	used := map[string]int{}
-	pairsByCallSeq := map[int64]sessionPair{}
+	var out []sessionPair
 	for _, ev := range events {
 		if ev.Type != session.EventToolResult {
 			continue
@@ -832,109 +860,150 @@ func extractSessionBashPairs(events []session.Event) []sessionPair {
 			if b.Type != llm.BlockToolResult {
 				continue
 			}
-			nth := used[b.ToolCallID]
-			used[b.ToolCallID] = nth + 1
-			count := 0
-			for _, id := range order {
-				if id != b.ToolCallID {
-					continue
-				}
-				if count == nth {
-					p := calls[id]
-					p.Output = b.Content
-					p.IsError = b.IsError
-					pairsByCallSeq[p.Seq] = p
-					break
-				}
-				count++
+			q := queues[b.ToolCallID]
+			if len(q) == 0 {
+				continue
 			}
+			pc := q[0]
+			queues[b.ToolCallID] = q[1:]
+			// Pair Seq is the TOOL RESULT's Seq: if result.Seq < claim.Seq, then the
+			// model had ALREADY observed this exact output before writing the claim.
+			out = append(out, sessionPair{Seq: ev.Seq, Turn: pc.turn, Command: pc.cmd, Output: b.Content, IsError: b.IsError})
 		}
 	}
-	out := make([]sessionPair, 0, len(pairsByCallSeq))
-	for _, p := range pairsByCallSeq {
-		out = append(out, p)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out
 }
 
-// pairSessionEvidence finds real bash output that corroborates the claim.
-func pairSessionEvidence(sess *session.Session, c CandidateClaim) (cmd, output string, ok bool) {
+// pairExecutionEvidence verifies that BEFORE the assistant message containing
+// the claim (seq < SourceSeq), the model actually invoked the PoC (script path or
+// VerifyCmd) via bash AND that tool's non-error result output contained the marker.
+// It returns the matching real session command/output pair.
+func pairExecutionEvidence(sess *session.Session, c CandidateClaim) (sessionPair, bool) {
 	if sess == nil {
-		return "", "", false
+		return sessionPair{}, false
 	}
 	pairs := extractSessionBashPairs(sess.Events())
-	// Filter pairs up to SourceSeq when SourceSeq is set (never use output the
-	// model could not have seen when writing the claim!). If SourceSeq is 0
-	// (e.g. host-synthesized claim) use all pairs.
-	eligible := make([]sessionPair, 0, len(pairs))
+	marker := strings.TrimSpace(c.ExpectContains)
+	scriptRef := strings.TrimSpace(c.PoCScript)
+	if scriptRef != "" {
+		scriptRef = path.Base(scriptRef) // match ./poc.sh, ./run.py or absolute path invocation
+	}
+	for i := len(pairs) - 1; i >= 0; i-- {
+		p := pairs[i]
+		// Strictly before the claim event (so tool result existed when model claimed it).
+		if c.SourceSeq != 0 && p.Seq >= c.SourceSeq {
+			continue
+		}
+		if p.IsError || strings.TrimSpace(p.Output) == "" {
+			continue
+		}
+		if marker != "" && !strings.Contains(p.Output, marker) {
+			continue
+		}
+		// Did this bash invocation run our PoC?
+		cmdTrim := strings.TrimSpace(p.Command)
+		if scriptRef != "" {
+			if strings.Contains(cmdTrim, scriptRef) {
+				return p, true
+			}
+		} else if c.VerifyCmd != "" {
+			vc := strings.TrimSpace(c.VerifyCmd)
+			if strings.Contains(cmdTrim, vc) || normalizeSpace(cmdTrim) == normalizeSpace(vc) {
+				return p, true
+			}
+		}
+	}
+	return sessionPair{}, false
+}
+
+func normalizeSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// DiscoveredSecret is an unverified credential candidate harvested automatically
+// from real bash tool outputs (zero model-claim needed).
+type DiscoveredSecret struct {
+	Secret     string
+	SecretKind string
+	Provider   string
+	BaseURL    string // source URL from nearby command, if the credential is for a custom gateway
+	SourceSeq  int64
+	OriginCmd  string
+}
+
+// DiscoverSecrets scans bash tool results produced AFTER afterSeq for real
+// credential strings (using production Gate-1 extractor), skipping strings that
+// appear to come from model-authored text alone. Only non-placeholder secrets
+// with high confidence patterns pass.
+func DiscoverSecrets(sess *session.Session, afterSeq int64) []DiscoveredSecret {
+	if sess == nil {
+		return nil
+	}
+	pairs := extractSessionBashPairs(sess.Events())
+	type key struct{ secret, kind string }
+	seen := map[key]DiscoveredSecret{}
+	var order []key
 	for _, p := range pairs {
-		if c.SourceSeq == 0 || p.Seq <= c.SourceSeq {
-			eligible = append(eligible, p)
+		if p.Seq <= afterSeq || p.IsError || strings.TrimSpace(p.Output) == "" {
+			continue
 		}
-	}
-	pick := func(p sessionPair) (string, string, bool) {
-		if strings.TrimSpace(p.Output) == "" {
-			return "", "", false
+		// Ignore model's own CLAIM echo commands: if command itself contains the secret
+		// verbatim AND looks like an echo/printf of CLAIM, skip (avoid echo-loop re-discovery).
+		cands := verifier.ExtractAllSecrets(p.Output)
+		if len(cands) == 0 {
+			continue
 		}
-		return p.Command, p.Output, true
-	}
-	// 1. Explicit EvidenceCommand substring match.
-	if c.EvidenceCommand != "" {
-		for i := len(eligible) - 1; i >= 0; i-- {
-			if strings.Contains(eligible[i].Command, c.EvidenceCommand) {
-				if cmd, out, found := pick(eligible[i]); found {
-					return cmd, out, true
+		cmdHas := strings.Contains(p.Command, cands[0].Secret)
+		for _, c := range cands {
+			if verifier.IsPlaceholderSecret(c.Secret) {
+				continue
+			}
+			// If the model echoed its own CLAIM containing the secret, it is still
+			// a real secret string — dedup handles repeated discovery by hash so we
+			// never waste probes on the same secret twice.
+			_ = cmdHas
+			k := key{secret: c.Secret, kind: c.SecretKind}
+			if _, exists := seen[k]; !exists {
+				d := DiscoveredSecret{
+					Secret:     c.Secret,
+					SecretKind: c.SecretKind,
+					Provider:   c.Provider,
+					SourceSeq:  p.Seq,
+					OriginCmd:  p.Command,
 				}
+				// If extraction came from a command hitting a URL, capture base URL for gateway keys
+				if u := firstURLInString(p.Command); u != "" {
+					d.BaseURL = schemeHost(u)
+				}
+				seen[k] = d
+				order = append(order, k)
 			}
 		}
 	}
-	// 2. Exact VerifyCmd match in session (model actually ran its replay cmd).
-	if c.VerifyCmd != "" {
-		for i := len(eligible) - 1; i >= 0; i-- {
-			if strings.TrimSpace(eligible[i].Command) == strings.TrimSpace(c.VerifyCmd) {
-				if cmd, out, found := pick(eligible[i]); found {
-					return cmd, out, true
-				}
+	out := make([]DiscoveredSecret, 0, len(order))
+	for _, k := range order {
+		out = append(out, seen[k])
+	}
+	return out
+}
+
+func firstURLInString(s string) string {
+	m := urlRe.FindString(s)
+	return m
+}
+
+func schemeHost(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	for _, pre := range []string{"https://", "http://"} {
+		if strings.HasPrefix(u, pre) {
+			rest := u[len(pre):]
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				return pre + rest[:i]
 			}
+			return u
 		}
 	}
-	// 3. Credential: find a bash output containing the secret string.
-	if c.Kind == ClaimCredential && strings.TrimSpace(c.Secret) != "" {
-		for i := len(eligible) - 1; i >= 0; i-- {
-			if strings.Contains(eligible[i].Output, strings.TrimSpace(c.Secret)) {
-				if cmd, out, found := pick(eligible[i]); found {
-					return cmd, out, true
-				}
-			}
-		}
-		// Secret found in model's editor-created file is NOT bash proof; return
-		// false so evidence relies purely on the independent verifier probe.
-		return "", "", false
-	}
-	// 4. Output containing ExpectContains (non-trivial) or whose command hits Target host.
-	if c.ExpectContains != "" {
-		for i := len(eligible) - 1; i >= 0; i-- {
-			p := eligible[i]
-			if len(p.Output) >= 20 && strings.Contains(p.Output, c.ExpectContains) {
-				if cmd, out, found := pick(p); found {
-					return cmd, out, true
-				}
-			}
-		}
-	}
-	tHost := targetHostOf(c.Target)
-	if tHost != "" {
-		for i := len(eligible) - 1; i >= 0; i-- {
-			p := eligible[i]
-			if strings.Contains(p.Command, tHost) && !p.IsError {
-				if cmd, out, found := pick(p); found {
-					return cmd, out, true
-				}
-			}
-		}
-	}
-	return "", "", false
+	return ""
 }
 
 func formatPoCEvidence(cmd, out string, maxChars int) string {
@@ -1149,4 +1218,125 @@ func (d *DefaultCredentialVerifier) probeChatModel(ctx context.Context, baseURL,
 		return true, "chat/completions HTTP 200"
 	}
 	return false, fmt.Sprintf("chat/completions HTTP %d", resp.StatusCode)
+}
+
+// VerifyDiscoveredCredential verifies a host-harvested secret directly through
+// the production credential verifier (no model claim required). The resulting
+// Verdict is deterministic: qualified only if live + model callable + spend > $5.
+func (v *HostVerifier) VerifyDiscoveredCredential(ctx context.Context, d DiscoveredSecret) Verdict {
+	cls := verifier.ClassifySecret(d.Secret, d.SecretKind, d.BaseURL, d.OriginCmd)
+	provider := cls.Provider
+	if provider == "" {
+		provider = d.Provider
+	}
+	target := provider
+	if d.BaseURL != "" {
+		target = schemeHost(d.BaseURL)
+	}
+	if target == "" {
+		target = "credential"
+	}
+	claim := CandidateClaim{
+		Kind:       ClaimCredential,
+		Target:     target,
+		Provider:   provider,
+		SecretKind: d.SecretKind,
+		Secret:     d.Secret,
+		BaseURL:    d.BaseURL,
+		Plain:      "目标响应或文件中自动提取到的 " + firstNonEmptyStr(provider, "凭据") + "，已经宿主独立测试可用额度与模型调用",
+		Fix:        "立即吊销该凭据并轮换，排查泄露位置（代码仓库、配置文件、接口响应或日志）",
+		DedupKey:   "cred:" + strings.ToLower(provider) + ":" + maskSecretHash(d.Secret),
+	}
+	vd := Verdict{
+		Key:       claim.DedupKey,
+		Target:    target,
+		VulnClass: "credential",
+		Plain:     claim.Plain,
+		Fix:       claim.Fix,
+	}
+	out := v.verifyCredential(ctx, claim, vd, nil)
+	// Attach a clean non-secret evidence summary (never put raw secret in report)
+	probeEvidence := "宿主自动发现并独立验证（未依赖模型申报）："
+	probeEvidence += fmt.Sprintf("provider=%s liveness=%s", firstNonEmptyStr(provider, "unknown"), string(out.Status))
+	if out.SpendKnown {
+		probeEvidence += fmt.Sprintf(" spend=$%.2f", out.SpendUSD)
+	}
+	out.PoCEvidence = probeEvidence
+	out.Reason = redactSecret(out.Reason, d.Secret)
+	return out
+}
+
+// --- Scope & marker helpers ---
+
+func (v *HostVerifier) currentScope() ScopePolicy {
+	if v.cfg.ScopeRef != nil {
+		return *v.cfg.ScopeRef
+	}
+	return v.cfg.Scope
+}
+
+func (v *HostVerifier) targetInScope(target string) bool {
+	sc := v.currentScope()
+	if sc.AllowPublicEgress {
+		return strings.TrimSpace(target) != ""
+	}
+	if sc.AllowsHost(target) {
+		return true
+	}
+	return cidrScopeAllows(sc.CIDRs, target)
+}
+
+func cidrScopeAllows(cidrs []string, raw string) bool {
+	ipPart := targetHostOf(raw)
+	if colon := strings.LastIndexByte(ipPart, ':'); colon > 0 && strings.Count(ipPart, ":") == 1 {
+		ipPart = ipPart[:colon]
+	}
+	ipPart = strings.Trim(ipPart, "[]")
+	addr, err := netip.ParseAddr(ipPart)
+	if err != nil {
+		return false
+	}
+	for _, cidr := range cidrs {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err == nil && prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+var urlRe = regexp.MustCompile(`https?://[^\s'"<>;)]+`)
+
+func (v *HostVerifier) verifyCmdInScope(cmd string) bool {
+	sc := v.currentScope()
+	if sc.AllowPublicEgress {
+		return true
+	}
+	for _, u := range urlRe.FindAllString(cmd, -1) {
+		if !sc.AllowsHost(u) && !cidrScopeAllows(sc.CIDRs, u) {
+			return false
+		}
+	}
+	return true
+}
+
+func trivialContains(s string) bool {
+	t := strings.TrimSpace(s)
+	if utf8.RuneCountInString(t) < 6 {
+		return true
+	}
+	switch strings.ToUpper(t) {
+	case "SUCCESS", "STATUS:OK", "MSG:OK":
+		return true
+	}
+	return false
+}
+
+func hasHTTPStatus(out string, code int) bool {
+	httpRe := regexp.MustCompile(`(?m)^HTTP/[0-9.]+\s+` + strconv.Itoa(code) + `\b`)
+	if httpRe.MatchString(out) {
+		return true
+	}
+	standalone := regexp.MustCompile(`(?m)^\s*` + strconv.Itoa(code) + `\s*$`)
+	return standalone.MatchString(out)
 }

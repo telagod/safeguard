@@ -151,3 +151,68 @@ func TestRunnerEditorRootConfinementBlocksEscape(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerBashHeadTailSpillPreservesTailError(t *testing.T) {
+	// Simulate container where TMPDIR is set and writable
+	containerDir := t.TempDir()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/tasks/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
+		var body ExecRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cmd := exec.Command(body.Argv[0], body.Argv[1:]...)
+		cmd.Dir = containerDir
+		cmd.Env = append(os.Environ(), "TMPDIR="+containerDir)
+		for k, v := range body.Env {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+		var so, se strings.Builder
+		cmd.Stdout = &so
+		cmd.Stderr = &se
+		err := cmd.Run()
+		exit := 0
+		if err != nil {
+			exit = 1
+		}
+		_ = json.NewEncoder(w).Encode(ExecResponse{ExitCode: exit, Stdout: so.String(), Stderr: se.String()})
+	})
+	s := httptest.NewServer(mux)
+	defer s.Close()
+
+	rc := &RunnerClient{BaseURL: s.URL, TaskID: "1", Workdir: containerDir}
+	bash := NewRunnerBashTool(RunnerBashConfig{Client: rc, Workdir: containerDir, MaxOutputChars: 2000, HeadTailLines: 10})
+
+	// Emit 500 lines: line 1 is HEAD_MARK, line 499 is TAIL_ERR_TRACEBACK, lots of filler.
+	cmdStr := `python3 -c "print('HEAD_MARK'); [print('filler line', i, 'x'*100) for i in range(500)]; print('TAIL_ERR_TRACEBACK final failure reason')" `
+	b, _ := json.Marshal(map[string]string{"command": cmdStr})
+	out, err := bash.Execute(context.Background(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "HEAD_MARK") {
+		t.Fatalf("head marker missing:\n%s", out)
+	}
+	if !strings.Contains(out, "TAIL_ERR_TRACEBACK") {
+		t.Fatalf("tail error traceback was clipped away:\n%s", out)
+	}
+	if !strings.Contains(out, "last_output.txt") {
+		t.Fatalf("expected spill file path in clipped output:\n%s", out)
+	}
+	if len([]rune(out)) > 3500 {
+		t.Fatalf("preview output too large: %d runes", len([]rune(out)))
+	}
+	// Verify last_output.txt exists on container filesystem with FULL content
+	var foundPath string
+	err = filepath.Walk(containerDir, func(p string, info os.FileInfo, err error) error {
+		if err == nil && info.Name() == "last_output.txt" {
+			foundPath = p
+		}
+		return nil
+	})
+	if err != nil || foundPath == "" {
+		t.Fatalf("last_output.txt not created on sandbox filesystem: %v", err)
+	}
+	content, _ := os.ReadFile(foundPath)
+	if !strings.Contains(string(content), "filler line 250") {
+		t.Fatal("spill file did not contain full middle content")
+	}
+}

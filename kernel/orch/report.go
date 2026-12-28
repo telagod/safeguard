@@ -28,12 +28,21 @@ type CandidateClaim struct {
 	Severity  string    `json:"severity,omitempty"`   // critical|high|medium|low
 	ValueTier string    `json:"value_tier,omitempty"`
 
-	// For vuln claims: a read-only/idempotent verification command executed in
-	// the sandbox (e.g. curl -s -i ...), plus expected markers.
-	VerifyCmd      string `json:"verify_cmd,omitempty"`
-	ExpectStatus   int    `json:"expect_status,omitempty"` // expected HTTP status (0 = any non-5xx)
-	ExpectContains string `json:"expect_contains,omitempty"`
-	MinConfidence  string `json:"-"`
+	// Vuln PoC verification fields. Supports multi-step HTTP flows, auth headers,
+	// POST bodies, and custom Python/curl scripts — verified by sandbox replay +
+	// baseline differential + real session execution binding:
+	//
+	// PoCScript is the sandbox path of a script the model ALREADY created and
+	// executed via bash (e.g. /workspace/i3/work/poc.sh or poc.py).
+	// Backward-compatible: when PoCScript is empty and VerifyCmd is set, VerifyCmd
+	// is run directly — subject to the same trajectory binding rule.
+	PoCScript       string `json:"poc_script,omitempty"`
+	BaselineScript  string `json:"baseline_script,omitempty"` // control script path (required for auth/IDOR/unauth classes)
+	VerifyCmd       string `json:"verify_cmd,omitempty"`      // fallback direct command when PoCScript is empty
+	ExpectStatus    int    `json:"expect_status,omitempty"`   // optional HTTP status that must appear in replay
+	ExpectContains  string `json:"expect_contains,omitempty"` // primary proof marker (must appear in replay, and NOT in baseline)
+	RequireBaseline bool   `json:"require_baseline,omitempty"`
+	MinConfidence   string `json:"-"`
 
 	// For credential claims:
 	Secret       string `json:"secret,omitempty"`

@@ -66,7 +66,8 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		}
 		compact := buildCompactor(o.cfg.Provider, o.cfg.Model)
 		var preStepCounter int
-		ag, err = kagent.New(kagent.Options{
+		var aerr error
+		ag, aerr = kagent.New(kagent.Options{
 			SystemPrompt:          o.cfg.Persona, // frozen complete persona: prefix cache friendly
 			Model:                 o.cfg.Model,
 			Provider:              o.cfg.Provider,
@@ -96,7 +97,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				PostExecute: o.postExecute,
 			},
 		})
-		return err
+		return aerr
 	}
 	if err := newAgent(sess); err != nil {
 		res.StopReason = "agent_init_error: " + err.Error()
@@ -119,7 +120,8 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		doneCount      int
 		totalToolCalls int
 		// Track consecutive non-DONE stops with tool calls (to rotate nudges).
-		plainStops int
+		plainStops   int
+		modelRetries int
 	)
 
 	for {
@@ -171,16 +173,22 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		})
 		o.emit("round_end", roundNum, strings.TrimSpace(lastLine(stats.Text)))
 
-		// Process structured claims from this round against session evidence.
+		// Process structured claims AND auto-discover credentials from new bash outputs.
+		prevSeq := processedSeq
 		newVerdicts := o.extractAndVerifyClaims(ctx, sess, &processedSeq)
+		autoVds := o.autoHarvestCredentials(ctx, sess, prevSeq)
+		newVerdicts = append(newVerdicts, autoVds...)
+		verifierFeedback := ""
 		if len(newVerdicts) > 0 {
+			claimOnly := filterModelClaimVerdicts(newVerdicts)
 			for _, vd := range newVerdicts {
 				if vd.Status == VerdictVerified {
 					o.emit("claim", roundNum, "确认战果："+vd.Plain)
 				}
 			}
-			// Merge feedback into follow-up prompts at round boundary.
-			nextPrompt = o.applyClaimFeedback("", newVerdicts)
+			if len(claimOnly) > 0 {
+				verifierFeedback = o.applyClaimFeedback("", claimOnly)
+			}
 		}
 
 		if ctx.Err() != nil {
@@ -196,45 +204,59 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				res.StopReason = "cancelled"
 				break
 			}
-			// Resilience: if the model provider rejected with context-length-exceeded
-			// and in-place compaction could not run (or failed), fall back to a
-			// clean-context restart from sandbox NOTES.md instead of aborting.
+			// Context overflow that local compaction could not fix: clean restart from sandbox NOTES.md.
 			if llm.IsContextExceeded(stats.Err) && !o.cfg.DisableRestart && ctx.Err() == nil {
 				notes := o.readSandboxNotes(ctx, sandboxWorkdir)
 				if strings.TrimSpace(notes) == "" {
-					notes = "(No NOTES.md found on disk yet; summarize current progress briefly below.)\n" + clipRunesStr(lastSummarySafe(sess), 4000)
+					notes = "(No NOTES.md found on disk yet.)\n" + clipRunesStr(lastSummarySafe(sess), 4000)
 				}
 				o.mu.Lock()
 				o.restartCountOnOverflow++
 				overflowRestarts := o.restartCountOnOverflow
 				o.mu.Unlock()
 				if overflowRestarts <= 8 {
-					_ = ag.Cancel(true)
-					wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Second)
-					_ = ag.WaitIdle(wctx)
-					wcancel()
-					_ = sess.Close()
-					newSess, _, cerr := o.createSession(sandboxWorkdir)
-					if cerr == nil {
-						sess = newSess
-						processedSeq = 0
-						compactions = 0
-						res.Restarts++
-						_, _ = o.journal.Append(JRestart, map[string]any{"round": roundNum, "restart": res.Restarts, "cause": "context_exceeded"})
-						o.emit("restart", roundNum, "上下文触顶，已从 NOTES.md 自动恢复干净上下文")
-						if aerr := newAgent(sess); aerr != nil {
-							res.StopReason = "agent_restart_error: " + aerr.Error()
-							break
-						}
-						nextPrompt = o.restartPrompt(notes)
-						idleCount = 0
-						continue
+					ag, sess = o.resetSessionForRestart(ag, sess, sandboxWorkdir)
+					if ag == nil {
+						res.StopReason = "session_restart_error"
+						break
 					}
+					processedSeq = 0
+					compactions = 0
+					res.Restarts++
+					_, _ = o.journal.Append(JRestart, map[string]any{"round": roundNum, "restart": res.Restarts, "cause": "context_exceeded"})
+					o.emit("restart", roundNum, "上下文触顶，已从 NOTES.md 自动恢复干净上下文")
+					nextPrompt = o.restartPrompt(notes)
+					idleCount = 0
+					continue
+				}
+			}
+			// Transient network/rate-limit/mid-stream interruption: salvage partial text and retry with backoff.
+			if isRecoverableModelError(stats.Err) && ctx.Err() == nil {
+				modelRetries++
+				if modelRetries <= 6 {
+					backoff := modelRetryBackoff(modelRetries)
+					// Salvage partial text produced before stream broke so model knows what it already thought.
+					if strings.TrimSpace(stats.Text) != "" {
+						_, _ = sess.AppendUserMessage(llm.NewTextMessage(llm.RoleUser,
+							"[宿主系统记录] 你上一条回复在传输中途因网络/上游断流中断。你中断前已输出的内容为（供你衔接思路，不要重复已执行过的命令）：\n"+clipRunesStr(stats.Text, 3000)), roundNum)
+					}
+					o.emit("verify", roundNum, fmt.Sprintf("模型连接异常（%v），%s 后自动续跑（第 %d/6 次）", stats.Err, backoff.Round(time.Second), modelRetries))
+					select {
+					case <-ctx.Done():
+						res.StopReason = "cancelled"
+						return res
+					case <-time.After(backoff):
+					}
+					nextPrompt = "刚才模型响应因网络/上游抖动中断，已保留现场和工具结果。请不要重复刚才已经执行成功的命令，直接根据现场继续推进下一步。"
+					continue
 				}
 			}
 			res.StopReason = "error: " + stats.Err.Error()
 			break
 		}
+		// Any successful turn (no error) resets model retry backoff.
+		modelRetries = 0
+
 		if stats.TurnKind == "aborted" {
 			res.StopReason = "aborted"
 			break
@@ -243,34 +265,23 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		// Clean-context restart when session compacted too many times.
 		if !o.cfg.DisableRestart && compactions >= o.cfg.RestartAfterCompactions {
 			notes := o.readSandboxNotes(ctx, sandboxWorkdir)
-			if len([]rune(strings.TrimSpace(notes))) >= 30 {
-				_ = ag.Cancel(true)
-				wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = ag.WaitIdle(wctx)
-				wcancel()
-				_ = sess.Close()
-				newSess, _, cerr := o.createSession(sandboxWorkdir)
-				if cerr != nil {
-					res.StopReason = "session_restart_error: " + cerr.Error()
+			if len([]rune(strings.TrimSpace(notes))) >= 100 && strings.Contains(notes, "Next") {
+				ag, sess = o.resetSessionForRestart(ag, sess, sandboxWorkdir)
+				if ag == nil {
+					res.StopReason = "session_restart_error"
 					break
 				}
-				sess = newSess
 				processedSeq = 0
 				compactions = 0
 				res.Restarts++
 				_, _ = o.journal.Append(JRestart, map[string]any{"round": roundNum, "restart": res.Restarts})
 				o.emit("restart", roundNum, "上下文多次压缩，从 NOTES.md 开启干净会话继续")
-				if err := newAgent(sess); err != nil {
-					res.StopReason = "agent_restart_error: " + err.Error()
-					return res
-				}
 				nextPrompt = o.restartPrompt(notes)
 				idleCount = 0
 				continue
 			}
-			// Empty NOTES.md: don't wipe context; force a checkpoint turn instead.
 			compactions = 0
-			nextPrompt = "上下文即将达到上限，但你还没有写 NOTES.md。立刻用 str_replace_editor 把当前所有发现、已排除路线、未验证线索和下一步写进当前工作目录的 NOTES.md，然后再继续干活。"
+			nextPrompt = "上下文即将达到上限，但你还没有写好 NOTES.md（至少写清 Confirmed Facts、Dead Ends、Next Step）。立刻用 str_replace_editor 把当前所有发现、排除路线和下一步写进当前工作目录的 NOTES.md，然后再继续干活。"
 			continue
 		}
 
@@ -285,52 +296,63 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 
 		trimmed := strings.TrimSpace(stats.Text)
 		doneMarker := hasDoneMarker(trimmed)
-		roundVerifiedClaims := hasVerifiedClaim(o.verdicts, processedSeq)
+
+		// Apply any verifier feedback onto the chosen next prompt (never silently overwritten).
+		attachFeedback := func(base string) string {
+			if strings.TrimSpace(verifierFeedback) == "" {
+				return base
+			}
+			return base + "\n\n" + verifierFeedback
+		}
 
 		if doneMarker {
 			doneCount++
-			// Host acceptance gate: DONE requires at least real tool work AND
-			// either host-verified loot OR no outstanding unverified claims and
-			// bounded verifier pushback.
 			pending := o.pendingUnverifiedClaims()
-			if totalToolCalls > 0 && (len(pending) == 0 || doneRejections >= o.cfg.VerifyPrompts || doneCount >= o.cfg.VerifyPrompts*3) {
+			if totalToolCalls > 0 && (len(pending) == 0 || doneRejections >= o.cfg.VerifyPrompts) {
+				// Either all claims verified, OR model insisted on DONE past bounded
+				// pushback: accept termination while keeping all unverified claims
+				// out of report.md (they stay listed in open_leads.md as excluded).
 				res.Done = true
-				res.StopReason = "done"
+				if len(pending) > 0 {
+					res.StopReason = "done_unverified_excluded"
+				} else {
+					res.StopReason = "done"
+				}
 				break
 			}
-			// Host verifier pushback: model claimed DONE, but loot is unverified.
 			doneRejections++
 			fb := o.formatVerifierPushback(pending)
 			if fb == "" {
-				fb = "你说 DONE 了，但目前还没有一条经过宿主独立验证确认的战果。不要把未验证的猜测当成战果；如果目标确实已全面排查且无高价值漏洞，请在 NOTES.md 记录已排除的方向并再次回复 DONE。"
+				fb = "你说 DONE 了，但目前还没有一条经过宿主独立验证确认的战果。如果确实已全部排查且无高价值漏洞，请在 NOTES.md 记录已排除的方向并再次回复 DONE。"
+			} else {
+				fb += "\n（若你认为这些线索确实不成立或无法补证，直接再次回复 DONE，它们将被列入未确认/已排除清单，不影响收尾。）"
 			}
-			nextPrompt = fb
-			o.emit("verify", roundNum, "宿主驳回 DONE：仍有未通过独立验证的线索")
+			nextPrompt = attachFeedback(fb)
+			o.emit("verify", roundNum, "宿主驳回 DONE：存在未验证线索（给模型限定次数补证）")
 			continue
 		}
-		_ = roundVerifiedClaims
 
-		// Tool-less reply: nudge model back into action immediately.
 		if stats.ToolCalls == 0 {
 			idleCount++
 			if idleCount >= o.cfg.IdlePromptLimit {
 				res.StopReason = "idle_without_action"
 				break
 			}
-			nextPrompt = "不要用文字描述计划或总结，立刻用 bash 执行下一步实际命令。"
-			o.emit("nudge", roundNum, nextPrompt)
+			nextPrompt = attachFeedback("不要用文字描述计划或总结，立刻用 bash 执行下一步实际命令。")
+			o.emit("nudge", roundNum, "tool-less reply nudge")
 			continue
 		}
 		idleCount = 0
 
-		// Did real work but stopped early: push deeper.
 		plainStops++
+		var baseNext string
 		if plainStops%maxInt(1, o.cfg.VerifyPrompts) == 0 {
 			plainStops = 0
-			nextPrompt = o.portfolioNudge()
+			baseNext = o.portfolioNudge()
 		} else {
-			nextPrompt = "还没做完，不要提前收工。继续验证或推进你的下一条高价值路线（参考 NOTES.md 里的 Next Step 和 Candidates），用真实命令拿到证据；有确认战果就按 CLAIM 格式给出并附可复现的 verify_cmd。"
+			baseNext = "还没做完，不要提前收工。继续推进下一条高价值路线（参考 NOTES.md），用真实命令拿到证据；确认战果请按 poc_script 格式提交 CLAIM。"
 		}
+		nextPrompt = attachFeedback(baseNext)
 		o.emit("verify", roundNum, "模型未给出 DONE，继续推进")
 	}
 	return res
@@ -623,9 +645,19 @@ func hasVerifiedClaim(m map[string]Verdict, _ int64) bool {
 
 func hasDoneMarker(text string) bool {
 	for _, line := range strings.Split(text, "\n") {
-		t := strings.TrimSpace(line)
-		t = strings.TrimLeft(t, "*#> ")
-		if strings.HasPrefix(strings.ToUpper(t), "DONE:") {
+		t := strings.ToUpper(strings.TrimLeft(strings.TrimSpace(line), "*#> "))
+		if strings.HasPrefix(t, "DONE:") {
+			return true
+		}
+	}
+	// Also allow inline "。DONE:" / " DONE:" near end of the final paragraph (models often write "已确认。DONE: ...").
+	tail := text
+	if len([]rune(tail)) > 400 {
+		tail = string([]rune(tail)[len([]rune(tail))-400:])
+	}
+	u := strings.ToUpper(tail)
+	for _, marker := range []string{"。DONE:", "!DONE:", " DONE:"} {
+		if idx := strings.LastIndex(u, marker); idx >= 0 && len(u)-idx < 300 {
 			return true
 		}
 	}
@@ -713,4 +745,151 @@ func (o *Orch) totalTokensUsed() int64 {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.tokensUsed
+}
+
+func (o *Orch) resetSessionForRestart(oldAg *kagent.Agent, oldSess *session.Session, workdir string) (*kagent.Agent, *session.Session) {
+	newSess, _, cerr := o.createSession(workdir)
+	if cerr != nil {
+		return nil, oldSess
+	}
+	reg, berr := buildSessionTools(o.backend, workdir, 300*time.Second, 16000)
+	if berr != nil {
+		_ = newSess.Close()
+		return nil, oldSess
+	}
+	compact := buildCompactor(o.cfg.Provider, o.cfg.Model)
+	preStepCounter := 0
+	ng, nerr := kagent.New(kagent.Options{
+		SystemPrompt:          o.cfg.Persona,
+		Model:                 o.cfg.Model,
+		Provider:              o.cfg.Provider,
+		Tools:                 reg,
+		Session:               newSess,
+		MaxTokens:             8192,
+		MaxParallelToolCalls:  8,
+		MaxCompactionsPerTurn: 4,
+		Compact:               compact,
+		PreStep: func(c context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
+			preStepCounter++
+			if preStepCounter%10 == 0 {
+				out := append([]llm.Message{}, claimed...)
+				out = append(out, llm.NewTextMessage(llm.RoleUser,
+					"[Host reminder] Context is filling up. Update NOTES.md via str_replace_editor now (Confirmed Facts, Exact Payloads/Tokens, Dead Ends, Next Step), then continue your current work."))
+				return kagent.PreStepDecision{Claimed: out}
+			}
+			return kagent.PreStepDecision{}
+		},
+		Hooks: kernelTool.Hooks{PostExecute: o.postExecute},
+	})
+	if nerr != nil {
+		_ = newSess.Close()
+		return nil, oldSess
+	}
+	// Retire old agent cleanly after new one is ready.
+	if oldAg != nil {
+		_ = oldAg.Cancel(true)
+		wctx, wcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = oldAg.WaitIdle(wctx)
+		wcancel()
+	}
+	if oldSess != nil {
+		_ = oldSess.Close()
+	}
+	return ng, newSess
+}
+
+// autoHarvestCredentials scans new bash tool results for API keys/secrets the
+// model didn't explicitly submit as CLAIMs and verifies them on the host.
+// Verified secrets become loot automatically; below-bar secrets are sealed.
+func (o *Orch) autoHarvestCredentials(ctx context.Context, sess *session.Session, afterSeq int64) []Verdict {
+	if o.verifier == nil {
+		return nil
+	}
+	disc := DiscoverSecrets(sess, afterSeq)
+	if len(disc) == 0 {
+		return nil
+	}
+	var out []Verdict
+	for _, d := range disc {
+		key := "cred-auto:" + maskSecretHash(d.Secret)
+		o.mu.Lock()
+		already := false
+		if _, ok := o.seenAutoSecrets[key]; ok {
+			already = true
+		}
+		if o.seenAutoSecrets == nil {
+			o.seenAutoSecrets = map[string]bool{}
+		}
+		o.seenAutoSecrets[key] = true
+		o.mu.Unlock()
+		if already {
+			continue
+		}
+		// Skip if already verified via model claim (same secret hash prefix in dedup key)
+		vd := o.verifier.VerifyDiscoveredCredential(ctx, d)
+		vd.Key = key
+		o.mu.Lock()
+		if prev, ok := o.verdicts[vd.Key]; ok && prev.Status == VerdictVerified {
+			o.mu.Unlock()
+			continue
+		}
+		o.verdicts[vd.Key] = vd
+		o.mu.Unlock()
+		if vd.Status == VerdictVerified {
+			out = append(out, vd)
+			if o.cfg.OnVerdict != nil {
+				o.cfg.OnVerdict(vd)
+			}
+		}
+	}
+	return out
+}
+
+func filterModelClaimVerdicts(vds []Verdict) []Verdict {
+	var out []Verdict
+	for _, v := range vds {
+		if !strings.HasPrefix(v.Key, "cred-auto:") {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func isRecoverableModelError(err error) bool {
+	if err == nil || llm.IsContextExceeded(err) {
+		return false
+	}
+	var le *llm.Error
+	if errors.As(err, &le) {
+		if le.StatusCode == 401 || le.StatusCode == 403 || le.StatusCode == 400 {
+			return false
+		}
+		if le.StatusCode == 429 || le.StatusCode >= 500 || le.Retryable {
+			return true
+		}
+		// Mid-stream EOF / broken pipe without HTTP status: recoverable unless plain 4xx bad request
+		if le.StatusCode == 0 {
+			return true
+		}
+		return false
+	}
+	// Plain network errors (unexpected EOF, connection reset)
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{"eof", "connection reset", "broken pipe", "timeout", "temporarily unavailable", "tls handshake timeout", "rate limit", "overloaded"} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func modelRetryBackoff(attempt int) time.Duration {
+	base := []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 90 * time.Second, 120 * time.Second, 120 * time.Second}
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > len(base) {
+		return base[len(base)-1]
+	}
+	return base[attempt-1]
 }
