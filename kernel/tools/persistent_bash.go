@@ -387,20 +387,30 @@ func (p *shellPool) runForScope(ctx context.Context, scope *Scope, command strin
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 
+	renderTimeout := func() (string, error) {
+		partial := capturePartial(sess, startMarker, endMarker)
+		p.reset(scope)
+		if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return strings.Join([]string{
+				fmt.Sprintf("Your command timed out after %d seconds. Below is partial output:", int(p.cfg.Timeout.Seconds())),
+				renderCaptured(partial, p.cfg.MaxOutputChars),
+				shellResetMessage,
+			}, "\n"), nil
+		}
+		return "", firstErr(deadlineCtx.Err(), ctx.Err())
+	}
+
 	for {
 		select {
 		case <-ticker.C:
 		case <-deadlineCtx.Done():
-			partial := capturePartial(sess, startMarker, endMarker)
-			p.reset(scope)
-			if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-				return strings.Join([]string{
-					fmt.Sprintf("Your command timed out after %d seconds. Below is partial output:", int(p.cfg.Timeout.Seconds())),
-					renderCaptured(partial, p.cfg.MaxOutputChars),
-					shellResetMessage,
-				}, "\n"), nil
-			}
-			return "", firstErr(deadlineCtx.Err(), ctx.Err())
+			return renderTimeout()
+		}
+		// A timer tick may fire after the deadline has already elapsed, and the
+		// session may have been torn down by timeout handling: always check the
+		// deadline before inspecting session exit state.
+		if deadlineCtx.Err() != nil {
+			return renderTimeout()
 		}
 
 		text, truncated := sess.Read()
@@ -430,6 +440,9 @@ func (p *shellPool) runForScope(ctx context.Context, scope *Scope, command strin
 		}
 		select {
 		case <-sess.Closed():
+			if deadlineCtx.Err() != nil {
+				return renderTimeout()
+			}
 			code, sig, exited := sess.ExitInfo()
 			partial := capturePartial(sess, startMarker, endMarker)
 			p.reset(scope)
