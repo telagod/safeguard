@@ -463,3 +463,78 @@ export function ModelChainDialog({
     </Dialog>
   );
 }
+
+export function SteerRunDialog({
+  run,
+  open,
+  onOpenChange,
+  onSent,
+}: {
+  run: Run | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSent?: () => void;
+}) {
+  const [text, setText] = React.useState("");
+  const [sending, setSending] = React.useState(false);
+
+  React.useEffect(() => {
+    if (open) setText("");
+  }, [open]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!run) return;
+    const trimmed = text.trim();
+    if (!trimmed) {
+      toast.error(t("Enter a steering instruction"));
+      return;
+    }
+    setSending(true);
+    try {
+      await api.steerRun(run.id, trimmed);
+      toast.success(t("Steering instruction sent to {target}", { target: run.target }));
+      onSent?.();
+      onOpenChange(false);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("Send steering instruction")}</DialogTitle>
+          <DialogDescription>
+            {run ? t("Inject a live course-correction note into {target}.", { target: run.target }) : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <form id="steer-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+          <div className="grid gap-1.5">
+            <Label htmlFor="steer-run-text">{t("Instruction")}</Label>
+            <Textarea
+              id="steer-run-text"
+              rows={4}
+              value={text}
+              disabled={sending}
+              placeholder={t("e.g. Focus on /api/v2 auth headers and skip static assets.")}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </div>
+        </form>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={sending} onClick={() => onOpenChange(false)}>
+            {t("Cancel")}
+          </Button>
+          <Button type="submit" form="steer-run-form" disabled={sending}>
+            {sending && <Loader2Icon className="animate-spin" />}
+            {t("Send instruction")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -9,6 +9,7 @@ import {
   AlertTriangleIcon,
   ArrowLeftIcon,
   ClockIcon,
+  CompassIcon,
   CpuIcon,
   GlobeIcon,
   RefreshCwIcon,
@@ -30,6 +31,7 @@ import {
   DenyRulesDialog,
   ExtendRunDialog,
   ModelChainDialog,
+  SteerRunDialog,
 } from "@/components/runs/run-action-dialogs";
 import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/app-shell";
 import { StatusBadge } from "@/components/status-badge";
@@ -62,6 +64,7 @@ export default function RunDetailPage() {
   const [scopeOpen, setScopeOpen] = React.useState(false);
   const [denyOpen, setDenyOpen] = React.useState(false);
   const [modelOpen, setModelOpen] = React.useState(false);
+  const [steerOpen, setSteerOpen] = React.useState(false);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
 
   const detailSnap = useSnapshot(
@@ -226,6 +229,18 @@ export default function RunDetailPage() {
                   <Badge variant="outline" className="font-mono text-xs">
                     #{run.run_seq}
                   </Badge>
+                  {run.origin && (
+                    <Badge variant="outline" className="text-xs">
+                      {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                    </Badge>
+                  )}
+                  {run.item_id && (
+                    <Link prefetch={false} href="/chat">
+                      <Badge variant="secondary" className="font-mono text-xs hover:underline">
+                        {t("Item {id}", { id: run.item_id })}
+                      </Badge>
+                    </Link>
+                  )}
                   {run.stop_reason && (
                     <Badge variant="secondary" className="font-mono text-xs">
                       {run.stop_reason}
@@ -274,6 +289,10 @@ export default function RunDetailPage() {
                 <Button type="button" size="sm" variant="outline" onClick={() => setModelOpen(true)}>
                   <CpuIcon className="size-3.5" />
                   {t("Model chain")}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setSteerOpen(true)}>
+                  <CompassIcon className="size-3.5" />
+                  {t("Steer run")}
                 </Button>
                 {!isActive && (
                   <Button
@@ -427,6 +446,12 @@ export default function RunDetailPage() {
               open={modelOpen}
               onOpenChange={setModelOpen}
               onUpdated={() => void detailSnap.refresh(true)}
+            />
+            <SteerRunDialog
+              run={run}
+              open={steerOpen}
+              onOpenChange={setSteerOpen}
+              onSent={() => void stream.refresh()}
             />
           </div>
         )}

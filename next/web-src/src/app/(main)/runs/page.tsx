@@ -398,20 +398,34 @@ export default function RunsPage() {
                       <TableRow key={run.id} className="cursor-pointer" onClick={() => openDetail(run.id)}>
                         <TableCell>
                           <div className="flex flex-col items-start gap-1">
-                            <StatusBadge
-                              domain="task"
-                              value={run.status}
-                              dot
-                              className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
-                            />
-                            {run.verified_count > 0 && (
-                              <Badge
-                                variant="outline"
-                                className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
-                              >
-                                {t("{count} verified", { count: run.verified_count })}
-                              </Badge>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1">
+                              <StatusBadge
+                                domain="task"
+                                value={run.status}
+                                dot
+                                className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+                              />
+                              {run.origin && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {run.verified_count > 0 && (
+                                <Badge
+                                  variant="outline"
+                                  className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
+                                >
+                                  {t("{count} verified", { count: run.verified_count })}
+                                </Badge>
+                              )}
+                              {run.item_id && (
+                                <Badge variant="secondary" className="font-mono text-[10px]">
+                                  {run.item_id}
+                                </Badge>
+                              )}
+                            </div>
                           </div>
                         </TableCell>
                         <TableCell>
@@ -478,7 +492,17 @@ export default function RunsPage() {
                           dot
                           className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
                         />
+                        {run.origin && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                          </Badge>
+                        )}
                         <span className="text-muted-foreground font-mono text-xs">#{run.run_seq}</span>
+                        {run.item_id && (
+                          <Badge variant="secondary" className="font-mono text-[10px]">
+                            {run.item_id}
+                          </Badge>
+                        )}
                         {run.verified_count > 0 && (
                           <Badge
                             variant="outline"

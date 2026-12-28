@@ -27,7 +27,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseListInput } from "@/lib/time";
-import type { CreateRunInput, DefaultsSettings, EgressRule, LLMProfile } from "@/lib/types";
+import {
+  type CreateRunInput,
+  type DefaultsSettings,
+  type EgressRule,
+  isDelegatedRunResult,
+  type LLMProfile,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const AUTO_PROFILE = "__auto__";
@@ -131,10 +137,16 @@ export function RunLaunchCard({
     setSubmitting(true);
     setError("");
     try {
-      const run = await api.createRun(input);
-      toast.success(t("Run started for {target}", { target: run.target }));
+      const res = await api.createRun(input);
+      if (isDelegatedRunResult(res)) {
+        toast.info(res.message || t("Delegated to supervisor for review"));
+        onCreated?.();
+        router.push("/chat");
+        return;
+      }
+      toast.success(t("Run started for {target}", { target: res.target }));
       onCreated?.();
-      router.push(`/runs/detail?id=${encodeURIComponent(run.id)}`);
+      router.push(`/runs/detail?id=${encodeURIComponent(res.id)}`);
     } catch (err) {
       const msg = (err as Error).message;
       setError(msg);

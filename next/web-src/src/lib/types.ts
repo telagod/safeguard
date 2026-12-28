@@ -174,6 +174,8 @@ export interface Run {
   run_seq: number;
   target: string;
   objective?: string;
+  origin?: "operator" | "supervisor" | string;
+  item_id?: string;
   scope_domains?: string[];
   scope_cidrs?: string[];
   allow_public_egress: boolean;
@@ -200,6 +202,18 @@ export interface Run {
 
 export interface RunCard extends Run {
   verified_count: number;
+}
+
+export interface DelegatedRunResult {
+  delegated: true;
+  wakeup_id: number;
+  message: string;
+}
+
+export type CreateRunResult = Run | DelegatedRunResult;
+
+export function isDelegatedRunResult(res: CreateRunResult): res is DelegatedRunResult {
+  return "delegated" in res && res.delegated === true;
 }
 
 export interface CreateRunInput {
@@ -418,6 +432,18 @@ export interface DefaultsSettings {
   max_tokens: number;
 }
 
+export interface AgentsSettings {
+  chat_profile_id: number;
+  supervisor_profile_id: number;
+  auto_launch_enabled: boolean;
+  strict_supervisor_dispatch: boolean;
+  daily_token_budget: number;
+  auto_approve_max_concurrent_runs: number;
+  auto_approve_max_budget_tokens: number;
+  supervisor_auto_reply: boolean;
+  soul_overrides: string;
+}
+
 export interface PublicSettings {
   egress: PublicEgress;
   intel: PublicIntel;
@@ -426,6 +452,7 @@ export interface PublicSettings {
   notify: NotifySettings;
   llm_pool: LLMPoolSettings;
   defaults: DefaultsSettings;
+  agents?: AgentsSettings;
   llm_retry?: RetryPolicy;
 }
 
@@ -678,4 +705,88 @@ export interface AuthMe {
   auth_enabled: boolean;
   session_id?: string;
   expires_at?: string;
+}
+
+// --- chat, items, supervisor ---
+
+export interface ChatInfo {
+  id: string;
+  kind: "home" | "chat" | string;
+  title: string;
+  parent_id?: string;
+  closed_at?: string;
+  last_activity_at: string;
+  created_at: string;
+}
+
+export interface ChatToolCall {
+  name: string;
+  arguments?: string;
+}
+
+export interface ChatMessage {
+  id: number;
+  chat_id: string;
+  turn_id?: string;
+  role: "user" | "assistant" | string;
+  author: "operator" | "chat" | "supervisor" | string;
+  text: string;
+  tool_calls?: ChatToolCall[] | unknown;
+  refs?: unknown;
+  created_at: string;
+}
+
+export interface ItemQuestion {
+  text: string;
+  options?: string[];
+  recommended?: number; // 1-based
+  answer?: string;
+  answered_by?: string;
+  action?: string; // e.g. "launch_run"
+}
+
+export type AgentItemStatus = "planned" | "in_progress" | "waiting" | "needs_you" | "done" | "canceled";
+
+export interface AgentItem {
+  id: string;
+  number: number;
+  chat_id?: string;
+  title: string;
+  done_means?: string;
+  status: AgentItemStatus;
+  kind: "goal" | "decision" | string;
+  question: ItemQuestion;
+  links: string[];
+  origin: string;
+  note?: string;
+  version: number;
+  last_activity_at: string;
+  created_at: string;
+  closed_at?: string;
+}
+
+export interface AgentItemEvent {
+  id: number;
+  kind: string;
+  actor: string;
+  body: string;
+  created_at: string;
+}
+
+export interface SupervisorStatus {
+  state: "idle" | "thinking" | string;
+  last_summary?: string;
+  last_error?: string;
+  last_turn_at?: string;
+  turns_total: number;
+  pending_wakeups: number;
+  recent_decisions: string[];
+}
+
+export interface SupervisorWakeup {
+  id: number;
+  kind: string;
+  status: string;
+  created_at: string;
+  payload: unknown;
 }

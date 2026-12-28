@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   ListChecks,
   type LucideIcon,
+  MessageSquare,
   Settings2,
   Target,
 } from "lucide-react";
@@ -22,6 +23,7 @@ export interface NavItem {
 }
 
 export const primaryItems: NavItem[] = [
+  { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare, aliases: [t("Agent Chat"), t("Supervisor")] },
   { id: "home", title: t("Run"), url: "/", icon: LayoutDashboard, aliases: [t("Home")] },
   { id: "runs", title: t("Runs"), url: "/runs", icon: Target, aliases: [t("Tasks")] },
   { id: "models", title: t("Models"), url: "/models", icon: Brain, aliases: [t("LLM")] },
@@ -41,7 +43,7 @@ export const sidebarItems: NavItem[] = [...primaryItems, notifyItem];
 
 // Mobile bottom bar shows the four most-used destinations; "More" opens the full sidebar sheet.
 export const mobilePrimaryItems: NavItem[] = primaryItems.filter((item) =>
-  ["home", "runs", "models", "settings"].includes(item.id),
+  ["chat", "runs", "models", "settings"].includes(item.id),
 );
 
 export const searchItems: NavItem[] = [

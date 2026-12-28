@@ -6,11 +6,17 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, isCurrentSession, publicFetch } from "@/lib/api-fetch";
 import { auth, clearSession } from "@/lib/auth";
 import type {
+  AgentItem,
+  AgentItemEvent,
+  AgentsSettings,
   AuditEntry,
   AuthMe,
   AuthStatus,
   AutoscaleSettings,
+  ChatInfo,
+  ChatMessage,
   CreateRunInput,
+  CreateRunResult,
   DefaultsSettings,
   EgressRule,
   EgressSettings,
@@ -46,6 +52,8 @@ import type {
   SandboxResponse,
   SchedulerInfo,
   SettingsResponse,
+  SupervisorStatus,
+  SupervisorWakeup,
   UsageSummary,
   UsageTotals,
 } from "@/lib/types";
@@ -96,6 +104,10 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 // as an Authorization header by SSEStream (fetch-based), never in the URL.
 export function sseUrl(runId: string, after = 0): string {
   return `${API_BASE}/runs/${encodeURIComponent(runId)}/stream${after > 0 ? `?after=${after}` : ""}`;
+}
+
+export function chatStreamUrl(chatId: string): string {
+  return `${API_BASE}/chats/${encodeURIComponent(chatId)}/stream`;
 }
 
 export function streamToken(): string | null {
@@ -161,11 +173,12 @@ export const api = {
 
   // --- runs ---
   runs: (signal?: AbortSignal) => get<{ items: RunCard[] }>("/runs", signal),
-  createRun: (input: CreateRunInput) => post<Run>("/runs", input),
+  createRun: (input: CreateRunInput) => post<CreateRunResult>("/runs", input),
   run: (id: string, signal?: AbortSignal) =>
     get<{ run: Run; verified: Loot[]; excluded: Loot[] }>(`/runs/${encodeURIComponent(id)}`, signal),
   deleteRun: (id: string) => del<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}`),
   stopRun: (id: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/stop`),
+  steerRun: (id: string, text: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/steer`, { text }),
   extendRun: (id: string, seconds: number) => post<Run>(`/runs/${encodeURIComponent(id)}/extend`, { seconds }),
   addScope: (id: string, body: { domains?: string[]; cidrs?: string[]; allow_public_egress?: boolean }) =>
     post<Run>(`/runs/${encodeURIComponent(id)}/scope`, body),
@@ -246,6 +259,37 @@ export const api = {
   auditLog: (limit = 200, signal?: AbortSignal) => get<{ items: AuditEntry[] }>(`/audit${qs({ limit })}`, signal),
   purgeEgress: () => del<{ deleted: number }>("/egress-events"),
 
+  // --- chat / items / supervisor ---
+  chats: (signal?: AbortSignal) => get<{ items: ChatInfo[]; home_chat_id: string }>("/chats", signal),
+  createChat: (title: string) => post<ChatInfo>("/chats", { title }),
+  chat: (id: string, after = 0, limit = 100, signal?: AbortSignal) =>
+    get<{ chat: ChatInfo; messages: ChatMessage[] }>(
+      `/chats/${encodeURIComponent(id)}${qs({ after: after > 0 ? after : undefined, limit })}`,
+      signal,
+    ),
+  sendChatMessage: (id: string, text: string) =>
+    post<{ turn_id: string; chat_id: string; status: string }>(`/chats/${encodeURIComponent(id)}/messages`, { text }),
+  resetChat: (id: string) => post<ChatInfo>(`/chats/${encodeURIComponent(id)}/reset`),
+  items: (status = "open", signal?: AbortSignal) => get<{ items: AgentItem[] }>(`/items${qs({ status })}`, signal),
+  createItem: (input: { title: string; done_means?: string; chat_id?: string; instruction?: string }) =>
+    post<AgentItem>("/items", input),
+  item: (ref: string, signal?: AbortSignal) =>
+    get<{ item: AgentItem; events: AgentItemEvent[] }>(`/items/${encodeURIComponent(ref)}`, signal),
+  answerItem: (ref: string, body: { answer?: string; approve?: boolean }) =>
+    post<AgentItem>(`/items/${encodeURIComponent(ref)}/answer`, body),
+  setItemStatus: (ref: string, status: string, note?: string) =>
+    post<AgentItem>(`/items/${encodeURIComponent(ref)}/status`, { status, ...(note ? { note } : {}) }),
+  supervisor: (signal?: AbortSignal) =>
+    get<{ supervisor: SupervisorStatus; recent_wakeups: SupervisorWakeup[]; settings: AgentsSettings }>(
+      "/supervisor",
+      signal,
+    ),
+  instructSupervisor: (text: string, run_ids?: string[]) =>
+    post<{ wakeup_id: number; status: string }>("/supervisor/instruct", {
+      text,
+      ...(run_ids?.length ? { run_ids } : {}),
+    }),
+
   // --- exports ---
   usageExportUrl: (limit = 1000) => `${API_BASE}/usage/export.csv${qs({ limit })}`,
   runReportUrl: (id: string) => `${API_BASE}/runs/${encodeURIComponent(id)}/report`,
@@ -267,4 +311,5 @@ export type SettingsPatch = {
   notify?: Partial<NotifySettings>;
   llm_pool?: Partial<LLMPoolSettings>;
   defaults?: Partial<DefaultsSettings>;
+  agents?: Partial<AgentsSettings>;
 };

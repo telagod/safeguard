@@ -4,6 +4,7 @@ import type * as React from "react";
 
 import {
   ActivityIcon,
+  BotIcon,
   GlobeIcon,
   LayoutDashboardIcon,
   RadarIcon,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { AccountSection } from "@/components/settings/account-section";
+import { AgentsSection } from "@/components/settings/agents-section";
 import { AutomationSection } from "@/components/settings/automation-section";
 import { IntelSection } from "@/components/settings/intel-section";
 import { NetworkSection } from "@/components/settings/network-section";
@@ -28,7 +30,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const SETTINGS_TABS = ["overview", "network", "traffic", "intel", "automation", "account"] as const;
+const SETTINGS_TABS = ["overview", "agents", "network", "traffic", "intel", "automation", "account"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export default function SettingsPage() {
@@ -36,6 +38,7 @@ export default function SettingsPage() {
 
   const navItems: { id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: "overview", label: t("Overview"), icon: LayoutDashboardIcon },
+    { id: "agents", label: t("Supervisor & Chat"), icon: BotIcon },
     { id: "network", label: t("Network & egress"), icon: GlobeIcon },
     { id: "traffic", label: t("Traffic & forensics"), icon: ActivityIcon },
     { id: "intel", label: t("External intelligence"), icon: RadarIcon },
@@ -46,14 +49,22 @@ export default function SettingsPage() {
   const mainSnap = useSnapshot(
     "settings:main",
     async (signal) => {
-      const [settingsRes, me, sandbox, proxyPool, queue] = await Promise.all([
+      const [settingsRes, me, sandbox, proxyPool, queue, profilesRes] = await Promise.all([
         api.settings(signal),
         api.me(signal).catch(() => undefined),
         api.systemSandbox(signal).catch(() => undefined),
         api.proxyPool(signal).catch(() => ({ items: [], status: { pushed: false } })),
         api.systemQueue(signal).catch(() => undefined),
+        api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
       ]);
-      return { settingsRes, me, sandbox, proxyPool, queue };
+      return {
+        settingsRes,
+        me,
+        sandbox,
+        proxyPool,
+        queue,
+        profiles: profilesRes.profiles ?? profilesRes.items ?? [],
+      };
     },
     10_000,
   );
@@ -144,6 +155,13 @@ export default function SettingsPage() {
                   me={data.me}
                   sandbox={data.sandbox}
                   proxyNodes={data.proxyPool.items}
+                />
+              )}
+              {tab === "agents" && (
+                <AgentsSection
+                  agents={data.settingsRes.settings.agents}
+                  profiles={data.profiles}
+                  onSaved={() => mainSnap.refresh(true)}
                 />
               )}
               {tab === "network" && (

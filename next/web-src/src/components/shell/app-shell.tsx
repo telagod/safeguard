@@ -75,7 +75,7 @@ export function ThemeToggleButton() {
       onClick={toggle}
       aria-label={isDark ? t("Light") : t("Dark")}
       title={isDark ? t("Light") : t("Dark")}
-      className="size-7 text-muted-foreground hover:text-foreground"
+      className="text-muted-foreground hover:text-foreground size-7"
     >
       {isDark ? <Sun className="size-3.5" aria-hidden="true" /> : <Moon className="size-3.5" aria-hidden="true" />}
     </Button>
@@ -92,7 +92,7 @@ export function LocaleSwitcher() {
       onClick={() => setLocale(other.code)}
       aria-label={t("Language")}
       title={other.label}
-      className="size-7 text-muted-foreground hover:text-foreground"
+      className="text-muted-foreground hover:text-foreground size-7"
     >
       <Languages className="size-3.5" aria-hidden="true" />
     </Button>
@@ -127,7 +127,7 @@ function AppSidebar() {
                   <source srcSet="/logo.webp" type="image/webp" />
                   <img src="/logo.png" alt="" width={28} height={28} className="size-7" />
                 </picture>
-                <span className="truncate font-semibold text-sm tracking-tight">{APP_CONFIG.name}</span>
+                <span className="truncate text-sm font-semibold tracking-tight">{APP_CONFIG.name}</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -167,12 +167,12 @@ function AppSidebar() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <SidebarMenuButton size="lg" tooltip={user?.username ?? "admin"}>
-                  <span className="flex size-7 items-center justify-center rounded-md bg-sidebar-accent text-sidebar-accent-foreground">
+                  <span className="bg-sidebar-accent text-sidebar-accent-foreground flex size-7 items-center justify-center rounded-md">
                     <UserRound className="size-3.5" aria-hidden="true" />
                   </span>
                   <span className="grid min-w-0 text-left leading-tight">
-                    <span className="truncate font-medium text-sm">{user?.username ?? "admin"}</span>
-                    <span className="truncate text-muted-foreground text-xs">{t("Administrator")}</span>
+                    <span className="truncate text-sm font-medium">{user?.username ?? "admin"}</span>
+                    <span className="text-muted-foreground truncate text-xs">{t("Administrator")}</span>
                   </span>
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
@@ -205,7 +205,7 @@ function MobileBottomNav() {
   return (
     <nav
       aria-label={t("Primary navigation")}
-      className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/90 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.35)] backdrop-blur-xl md:hidden"
+      className="bg-background/90 fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.35)] backdrop-blur-xl md:hidden"
     >
       <div className="mx-auto grid h-14 max-w-md grid-cols-5 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
         {mobilePrimaryItems.map((item) => {
@@ -218,7 +218,7 @@ function MobileBottomNav() {
               href={item.url}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 font-medium text-[10px] transition-colors active:bg-muted/60",
+                "group active:bg-muted/60 relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -240,7 +240,7 @@ function MobileBottomNav() {
           aria-label={t("More")}
           aria-expanded={openMobile}
           className={cn(
-            "group relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 font-medium text-[10px] transition-colors active:bg-muted/60",
+            "group active:bg-muted/60 relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
             !anyActive || openMobile ? "text-primary" : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -290,7 +290,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (!authed) return null;
 
   const path = normalizePath(pathname);
-  const isFullBleed = path.startsWith("/runs/detail");
+  const isFullBleed = path.startsWith("/runs/detail") || path.startsWith("/chat");
 
   return (
     <SidebarProvider
@@ -313,7 +313,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <header
               className={cn(
                 "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
-                "[html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
+                "[html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
               )}
             >
               <div className="flex w-full min-w-0 items-center justify-between gap-1 px-3 sm:gap-2 sm:px-4 lg:px-6">
@@ -323,7 +323,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     orientation="vertical"
                     className="mx-1 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center sm:mx-2"
                   />
-                  <span className="truncate font-medium text-muted-foreground text-sm">
+                  <span className="text-muted-foreground truncate text-sm font-medium">
                     {activeLink(sidebarItems, path)?.title ?? APP_CONFIG.name}
                   </span>
                 </div>
@@ -356,8 +356,8 @@ export function PageHeader({
   return (
     <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="font-semibold text-xl tracking-tight">{title}</h1>
-        {description && <p className="mt-1 text-muted-foreground text-sm">{description}</p>}
+        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>

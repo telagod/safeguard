@@ -165,6 +165,8 @@ let runs = [
     run_seq: 12,
     target: "app.acme-demo.example",
     objective: "Verify authentication bypass candidates on the staging portal and collect evidence.",
+    origin: "supervisor",
+    item_id: "item_1",
     scope_domains: ["app.acme-demo.example", "api.acme-demo.example"],
     scope_cidrs: ["203.0.113.0/24"],
     allow_public_egress: false,
@@ -193,6 +195,7 @@ let runs = [
     run_seq: 11,
     target: "git.acme-demo.example",
     objective: "Review the self-hosted Git service for exposed repositories and weak credentials.",
+    origin: "operator",
     scope_domains: ["git.acme-demo.example"],
     scope_cidrs: [],
     allow_public_egress: true,
@@ -630,7 +633,216 @@ const settings = {
   notify: { enabled: true, public_base_url: "", digest_interval_min: 30, summary_max_runes: 120 },
   llm_pool: { enabled: true, bind_fallback: false, breaker_after: 3, cooldown_sec: 0 },
   defaults: { max_rounds: 80, max_duration_sec: 7200, max_tokens: 0 },
+  agents: {
+    chat_profile_id: 0,
+    supervisor_profile_id: 0,
+    auto_launch_enabled: true,
+    strict_supervisor_dispatch: false,
+    daily_token_budget: 0,
+    auto_approve_max_concurrent_runs: 3,
+    auto_approve_max_budget_tokens: 500000,
+    supervisor_auto_reply: true,
+    soul_overrides: "",
+  },
 };
+
+// --- chat, items, supervisor fixtures ---
+const HOME_CHAT_ID = "chat_home";
+let chatSeq = 2;
+let chatMsgSeq = 10;
+let itemSeq = 3;
+let wakeupSeq = 4;
+
+const chats = [
+  {
+    id: HOME_CHAT_ID,
+    kind: "home",
+    title: "Home Chat",
+    last_activity_at: minutesAgo(4),
+    created_at: daysAgo(3),
+  },
+];
+
+const chatMessages = {
+  [HOME_CHAT_ID]: [
+    {
+      id: 1,
+      chat_id: HOME_CHAT_ID,
+      role: "user",
+      author: "operator",
+      text: "Check staging portal app.acme-demo.example for auth bypasses and keep me posted.",
+      created_at: minutesAgo(43),
+    },
+    {
+      id: 2,
+      chat_id: HOME_CHAT_ID,
+      role: "assistant",
+      author: "chat",
+      text: "I have registered the goal and handed the instruction to the Supervisor Agent. The supervisor will coordinate the run and report progress here.",
+      tool_calls: [
+        { name: "delegate_to_supervisor", arguments: '{"instruction":"Assess app.acme-demo.example auth bypass"}' },
+      ],
+      created_at: minutesAgo(42),
+    },
+    {
+      id: 3,
+      chat_id: HOME_CHAT_ID,
+      role: "assistant",
+      author: "supervisor",
+      text: "Supervisor started run `r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33` (#12) targeting `app.acme-demo.example`. Currently 2 verified findings have been recorded; also awaiting your approval on Item #2 to launch a public-egress scan on `portal.acme-demo.example`.",
+      created_at: minutesAgo(5),
+    },
+  ],
+};
+
+const agentItems = [
+  {
+    id: "item_1",
+    number: 1,
+    chat_id: HOME_CHAT_ID,
+    title: "Verify authentication bypasses on app.acme-demo.example",
+    done_means: "All staging auth entrypoints verified and PoC evidence collected.",
+    status: "in_progress",
+    kind: "goal",
+    question: { text: "" },
+    links: [`run:${runs[0].id}`],
+    origin: "operator",
+    note: "Run #12 actively exploring admin/login and API tokens.",
+    version: 2,
+    last_activity_at: minutesAgo(6),
+    created_at: minutesAgo(42),
+  },
+  {
+    id: "item_2",
+    number: 2,
+    chat_id: HOME_CHAT_ID,
+    title: "Approve launch_run for portal.acme-demo.example (public egress)",
+    done_means: "Owner approves or rejects launching a new run with public egress enabled.",
+    status: "needs_you",
+    kind: "decision",
+    question: {
+      text: "Supervisor requests approval to launch a run targeting portal.acme-demo.example with public egress enabled (exceeds auto-launch policy).",
+      options: ["批准启动", "拒绝"],
+      recommended: 1,
+      action: "launch_run",
+    },
+    action_payload: {
+      target: "portal.acme-demo.example",
+      objective: "Assess portal.acme-demo.example login and SSO callback endpoints.",
+      allow_public_egress: true,
+    },
+    links: [],
+    origin: "supervisor",
+    note: "",
+    version: 1,
+    last_activity_at: minutesAgo(4),
+    created_at: minutesAgo(4),
+  },
+];
+
+const itemEvents = {
+  item_1: [
+    { id: 1, kind: "created", actor: "operator", body: "Goal registered via Home Chat", created_at: minutesAgo(42) },
+    { id: 2, kind: "linked_run", actor: "supervisor", body: `Launched run ${runs[0].id}`, created_at: minutesAgo(41) },
+  ],
+  item_2: [
+    {
+      id: 3,
+      kind: "needs_you",
+      actor: "supervisor",
+      body: "Requested owner approval for launch_run",
+      created_at: minutesAgo(4),
+    },
+  ],
+};
+
+const supervisorState = {
+  state: "idle",
+  last_summary: "Monitoring run #12 on app.acme-demo.example; 1 approval awaiting owner.",
+  last_error: "",
+  last_turn_at: minutesAgo(4),
+  turns_total: 7,
+  pending_wakeups: 0,
+  recent_decisions: [
+    "Launched run #12 for app.acme-demo.example (item #1)",
+    "Requested owner approval on item #2 for public egress scan",
+  ],
+};
+
+const supervisorWakeups = [
+  {
+    id: 1,
+    kind: "operator_instruction",
+    status: "done",
+    created_at: minutesAgo(42),
+    payload: { text: "Assess app.acme-demo.example auth bypass", chat_id: HOME_CHAT_ID },
+  },
+  {
+    id: 2,
+    kind: "run_progress",
+    status: "done",
+    created_at: minutesAgo(6),
+    payload: { run_id: runs[0].id, verified: 2 },
+  },
+];
+
+// SSE subscribers per chat_id
+const chatSubscribers = new Map();
+
+function publishChatEvent(chatId, event) {
+  const payload = { ...event, chat_id: chatId };
+  const typ = payload.type || "message";
+  const frame = `event: ${typ}\ndata: ${JSON.stringify(payload)}\n\n`;
+  const subs = chatSubscribers.get(chatId);
+  if (subs) {
+    for (const res of subs) {
+      try {
+        res.write(frame);
+      } catch {
+        subs.delete(res);
+      }
+    }
+  }
+}
+
+function findItemByRef(ref) {
+  const n = Number(ref);
+  return agentItems.find((it) => it.id === ref || (Number.isFinite(n) && it.number === n));
+}
+
+function createMockRun(input, origin = "operator", itemId = "") {
+  const r = {
+    id: `r_${Math.random().toString(16).slice(2)}-${Date.now().toString(16)}`,
+    run_seq: nextRunSeq++,
+    target: input.target,
+    objective: input.objective || "",
+    origin,
+    ...(itemId ? { item_id: itemId } : {}),
+    scope_domains: input.scope_domains || [input.target],
+    scope_cidrs: input.scope_cidrs || [],
+    allow_public_egress: Boolean(input.allow_public_egress),
+    deny_rules: input.deny_rules || [],
+    policy_revision: 1,
+    status: "queued",
+    model_config_id: input.model_config_id || 0,
+    profile_ids: input.profile_ids || [],
+    rotate: Boolean(input.rotate),
+    enable_intel: Boolean(input.enable_intel),
+    max_rounds: input.max_rounds || settings.defaults.max_rounds,
+    max_duration_sec: input.max_duration_sec || settings.defaults.max_duration_sec,
+    max_tokens: input.max_tokens || 0,
+    rounds: 0,
+    restarts: 0,
+    tokens_used: 0,
+    summary: "",
+    stop_reason: "",
+    error: "",
+    created_at: now(),
+    verified_count: 0,
+  };
+  runs.unshift(r);
+  return r;
+}
 
 let proxyPool = [
   {
@@ -1219,34 +1431,22 @@ async function handleApi(req, res, url) {
   if (p === "/runs" && method === "POST") {
     const b = await readBody(req);
     if (!b.target) return json(res, 400, { error: "target is required" });
-    const r = {
-      id: `r_${Math.random().toString(16).slice(2)}-${Date.now().toString(16)}`,
-      run_seq: nextRunSeq++,
-      target: b.target,
-      objective: b.objective || "",
-      scope_domains: b.scope_domains || [],
-      scope_cidrs: b.scope_cidrs || [],
-      allow_public_egress: Boolean(b.allow_public_egress),
-      deny_rules: b.deny_rules || [],
-      policy_revision: 1,
-      status: "queued",
-      model_config_id: b.model_config_id || 0,
-      profile_ids: b.profile_ids || [],
-      rotate: Boolean(b.rotate),
-      enable_intel: Boolean(b.enable_intel),
-      max_rounds: b.max_rounds || settings.defaults.max_rounds,
-      max_duration_sec: b.max_duration_sec || settings.defaults.max_duration_sec,
-      max_tokens: b.max_tokens || 0,
-      rounds: 0,
-      restarts: 0,
-      tokens_used: 0,
-      summary: "",
-      stop_reason: "",
-      error: "",
-      created_at: now(),
-      verified_count: 0,
-    };
-    runs.unshift(r);
+    if (settings.agents.strict_supervisor_dispatch) {
+      const wid = wakeupSeq++;
+      supervisorWakeups.unshift({
+        id: wid,
+        kind: "delegated_run",
+        status: "queued",
+        created_at: now(),
+        payload: { target: b.target, objective: b.objective || "" },
+      });
+      return json(res, 202, {
+        delegated: true,
+        wakeup_id: wid,
+        message: `Strict supervisor dispatch enabled: run request for ${b.target} queued for supervisor review.`,
+      });
+    }
+    const r = createMockRun(b, "operator");
     return json(res, 201, r);
   }
   {
@@ -1276,6 +1476,28 @@ async function handleApi(req, res, url) {
           run.ended_at = now();
         }
         return json(res, 200, { ok: true });
+      }
+      if (sub === "steer" && method === "POST") {
+        const b = await readBody(req);
+        const text = String(b.text || b.instruction || "").trim();
+        if (!text) return json(res, 400, { error: "instruction text is required" });
+        const evs = buildEvents(id);
+        evs.push({
+          run_id: id,
+          seq: (evs[evs.length - 1]?.seq || 0) + 1,
+          created_at: now(),
+          kind: "note",
+          text: `[Steer] ${text}`,
+        });
+        auditLog.unshift({
+          id: auditLog.length + 1,
+          ts: now(),
+          actor: "admin",
+          action: "run.steer",
+          target: id,
+          detail: text,
+        });
+        return json(res, 200, { ok: true, at: now() });
       }
       if (sub === "extend" && method === "POST") {
         const b = await readBody(req);
@@ -1506,8 +1728,17 @@ async function handleApi(req, res, url) {
   if (p === "/settings" && method === "PUT") {
     const b = await readBody(req);
     // Simple sections: shallow merge over the current values.
-    for (const k of ["autoscale", "retention", "notify", "llm_pool", "defaults"]) {
+    for (const k of ["autoscale", "retention", "notify", "llm_pool", "defaults", "agents"]) {
       if (b[k]) settings[k] = { ...settings[k], ...b[k] };
+    }
+    if (b.agents) {
+      const ag = settings.agents;
+      if (ag.auto_approve_max_concurrent_runs < 1 || ag.auto_approve_max_concurrent_runs > 32) {
+        return json(res, 400, { error: "agents.auto_approve_max_concurrent_runs must be between 1 and 32" });
+      }
+      if (ag.daily_token_budget < 0 || ag.auto_approve_max_budget_tokens < 0) {
+        return json(res, 400, { error: "agents token budgets must be >= 0" });
+      }
     }
     // Secret-aware helper: a non-empty value stores the hint; "" (or "__clear__") clears;
     // "__keep__" (or "__masked__…") leaves the stored secret alone (mirrors ApplySecretSentinels).
@@ -1753,6 +1984,341 @@ async function handleApi(req, res, url) {
   if (p === "/system/queue") return json(res, 200, schedulerInfo());
   if (p === "/audit") return json(res, 200, { items: auditLog.slice(0, Number(q.get("limit") || 200)) });
   if (p === "/egress-events" && method === "DELETE") return json(res, 200, { deleted: 42 });
+
+  // --- chats / items / supervisor ---
+  if (p === "/chats" && method === "GET") {
+    return json(res, 200, { items: chats, home_chat_id: HOME_CHAT_ID });
+  }
+  if (p === "/chats" && method === "POST") {
+    const b = await readBody(req);
+    const title = String(b.title || "").trim() || "New chat";
+    const c = {
+      id: `chat_${chatSeq++}`,
+      kind: "chat",
+      title,
+      last_activity_at: now(),
+      created_at: now(),
+    };
+    chats.push(c);
+    chatMessages[c.id] = [];
+    return json(res, 201, c);
+  }
+  {
+    const m = p.match(/^\/chats\/([^/]+)(?:\/(messages|stream|reset))?$/);
+    if (m) {
+      const chatId = decodeURIComponent(m[1]);
+      const sub = m[2] || "";
+      const chat = chats.find((c) => c.id === chatId);
+      if (!chat) return json(res, 404, { error: "chat not found" });
+
+      if (!sub && method === "GET") {
+        const after = Number(q.get("after") || 0);
+        const limit = Number(q.get("limit") || 100);
+        const list = (chatMessages[chatId] || []).filter((msg) => msg.id > after).slice(-limit);
+        return json(res, 200, { chat, messages: list });
+      }
+
+      if (sub === "stream" && method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        if (!chatSubscribers.has(chatId)) chatSubscribers.set(chatId, new Set());
+        chatSubscribers.get(chatId).add(res);
+        res.write(`event: ready\ndata: ${JSON.stringify({ type: "ready", chat_id: chatId, at: now() })}\n\n`);
+        const timer = setInterval(() => {
+          try {
+            res.write(": keepalive\n\n");
+          } catch {
+            clearInterval(timer);
+          }
+        }, 15000);
+        req.on("close", () => {
+          clearInterval(timer);
+          chatSubscribers.get(chatId)?.delete(res);
+        });
+        return;
+      }
+
+      if (sub === "reset" && method === "POST") {
+        chat.closed_at = now();
+        const nc = {
+          id: `chat_${chatSeq++}`,
+          kind: "chat",
+          title: chat.title,
+          parent_id: chat.id,
+          last_activity_at: now(),
+          created_at: now(),
+        };
+        chats.push(nc);
+        chatMessages[nc.id] = [
+          {
+            id: chatMsgSeq++,
+            chat_id: nc.id,
+            role: "assistant",
+            author: "chat",
+            text: `Started a fresh segment continuing from ${chat.title}. Previous context has been summarized.`,
+            created_at: now(),
+          },
+        ];
+        return json(res, 200, nc);
+      }
+
+      if (sub === "messages" && method === "POST") {
+        const b = await readBody(req);
+        const text = String(b.text || "").trim();
+        if (!text) return json(res, 400, { error: "message text is required" });
+        if (chat.closed_at) return json(res, 400, { error: "chat is closed; start a new conversation" });
+
+        const turnId = `ct-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+        const userMsg = {
+          id: chatMsgSeq++,
+          chat_id: chatId,
+          turn_id: turnId,
+          role: "user",
+          author: "operator",
+          text,
+          created_at: now(),
+        };
+        if (!chatMessages[chatId]) chatMessages[chatId] = [];
+        chatMessages[chatId].push(userMsg);
+        chat.last_activity_at = now();
+        publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, message: userMsg });
+
+        // Extract domain-like target from user message or fallback to example.com.
+        const hostMatch = text.match(/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/);
+        const targetHost = hostMatch ? hostMatch[1] : "example.com";
+
+        setTimeout(() => {
+          publishChatEvent(chatId, { type: "turn_start", turn_id: turnId });
+          publishChatEvent(chatId, {
+            type: "chat_tool",
+            turn_id: turnId,
+            phase: "call",
+            name: "delegate_to_supervisor",
+            arguments: JSON.stringify({ instruction: text }),
+          });
+          setTimeout(() => {
+            publishChatEvent(chatId, {
+              type: "chat_tool",
+              turn_id: turnId,
+              phase: "result",
+              name: "delegate_to_supervisor",
+              is_error: false,
+              preview: '{"status":"queued_for_supervisor"}',
+            });
+            const chunks = [
+              "已理解你的需求，",
+              `正在将针对 \`${targetHost}\` 的测试任务`,
+              "转交主管 Agent 评估并调度执行，请稍候查看主管汇报。",
+            ];
+            chunks.forEach((delta, idx) => {
+              setTimeout(() => {
+                publishChatEvent(chatId, { type: "chat_delta", turn_id: turnId, delta });
+              }, idx * 80);
+            });
+            setTimeout(
+              () => {
+                const replyMsg = {
+                  id: chatMsgSeq++,
+                  chat_id: chatId,
+                  turn_id: turnId,
+                  role: "assistant",
+                  author: "chat",
+                  text: chunks.join(""),
+                  tool_calls: [{ name: "delegate_to_supervisor", arguments: JSON.stringify({ instruction: text }) }],
+                  created_at: now(),
+                };
+                chatMessages[chatId].push(replyMsg);
+                chat.last_activity_at = now();
+                publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, message: replyMsg });
+              },
+              chunks.length * 80 + 60,
+            );
+          }, 120);
+        }, 250);
+
+        setTimeout(() => {
+          const newRun = createMockRun({ target: targetHost, objective: text }, "supervisor");
+          const supMsg = {
+            id: chatMsgSeq++,
+            chat_id: chatId,
+            role: "assistant",
+            author: "supervisor",
+            text: `主管已接管：为你创建了 run \`${newRun.id}\`（#${newRun.run_seq}，目标 \`${newRun.target}\`），正在队列中准备执行。`,
+            created_at: now(),
+          };
+          chatMessages[chatId].push(supMsg);
+          chat.last_activity_at = now();
+          supervisorState.turns_total++;
+          supervisorState.last_turn_at = now();
+          supervisorState.last_summary = `Launched run #${newRun.run_seq} for ${newRun.target}`;
+          supervisorState.recent_decisions.unshift(`Launched run #${newRun.run_seq} for ${newRun.target}`);
+          publishChatEvent(chatId, { type: "chat_message", message: supMsg });
+        }, 1100);
+
+        return json(res, 202, { turn_id: turnId, chat_id: chatId, status: "accepted" });
+      }
+    }
+  }
+
+  if (p === "/items" && method === "GET") {
+    const st = q.get("status") || "";
+    let list = agentItems;
+    if (st === "open") {
+      list = agentItems.filter((it) => !["done", "canceled"].includes(it.status));
+    } else if (st && st !== "all") {
+      list = agentItems.filter((it) => it.status === st);
+    }
+    return json(res, 200, { items: list });
+  }
+  if (p === "/items" && method === "POST") {
+    const b = await readBody(req);
+    const title = String(b.title || "").trim();
+    if (!title) return json(res, 400, { error: "title is required" });
+    const num = itemSeq++;
+    const it = {
+      id: `item_${num}`,
+      number: num,
+      chat_id: b.chat_id || HOME_CHAT_ID,
+      title,
+      done_means: b.done_means || "",
+      status: "planned",
+      kind: "goal",
+      question: { text: "" },
+      links: [],
+      origin: "operator",
+      note: "",
+      version: 1,
+      last_activity_at: now(),
+      created_at: now(),
+    };
+    agentItems.unshift(it);
+    itemEvents[it.id] = [{ id: Date.now(), kind: "created", actor: "admin", body: title, created_at: now() }];
+    publishChatEvent(it.chat_id, { type: "item_updated", item: it });
+    return json(res, 201, it);
+  }
+  {
+    const m = p.match(/^\/items\/([^/]+)(?:\/(answer|status))?$/);
+    if (m) {
+      const ref = decodeURIComponent(m[1]);
+      const sub = m[2] || "";
+      const it = findItemByRef(ref);
+      if (!it) return json(res, 404, { error: "item not found" });
+
+      if (!sub && method === "GET") {
+        return json(res, 200, { item: it, events: itemEvents[it.id] || [] });
+      }
+
+      if (sub === "answer" && method === "POST") {
+        if (it.status !== "needs_you") {
+          return json(res, 400, { error: `item #${it.number} is not awaiting approval (status=${it.status})` });
+        }
+        const b = await readBody(req);
+        const approve = b.approve !== false;
+        const answerText = String(b.answer || (approve ? "Approved" : "Rejected"));
+        it.question = { ...it.question, answer: answerText, answered_by: "admin" };
+        it.version++;
+        it.last_activity_at = now();
+        it.closed_at = now();
+
+        let supText = "";
+        if (approve && it.question.action === "launch_run") {
+          const payload = it.action_payload || { target: "approved-target.example", objective: it.title };
+          const nr = createMockRun(payload, "supervisor", it.id);
+          it.links = [...new Set([...(it.links || []), `run:${nr.id}`])];
+          it.status = "done";
+          supText = `已收到审批（Item #${it.number}：${answerText}），主管已启动 run \`${nr.id}\`（#${nr.run_seq}，目标 \`${nr.target}\`）。`;
+        } else if (approve) {
+          it.status = "done";
+          supText = `已收到决策回复（Item #${it.number}：${answerText}），主管将继续推进。`;
+        } else {
+          it.status = "canceled";
+          supText = `审批已拒绝（Item #${it.number}：${answerText}），主管已取消该待办动作。`;
+        }
+
+        if (!itemEvents[it.id]) itemEvents[it.id] = [];
+        itemEvents[it.id].push({
+          id: Date.now(),
+          kind: approve ? "approved" : "rejected",
+          actor: "admin",
+          body: answerText,
+          created_at: now(),
+        });
+
+        const cid = it.chat_id || HOME_CHAT_ID;
+        const supMsg = {
+          id: chatMsgSeq++,
+          chat_id: cid,
+          role: "assistant",
+          author: "supervisor",
+          text: supText,
+          created_at: now(),
+        };
+        if (!chatMessages[cid]) chatMessages[cid] = [];
+        chatMessages[cid].push(supMsg);
+        publishChatEvent(cid, { type: "item_updated", item: it });
+        publishChatEvent(cid, { type: "chat_message", message: supMsg });
+        return json(res, 200, it);
+      }
+
+      if (sub === "status" && method === "POST") {
+        const b = await readBody(req);
+        const st = String(b.status || "").trim();
+        if (!st) return json(res, 400, { error: "status is required" });
+        if (st === "needs_you") return json(res, 400, { error: "status needs_you can only be set by supervisor" });
+        it.status = st;
+        if (b.note !== undefined) it.note = String(b.note);
+        it.version++;
+        it.last_activity_at = now();
+        if (st === "done" || st === "canceled") it.closed_at = now();
+        publishChatEvent(it.chat_id || HOME_CHAT_ID, { type: "item_updated", item: it });
+        return json(res, 200, it);
+      }
+    }
+  }
+
+  if (p === "/supervisor" && method === "GET") {
+    return json(res, 200, {
+      supervisor: supervisorState,
+      recent_wakeups: supervisorWakeups.slice(0, 10),
+      settings: settings.agents,
+    });
+  }
+  if (p === "/supervisor/instruct" && method === "POST") {
+    const b = await readBody(req);
+    const text = String(b.text || "").trim();
+    if (!text) return json(res, 400, { error: "text is required" });
+    const wid = wakeupSeq++;
+    supervisorWakeups.unshift({
+      id: wid,
+      kind: "operator_instruction",
+      status: "queued",
+      created_at: now(),
+      payload: { text, run_ids: b.run_ids || [] },
+    });
+    supervisorState.state = "thinking";
+    supervisorState.pending_wakeups++;
+    setTimeout(() => {
+      supervisorState.state = "idle";
+      supervisorState.pending_wakeups = Math.max(0, supervisorState.pending_wakeups - 1);
+      supervisorState.turns_total++;
+      supervisorState.last_turn_at = now();
+      supervisorState.last_summary = `Processed direct instruction: ${text.slice(0, 80)}`;
+      const msg = {
+        id: chatMsgSeq++,
+        chat_id: HOME_CHAT_ID,
+        role: "assistant",
+        author: "supervisor",
+        text: `主管已收到直接指令（wakeup #${wid}）：${text}`,
+        created_at: now(),
+      };
+      chatMessages[HOME_CHAT_ID].push(msg);
+      publishChatEvent(HOME_CHAT_ID, { type: "chat_message", message: msg });
+    }, 500);
+    return json(res, 202, { wakeup_id: wid, status: "queued" });
+  }
 
   // legacy aliases
   if (p === "/models" && method === "GET")

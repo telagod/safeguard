@@ -18,7 +18,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseListInput } from "@/lib/time";
-import type { CreateRunInput, DefaultsSettings, LLMProfile, Run } from "@/lib/types";
+import {
+  type CreateRunInput,
+  type DefaultsSettings,
+  isDelegatedRunResult,
+  type LLMProfile,
+  type Run,
+} from "@/lib/types";
 
 export function NewRunSheet({
   open,
@@ -115,9 +121,16 @@ export function NewRunSheet({
     setSubmitting(true);
     setError("");
     try {
-      const run = await api.createRun(input);
-      toast.success(t("Run started for {target}", { target: run.target }));
-      onCreated?.(run);
+      const res = await api.createRun(input);
+      if (isDelegatedRunResult(res)) {
+        toast.info(res.message || t("Delegated to supervisor for review"));
+        resetForm();
+        onOpenChange(false);
+        router.push("/chat");
+        return;
+      }
+      toast.success(t("Run started for {target}", { target: res.target }));
+      onCreated?.(res);
       resetForm();
       onOpenChange(false);
     } catch (err) {
