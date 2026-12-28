@@ -167,7 +167,7 @@ func TestOrchRejectsFakeDoneUntilVerifiedLoot(t *testing.T) {
 		c.MaxRounds = 40
 		c.DisableInitPass = true // seed only our main hypothesis so sequence is deterministic
 	})
-	o.scope.AllowPublicEgress = true
+	o.UpdateScope(o.currentScope().Domains, o.currentScope().CIDRs, true)
 	rep, err := o.Run(context.Background())
 	if err != nil {
 		t.Fatal(err)

@@ -297,7 +297,11 @@ func (s *Server) handleRunReport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "run not found")
 		return
 	}
-	loot, _ := s.Store.ListLoot(r.Context(), id)
+	loot, lerr := s.Store.ListLoot(r.Context(), id)
+	if lerr != nil {
+		writeErr(w, 503, "loot 数据不可用："+lerr.Error())
+		return
+	}
 	var verified, excluded []orch.Verdict
 	for _, l := range loot {
 		v := orch.Verdict{

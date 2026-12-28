@@ -451,12 +451,25 @@ func (m *Manager) execute(runID string) {
 	case stopReason == "cancelled":
 		finalStatus = store.RunStatusStopped
 		errMsg = "用户手动停止"
+	case stopReason == "timeout":
+		// Wall-clock budget expiry is not a successful completion: keep it
+		// distinct so operators see the run did not finish its work.
+		finalStatus = store.RunStatusStopped
+		errMsg = "运行超时（达到 MaxDuration 上限）"
+	case stopReason == "token_budget_exhausted":
+		finalStatus = store.RunStatusStopped
+		errMsg = "Token 预算耗尽"
+	case stopReason == "max_rounds":
+		finalStatus = store.RunStatusStopped
+		errMsg = "达到最大轮数上限"
 	case strings.HasPrefix(stopReason, "error:") || strings.HasPrefix(stopReason, "backend_init_error:"):
 		finalStatus = store.RunStatusError
 		errMsg = stopReason
 	}
 	summary := rep.SummaryLine
-	_ = m.store.FinishRun(context.Background(), r.ID, finalStatus, stopReason, summary, errMsg, rep.Rounds, rep.Restarts, rep.TokensUsed)
+	if ferr := m.store.FinishRun(context.Background(), r.ID, finalStatus, stopReason, summary, errMsg, rep.Rounds, rep.Restarts, rep.TokensUsed); ferr != nil {
+		m.emitEvent(r.ID, &store.Event{Kind: "error", Text: "终态写库失败：" + ferr.Error(), Data: map[string]any{"status": finalStatus, "stop_reason": stopReason}})
+	}
 	m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "任务结束：" + summary, Data: map[string]any{"status": finalStatus, "summary": summary, "stop_reason": stopReason}})
 }
 

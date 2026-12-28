@@ -1,6 +1,7 @@
 package orch
 
 import (
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,9 +209,13 @@ func statusLabel(s VerdictStatus) string {
 
 // SummaryLine formats the one-line bottom-line summary.
 func SummaryLine(r Report) string {
-	return "本次确认 " + stringsItoa(len(r.Verified)) + " 条战果，排除/封存 " +
+	line := "本次确认 " + stringsItoa(len(r.Verified)) + " 条战果，排除/封存 " +
 		stringsItoa(len(r.Excluded)) + " 条线索，共跑 " + stringsItoa(r.Rounds) +
 		" 轮，全程 " + stringsItoa(r.Interventions) + " 次人工介入。"
+	if strings.TrimSpace(r.StopReason) != "" && !r.Done {
+		line += " 停止原因：" + r.StopReason + "。"
+	}
+	return line
 }
 
 func nonEmpty(s, def string) string {
@@ -224,3 +229,17 @@ func nonEmpty(s, def string) string {
 func stringsItoa(n int) string { return strconv.Itoa(n) }
 
 func minPlainRunes() int { return 10 }
+
+// writePrivateFile writes an owner-only (0600) file with an atomic rename so
+// report/leads files never inherit world-readable permissions.
+func writePrivateFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}

@@ -61,7 +61,7 @@ type agentRoundStats struct {
 //     explicit VERDICT:, context-token hot handoff, compaction handoff, stall/idle limit,
 //     or budget exhaustion.
 func (o *Orch) runPrimary(ctx context.Context) primaryResult {
-	res := primaryResult{StopReason: "completed"}
+	res := primaryResult{StopReason: "completed", Rounds: o.resumeRound}
 	sandboxWorkdir := path.Join(o.backend.Root(), "work")
 	if err := o.backend.EnsureDir(ctx, sandboxWorkdir); err != nil {
 		res.StopReason = "backend_init_error: " + err.Error()
@@ -299,9 +299,10 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 
 		afterSeq := processedSeq
 		o.collectLedgerItems(sess, afterSeq)
+		claimCursor := afterSeq
+		o.verifyModelClaimsInSegment(ctx, sess, &claimCursor, nil)
 		processedSeq = maxAssistantSeq(sess)
 		o.autoHarvestCredentials(ctx, sess, afterSeq)
-		o.verifyModelClaimsInSegment(ctx, sess, &processedSeq, nil)
 
 		if ctx.Err() != nil {
 			return
@@ -420,6 +421,9 @@ func (o *Orch) runAttackSegment(
 	}()
 
 	prompt := o.hypothesisPrompt(hyp, attemptNo)
+	if notes := o.drainForkNotes(""); notes != "" {
+		prompt += "\n\n【宿主侦察支线结果汇总】\n" + notes
+	}
 	modelRetries := 0
 	idleTextCount := 0
 	seenOutputHash := map[string]bool{}
@@ -625,9 +629,15 @@ func (o *Orch) buildAgentForSession(ctx context.Context, sess *session.Session, 
 	return o.buildAgentWithFlag(ctx, sess, compactions, live, preStepStop)
 }
 
+func (o *Orch) addUsage(u llm.Usage) {
+	if u.InputTokens > 0 || u.OutputTokens > 0 {
+		o.addTokens(u.InputTokens, u.OutputTokens)
+	}
+}
+
 func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, label string, compactions *atomic.Int32, liveInput *atomic.Int64, preStepStop func() bool) *kagent.Agent {
 	reg, _ := buildSessionTools(o.backend, sess.CWD(), 300*time.Second, 16000)
-	compact := BuildSecurityCompactor(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget)
+	compact := BuildSecurityCompactorWithUsage(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget, o.addUsage)
 	ag, _ := kagent.New(kagent.Options{
 		SystemPrompt:          o.cfg.Persona,
 		Model:                 o.cfg.Model,
@@ -660,7 +670,7 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 
 func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, compactions *int, liveInput *atomic.Int64, preStepStop func() bool) *kagent.Agent {
 	reg, _ := buildSessionTools(o.backend, sess.CWD(), 300*time.Second, 16000)
-	compact := BuildSecurityCompactor(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget)
+	compact := BuildSecurityCompactorWithUsage(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget, o.addUsage)
 	stepCounter := 0
 	ag, _ := kagent.New(kagent.Options{
 		SystemPrompt:          o.cfg.Persona,
@@ -907,6 +917,7 @@ func (o *Orch) generateHandoffSummary(ctx context.Context, sess *session.Session
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var summaryText string
+	var usageReported bool
 	for ev, err := range o.cfg.Provider.Stream(cctx, llm.Request{
 		Model:     o.cfg.Model,
 		System:    "You write precise, verbatim-preserving technical handoffs for security operators. Never drop exact payloads or tokens.",
@@ -916,8 +927,16 @@ func (o *Orch) generateHandoffSummary(ctx context.Context, sess *session.Session
 		if err != nil {
 			break
 		}
+		if ev.Kind == llm.EventUsage && ev.Usage != nil && !usageReported {
+			o.addUsage(*ev.Usage)
+			usageReported = true
+		}
 		if ev.Kind == llm.EventStop {
 			summaryText = ev.Message.Text()
+			if ev.Usage != nil && !usageReported {
+				o.addUsage(*ev.Usage)
+				usageReported = true
+			}
 		}
 	}
 	if strings.TrimSpace(summaryText) == "" {
@@ -987,8 +1006,9 @@ func (o *Orch) initialPrompt() string {
 	if strings.TrimSpace(p) == "" {
 		p = "对授权目标进行深度安全测试，找出能产生真实影响的漏洞（未授权数据访问、RCE、认证绕过、可花费的大模型 API Key 等）。"
 	}
-	doms := strings.Join(o.scope.Domains, ", ")
-	cidrs := strings.Join(o.scope.CIDRs, ", ")
+	sc := o.currentScope()
+	doms := strings.Join(sc.Domains, ", ")
+	cidrs := strings.Join(sc.CIDRs, ", ")
 	scopeDesc := doms
 	if cidrs != "" {
 		if scopeDesc != "" {
@@ -1065,7 +1085,7 @@ func (o *Orch) collectLedgerItems(sess *session.Session, afterSeq int64) {
 }
 
 func (o *Orch) briefAllowsHypTarget(target string) bool {
-	sc := o.scope
+	sc := o.currentScope()
 	if sc.AllowPublicEgress {
 		return true
 	}
@@ -1131,11 +1151,13 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 			}
 		}
 		out = append(out, vd)
+	}
+	o.mu.Unlock()
+	for _, vd := range out {
 		if o.cfg.OnVerdict != nil {
 			o.cfg.OnVerdict(vd)
 		}
 	}
-	o.mu.Unlock()
 	_, _ = o.journal.Append(JVerdict, verdictJournalData{Key: outKey(out), Verdicts: out})
 	return out
 }

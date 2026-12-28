@@ -232,9 +232,9 @@ func (d *DefaultCredentialVerifier) VerifyCredential(ctx context.Context, c Cand
 type VerifierConfig struct {
 	Backend *Backend
 	Scope   ScopePolicy
-	// ScopeRef, when non-nil, is read live instead of Scope (keeps verifier in
-	// sync if the host mutates Orch scope before/during a run).
-	ScopeRef    *ScopePolicy
+	// ScopeFn, when non-nil, is read live instead of Scope (keeps verifier in
+	// sync if the host mutates Orch scope before/during a run, without a data race).
+	ScopeFn     func() ScopePolicy
 	Credentials CredentialVerifier
 	// ReplayTimeoutMS bounds each non-credential replay command (default 45s).
 	ReplayTimeoutMS int
@@ -592,7 +592,12 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 		}
 		bOut, bExit, bTimed := v.runReplay(ctx, bAbs, "", bWd)
 		vd.PoCEvidence = vd.PoCEvidence + "\n\n" + formatReplayEvidence("baseline: "+bAbs, "", bOut, bExit, bTimed)
-		if !bTimed && strings.Contains(bOut, marker) {
+		if bTimed {
+			vd.Status = VerdictUnverified
+			vd.Reason = "基线对照脚本重放超时，无法确认与攻击结果的差异（请确保 baseline 能非交互快速完成）"
+			return vd
+		}
+		if strings.Contains(bOut, marker) {
 			vd.Status = VerdictRejected
 			vd.Reason = "基线对照请求（不带攻击载荷/凭据）也得到了相同特征标记，说明这是公开可访问数据，非漏洞"
 			return vd
@@ -1296,8 +1301,8 @@ func (v *HostVerifier) VerifyDiscoveredCredential(ctx context.Context, d Discove
 // --- Scope & marker helpers ---
 
 func (v *HostVerifier) currentScope() ScopePolicy {
-	if v.cfg.ScopeRef != nil {
-		return *v.cfg.ScopeRef
+	if v.cfg.ScopeFn != nil {
+		return v.cfg.ScopeFn()
 	}
 	return v.cfg.Scope
 }

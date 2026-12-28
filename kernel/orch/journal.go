@@ -53,14 +53,16 @@ func OpenJournal(path string) (*Journal, error) {
 		return nil, err
 	}
 	j := &Journal{path: path, f: f}
-	raw, err := io.ReadAll(f)
+	raw0, err := io.ReadAll(f)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	validLen := 0
+	corruptAt := -1
 	var maxSeq int64
 	openRounds := map[int]bool{}
+	raw := raw0
 	for len(raw) > 0 {
 		idx := bytes.IndexByte(raw, '\n')
 		if idx < 0 {
@@ -75,8 +77,9 @@ func OpenJournal(path string) (*Journal, error) {
 		}
 		var ev JournalEvent
 		if err := json.Unmarshal(line, &ev); err != nil {
-			// Corrupt complete line: roll back validLen and truncate everything
-			// from this line onward (same treatment as a torn tail).
+			// Corrupt complete line: preserve the original journal first, then
+			// truncate from this line onward so subsequent appends stay aligned.
+			corruptAt = validLen - idx - 1
 			validLen -= idx + 1
 			break
 		}
@@ -95,6 +98,11 @@ func OpenJournal(path string) (*Journal, error) {
 				delete(openRounds, rd.Round)
 			}
 		}
+	}
+	if corruptAt >= 0 {
+		// Preserve the full original (pre-truncation) journal for manual
+		// inspection before overwriting it below.
+		_ = os.WriteFile(path+".corrupt.bak", raw0, 0o600)
 	}
 	if fi, err := f.Stat(); err == nil && fi.Size() != int64(validLen) {
 		if err := f.Truncate(int64(validLen)); err != nil {

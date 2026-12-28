@@ -137,12 +137,12 @@ type Orch struct {
 	verifier *HostVerifier
 	ledger   *Ledger
 	scope    ScopePolicy
+	scopeMu  sync.RWMutex
 
 	mu              sync.Mutex
 	verdicts        map[string]Verdict // merged by dedup key
 	seenAutoSecrets map[string]bool
 	hasExpansionRun bool
-	repeatHist      map[string]int // last-N window command repetition tracking
 	lastCommand     string
 	repeatCount     int
 
@@ -154,11 +154,13 @@ type Orch struct {
 	shuttingDown bool
 	runCtx       context.Context
 
-	compactions            int
-	recentSigs             []string
-	closeOnce              sync.Once
-	restartCountOnOverflow int
-	tokensUsed             int64
+	recentSigs []string
+	closeOnce  sync.Once
+	tokensUsed int64
+
+	// resumeRound is the highest round number seen in a replayed journal so a
+	// restarted run keeps its MaxRounds budget instead of resetting to zero.
+	resumeRound int
 }
 
 // New constructs an Orch. It creates WorkDir and opens (or resumes) run.jsonl.
@@ -241,7 +243,7 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 	o.verifier = cfg.Verifier
 	if o.verifier == nil {
 		o.verifier = NewHostVerifier(VerifierConfig{
-			Backend: o.backend, ScopeRef: &o.scope, Credentials: cfg.CredentialVerifier,
+			Backend: o.backend, ScopeFn: o.currentScope, Credentials: cfg.CredentialVerifier,
 		})
 	}
 	ledger, lerr := LoadOrCreateLedger(cfg.WorkDir)
@@ -290,7 +292,10 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 			_, _ = o.journal.Append(JRoundInterrupted, map[string]any{"round": r, "reason": "process restarted"})
 		}
 	}
-	_ = maxRound
+	o.resumeRound = maxRound
+	// A hypothesis left "active" by a crashed session would otherwise never be
+	// selected by NextOpen (which only picks "open"); put it back in the queue.
+	o.ledger.ReopenActive()
 	_, _ = o.journal.Append(JRunStart, map[string]any{"target": brief.Target, "domains": doms, "allow_public_egress": allowPub})
 	return o, nil
 }
@@ -462,8 +467,8 @@ func (o *Orch) Run(ctx context.Context) (Report, error) {
 	}
 	rep.SummaryLine = SummaryLine(rep)
 	md, leads := Render(rep)
-	_ = os.WriteFile(filepath.Join(o.cfg.WorkDir, "report.md"), []byte(md), 0o644)
-	_ = os.WriteFile(filepath.Join(o.cfg.WorkDir, "open_leads.md"), []byte(leads), 0o644)
+	_ = writePrivateFile(filepath.Join(o.cfg.WorkDir, "report.md"), []byte(md))
+	_ = writePrivateFile(filepath.Join(o.cfg.WorkDir, "open_leads.md"), []byte(leads))
 	_, _ = o.journal.Append(JRunEnd, map[string]any{
 		"done": res.Done, "stop_reason": res.StopReason, "rounds": res.Rounds,
 		"verified_count": len(verified), "excluded_count": len(excluded),
@@ -637,10 +642,17 @@ func containsStr(list []string, s string) bool {
 // UpdateScope updates both the execution Backend network scope and the host
 // Verifier scope check. Called on explicit operator scope additions.
 func (o *Orch) UpdateScope(domains, cidrs []string, allowPublic bool) {
-	o.mu.Lock()
+	o.scopeMu.Lock()
 	o.scope = ScopePolicy{Domains: append([]string(nil), domains...), CIDRs: append([]string(nil), cidrs...), AllowPublicEgress: allowPublic}
-	o.mu.Unlock()
+	o.scopeMu.Unlock()
 	if o.backend != nil {
 		o.backend.UpdateScope(domains, cidrs, allowPublic)
 	}
+}
+
+// currentScope returns a snapshot of the active scope policy.
+func (o *Orch) currentScope() ScopePolicy {
+	o.scopeMu.RLock()
+	defer o.scopeMu.RUnlock()
+	return o.scope
 }

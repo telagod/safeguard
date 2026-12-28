@@ -57,13 +57,12 @@ type Backend struct {
 	// verifier replays) must carry an IDENTICAL scope fingerprint so concurrent
 	// commands never race "cannot rotate an active worker policy" and always
 	// share one worker container. Only PolicyRevision may advance.
-	policyFrozen         bool
-	scopeDomains         []string
-	scopeCIDRs           []string
-	allowPublic          bool
-	denyRules            []prodsandbox.EgressDenyRule
-	policyRev            int64
-	scopeRefreshEachExec bool
+	policyFrozen bool
+	scopeDomains []string
+	scopeCIDRs   []string
+	allowPublic  bool
+	denyRules    []prodsandbox.EgressDenyRule
+	policyRev    int64
 }
 
 // NewBackend builds a Backend. Exactly one of ProdClient, KernelClient, or Local
@@ -109,15 +108,6 @@ func (b *Backend) UpdateScope(domains, cidrs []string, allowPublic bool) {
 	b.scopeCIDRs = append([]string(nil), cidrs...)
 	b.allowPublic = allowPublic
 	b.policyFrozen = true
-}
-
-// SetAllowScopeRefresh makes DynamicPolicy re-read scope on every Exec (when
-// policyFingerprint must track operator scope edits). Default is false to keep
-// one frozen scope across main + forks.
-func (b *Backend) SetScopeRefreshEachExec(enabled bool) {
-	b.mu.Lock()
-	b.scopeRefreshEachExec = enabled
-	b.mu.Unlock()
 }
 
 // Root returns the container run root directory (or local root in local mode).
@@ -255,7 +245,7 @@ func (b *Backend) rawExec(ctx context.Context, req ExecRequest, bootstrapping bo
 	// observe mixed domain/slice snapshots; only Exec network calls run outside.
 	b.mu.Lock()
 	rev := b.cfg.PolicyRevision
-	if b.cfg.DynamicPolicy != nil && (!b.policyFrozen || !bootstrapping || b.scopeRefreshEachExec) {
+	if b.cfg.DynamicPolicy != nil && (!b.policyFrozen || !bootstrapping) {
 		r, dom, cid, ap, dn, err := b.cfg.DynamicPolicy(ctx)
 		if err != nil {
 			b.mu.Unlock()
@@ -264,9 +254,9 @@ func (b *Backend) rawExec(ctx context.Context, req ExecRequest, bootstrapping bo
 		if r > 0 {
 			rev = r
 		}
-		if !b.policyFrozen || (b.scopeRefreshEachExec && !bootstrapping) {
-			// Refresh scope from authority. When scopeRefreshEachExec is enabled the
-			// caller (manager) guarantees only operator-approved scope changes occur.
+		if !b.policyFrozen {
+			// Freeze scope from authority on the first command; parallel callers
+			// must share one fingerprint so the runner keeps one worker container.
 			b.freezeScopeLocked(dom, cid, ap, dn)
 		}
 	} else if !b.policyFrozen {

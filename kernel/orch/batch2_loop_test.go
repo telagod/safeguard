@@ -315,8 +315,7 @@ func TestContextBudgetTriggersHotHandoffAndPreservesChain(t *testing.T) {
 		c.MaxHypothesisAttempts = 4
 		c.MaxRounds = 40
 	})
-	o.scope.AllowPublicEgress = true
-	o.verifier.cfg.Scope.AllowPublicEgress = true
+	o.UpdateScope(o.currentScope().Domains, o.currentScope().CIDRs, true)
 
 	rep, err := o.Run(context.Background())
 	_ = os.Remove(mustAbsScript(ts))

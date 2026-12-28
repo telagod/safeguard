@@ -60,6 +60,8 @@ type LedgerData struct {
 }
 
 // LoadOrCreateLedger opens or creates a ledger file under workDir.
+// A corrupt existing ledger is preserved as ledger.json.corrupt.bak before a
+// fresh ledger is created, so recovery never silently destroys prior leads.
 func LoadOrCreateLedger(workDir string) (*Ledger, error) {
 	l := &Ledger{path: filepath.Join(workDir, "ledger.json")}
 	b, err := os.ReadFile(l.path)
@@ -67,6 +69,8 @@ func LoadOrCreateLedger(workDir string) (*Ledger, error) {
 		if uerr := json.Unmarshal(b, &l.data); uerr == nil {
 			return l, nil
 		}
+		// Corrupt file: keep a backup copy for manual inspection.
+		_ = os.WriteFile(l.path+".corrupt.bak", b, 0o600)
 	}
 	l.data.Hypotheses = nil
 	if err := l.saveLocked(); err != nil {
@@ -176,6 +180,25 @@ func classifyKindFromText(s string) string {
 	default:
 		return "info"
 	}
+}
+
+// ReopenActive returns hypotheses left "active" by a crashed session back to
+// "open" so the scheduler can pick them up again after a restart.
+func (l *Ledger) ReopenActive() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, h := range l.data.Hypotheses {
+		if h.Status == HypActive {
+			h.Status = HypOpen
+			h.UpdatedAt = time.Now().UTC()
+			n++
+		}
+	}
+	if n > 0 {
+		_ = l.saveLocked()
+	}
+	return n
 }
 
 // NextOpen selects the highest-priority open hypothesis. Among equal priority

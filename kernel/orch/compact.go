@@ -50,16 +50,26 @@ const checkpointCloseTag = "</conversation-checkpoint>"
 //   - rolling update of previous checkpoint (Dead Ends & credentials survive multiple compactions)
 //   - deterministic raw fallback summary if the LLM summary call fails (never silently gives up)
 func BuildSecurityCompactor(prov llm.Provider, model string, contextTokenBudget int) func(ctx context.Context, sess *session.Session, model string) (bool, error) {
+	return BuildSecurityCompactorWithUsage(prov, model, contextTokenBudget, nil)
+}
+
+// BuildSecurityCompactorWithUsage is BuildSecurityCompactor that also reports
+// token usage of the auxiliary summary LLM call via onUsage (optional).
+func BuildSecurityCompactorWithUsage(prov llm.Provider, model string, contextTokenBudget int, onUsage func(llm.Usage)) func(ctx context.Context, sess *session.Session, model string) (bool, error) {
 	keepTokens := contextTokenBudget / 3
 	if keepTokens < 120 {
 		keepTokens = 120
 	}
 	return func(ctx context.Context, sess *session.Session, _ string) (bool, error) {
-		return compactSessionSurface(ctx, prov, model, sess, keepTokens)
+		return compactSessionSurfaceWithUsage(ctx, prov, model, sess, keepTokens, onUsage)
 	}
 }
 
 func compactSessionSurface(ctx context.Context, prov llm.Provider, model string, sess *session.Session, keepTokens int) (bool, error) {
+	return compactSessionSurfaceWithUsage(ctx, prov, model, sess, keepTokens, nil)
+}
+
+func compactSessionSurfaceWithUsage(ctx context.Context, prov llm.Provider, model string, sess *session.Session, keepTokens int, onUsage func(llm.Usage)) (bool, error) {
 	nodes := sess.SurfaceNodes()
 	if len(nodes) < 8 {
 		return false, nil
@@ -196,7 +206,7 @@ func compactSessionSurface(ctx context.Context, prov llm.Provider, model string,
 	var summaryText string
 	var summaryOK bool
 	if prov != nil {
-		summaryText, summaryOK = runSecuritySummaryCall(ctx, prov, model, sb.String(), previousCheckpoint)
+		summaryText, summaryOK = runSecuritySummaryCallWithUsage(ctx, prov, model, sb.String(), previousCheckpoint, onUsage)
 	}
 	if !summaryOK || strings.TrimSpace(summaryText) == "" {
 		// Deterministic fallback: build checkpoint directly from raw command/output pairs
@@ -215,6 +225,10 @@ func compactSessionSurface(ctx context.Context, prov llm.Provider, model string,
 }
 
 func runSecuritySummaryCall(ctx context.Context, prov llm.Provider, model, serialized, previousCheckpoint string) (string, bool) {
+	return runSecuritySummaryCallWithUsage(ctx, prov, model, serialized, previousCheckpoint, nil)
+}
+
+func runSecuritySummaryCallWithUsage(ctx context.Context, prov llm.Provider, model, serialized, previousCheckpoint string, onUsage func(llm.Usage)) (string, bool) {
 	prompt := securitySummaryInstructions + "\n\n"
 	if strings.TrimSpace(previousCheckpoint) != "" {
 		prompt += "A previous checkpoint follows. UPDATE it — keep everything still true and useful (especially Dead Ends and Credentials), drop only stale superseded info, and merge in the new conversation below. Do not lose previous items merely because they are old.\n\n" +
@@ -233,6 +247,7 @@ func runSecuritySummaryCall(ctx context.Context, prov llm.Provider, model, seria
 	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var out string
+	var reported bool
 	for ev, err := range prov.Stream(cctx, llm.Request{
 		Model:     model,
 		System:    summarySystemPrompt,
@@ -242,8 +257,16 @@ func runSecuritySummaryCall(ctx context.Context, prov llm.Provider, model, seria
 		if err != nil {
 			return "", false
 		}
+		if ev.Kind == llm.EventUsage && ev.Usage != nil && onUsage != nil && !reported {
+			onUsage(*ev.Usage)
+			reported = true
+		}
 		if ev.Kind == llm.EventStop {
 			out = ev.Message.Text()
+			if ev.Usage != nil && onUsage != nil && !reported {
+				onUsage(*ev.Usage)
+				reported = true
+			}
 		}
 	}
 	return out, strings.TrimSpace(out) != ""
