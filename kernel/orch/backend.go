@@ -281,64 +281,50 @@ func (b *Backend) rawExec(ctx context.Context, req ExecRequest, bootstrapping bo
 	if rev <= 0 {
 		rev = 1 // non-strict clients ignore PolicyRevision; strict policy clients require >0
 	}
-	for attempt := 0; ; attempt++ {
-		var res *ExecResponse
-		var err error
-		if b.cfg.ProdClient != nil {
-			out, perr := b.cfg.ProdClient.Exec(ctx, b.cfg.TaskID, prodsandbox.ExecRequest{
-				RunDir:            b.cfg.RunDir,
-				PolicyRevision:    rev,
-				Argv:              req.Argv,
-				Workdir:           req.Workdir,
-				TimeoutMS:         timeoutMS,
-				Env:               req.Env,
-				ScopeDomains:      domains,
-				ScopeCIDRs:        cidrs,
-				AllowPublicEgress: allowPub,
-				DenyRules:         deny,
-			})
-			err = perr
+	var res *ExecResponse
+	var err error
+	if b.cfg.ProdClient != nil {
+		out, perr := b.cfg.ProdClient.Exec(ctx, b.cfg.TaskID, prodsandbox.ExecRequest{
+			RunDir:            b.cfg.RunDir,
+			PolicyRevision:    rev,
+			Argv:              req.Argv,
+			Workdir:           req.Workdir,
+			TimeoutMS:         timeoutMS,
+			Env:               req.Env,
+			ScopeDomains:      domains,
+			ScopeCIDRs:        cidrs,
+			AllowPublicEgress: allowPub,
+			DenyRules:         deny,
+		})
+		err = perr
+		res = &ExecResponse{
+			ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr,
+			Truncated: out.Truncated, TimedOut: out.TimedOut, DurationMS: out.DurationMS,
+		}
+	} else {
+		out, kerr := b.cfg.KernelClient.Exec(ctx, sandbox.ExecRequest{
+			RunDir:            b.cfg.RunDir,
+			Argv:              req.Argv,
+			Workdir:           req.Workdir,
+			TimeoutMS:         timeoutMS,
+			Env:               req.Env,
+			ScopeDomains:      domains,
+			ScopeCIDRs:        cidrs,
+			AllowPublicEgress: allowPub,
+		})
+		err = kerr
+		if out != nil {
 			res = &ExecResponse{
 				ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr,
 				Truncated: out.Truncated, TimedOut: out.TimedOut, DurationMS: out.DurationMS,
 			}
-		} else {
-			out, kerr := b.cfg.KernelClient.Exec(ctx, sandbox.ExecRequest{
-				RunDir:            b.cfg.RunDir,
-				Argv:              req.Argv,
-				Workdir:           req.Workdir,
-				TimeoutMS:         timeoutMS,
-				Env:               req.Env,
-				ScopeDomains:      domains,
-				ScopeCIDRs:        cidrs,
-				AllowPublicEgress: allowPub,
-			})
-			err = kerr
-			if out != nil {
-				res = &ExecResponse{
-					ExitCode: out.ExitCode, Stdout: out.Stdout, Stderr: out.Stderr,
-					Truncated: out.Truncated, TimedOut: out.TimedOut, DurationMS: out.DurationMS,
-				}
-			}
 		}
-		// A policy fence rejected the command before it ran; refresh revision and retry once.
-		if err != nil && attempt == 0 && ctx.Err() == nil && errors.Is(err, prodsandbox.ErrPolicyFenced) {
-			if b.cfg.DynamicPolicy != nil {
-				b.mu.Lock()
-				r, _, _, _, _, perr := b.cfg.DynamicPolicy(ctx)
-				if perr == nil && r > 0 {
-					rev = r
-					b.policyRev = r
-				}
-				b.mu.Unlock()
-				if perr != nil {
-					return nil, perr
-				}
-				continue
-			}
-		}
-		return res, err
 	}
+	// A heartbeat can be fenced after the command has already started.
+	if errors.Is(err, prodsandbox.ErrPolicyFenced) {
+		err = fmt.Errorf("execution result unknown (command may have already run and will not be resent automatically): %w", err)
+	}
+	return res, err
 }
 
 func (b *Backend) freezeScopeLocked(dom, cid []string, ap bool, dn []prodsandbox.EgressDenyRule) {

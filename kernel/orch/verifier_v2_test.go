@@ -226,29 +226,8 @@ func mustJSONString(v any) string {
 	return string(b)
 }
 
-// TestAutoHarvestCredentialsFindsLeakedKeyWithoutModelClaim verifies that a key
-// appearing in a bash output gets independently verified even when the model
-// never writes any CLAIM block.
 func TestAutoHarvestCredentialsFindsLeakedKeyWithoutModelClaim(t *testing.T) {
-	secret := "sk-liveLeaked1234567890abcdef"
-	prov := &scriptProvider{fn: func(call int, req llm.Request) (llm.Message, llm.StopReason, error) {
-		switch call {
-		case 1:
-			// Model cats a config file containing a leaked key, talks about something else, forgets to report the key!
-			return bashMsg("b1", "cat config.env"), llm.StopToolUse, nil
-		case 2:
-			// Model never mentions CLAIM, says something irrelevant
-			return textMsg("看起来数据库配置读到了，继续看别的端口。"), llm.StopEndTurn, nil
-		case 3:
-			return textMsg("DONE: 测完了"), llm.StopEndTurn, nil
-		default:
-			return textMsg("DONE: 完成"), llm.StopEndTurn, nil
-		}
-	}}
-	// Use a mock backend wrapper where cat config.env returns our leaked key in stdout
-	backend, _ := NewBackend(BackendConfig{Local: true})
-	_ = backend
-
+	secret := "sk-Qn3Zcb9pLG4vN1Kj7dF6YwB8ax2C0sRt"
 	credCalled := int32(0)
 	cred := &fakeCredVerifier{fn: func(c CandidateClaim) verifier.Outcome {
 		atomic.AddInt32(&credCalled, 1)
@@ -262,7 +241,6 @@ func TestAutoHarvestCredentialsFindsLeakedKeyWithoutModelClaim(t *testing.T) {
 		return verifier.Outcome{Matched: true, Verdict: verifier.VerdictRejected, Liveness: verifier.LivenessRevoked}
 	}}
 
-	// Test DiscoverSecrets + VerifyDiscoveredCredential directly on a constructed session log
 	work := t.TempDir()
 	sessPath := filepath.Join(work, "s.jsonl")
 	sess, _ := session.Create("t", work, sessPath)
@@ -272,31 +250,60 @@ func TestAutoHarvestCredentialsFindsLeakedKeyWithoutModelClaim(t *testing.T) {
 	}}, nil, 1, 1)
 	// Write ToolCallData trace so extractSessionBashPairs indexes it
 	_, _ = sess.Append(session.EventToolCall, session.ToolCallData{Turn: 1, Step: 1, CallID: "t1", Name: "bash", Arguments: `{"command":"curl -s https://target.example.com/.env"}`}, session.WithoutSurface(1, 1))
-	_, _ = sess.AppendToolResult(session.ToolResultPayload(llm.Block{Type: llm.BlockToolResult, ToolCallID: "t1", Content: "OPENAI_API_KEY=" + secret + "\nDB_PASS=hunter2"}), 1, 1)
+	_, _ = sess.AppendToolResult(session.ToolResultPayload(llm.Block{Type: llm.BlockToolResult, ToolCallID: "t1", Content: "OPENAI_API_KEY=" + secret}), 1, 1)
 	// Tool result must follow the ToolCallData seq; extractSessionBashPairs pairs ToolCallData with following tool/result.
 
-	disc := DiscoverSecrets(sess, 0)
-	foundSecret := false
-	for _, d := range disc {
-		if d.Secret == secret {
-			foundSecret = true
-		}
+	backend, err := NewBackend(BackendConfig{Local: true, RootDir: work})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !foundSecret {
-		t.Fatalf("DiscoverSecrets did not extract leaked key from bash output (got %+v)", disc)
-	}
-	ap := true
-	backend2, _ := NewBackend(BackendConfig{Local: true})
-	o, err := New(Config{WorkDir: filepath.Join(work, "orch"), Provider: prov, Model: "m", Backend: backend2, CredentialVerifier: cred, DisableForks: true}, Brief{Target: "target.example.com", AllowPublicEgress: &ap})
+	var callbacks []Verdict
+	o, err := New(Config{
+		WorkDir: filepath.Join(work, "orch"), Provider: &scriptProvider{}, Model: "m", Backend: backend,
+		CredentialVerifier: cred, OnVerdict: func(v Verdict) { callbacks = append(callbacks, v) },
+	}, Brief{Target: "target.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer o.Close()
-	vd := o.verifier.VerifyDiscoveredCredential(context.Background(), DiscoveredSecret{Secret: secret, SecretKind: "openai"})
-	if vd.Status != VerdictVerified {
-		t.Fatalf("VerifyDiscoveredCredential failed: %+v", vd)
+	ctx := context.Background()
+	got := o.autoHarvestCredentials(ctx, sess, 0)
+	again := o.autoHarvestCredentials(ctx, sess, 0)
+	if credCalled != 0 || len(got) != 1 || len(again) != 0 || len(callbacks) != 1 || len(o.verdicts) != 1 {
+		t.Fatalf("verifier calls=%d leads=%d duplicates=%d callbacks=%d stored=%d", credCalled, len(got), len(again), len(callbacks), len(o.verdicts))
 	}
-	if strings.Contains(vd.PoCEvidence, secret) {
-		t.Fatal("secret leaked in evidence!")
+	vd := got[0]
+	if vd.Status != VerdictUnverified || o.verdicts[vd.Key].Status != VerdictUnverified || callbacks[0].Key != vd.Key || !strings.HasSuffix(vd.Key, ":"+maskSecretHash(secret)) {
+		t.Fatal("expected one unverified lead keyed by credential hash")
+	}
+	_, leads := Render(Report{Excluded: got})
+	if !strings.Contains(leads, vd.Reason) || strings.Contains(leads+mustJSONString(got)+mustJSONString(callbacks)+mustJSONString(o.verdicts), secret) {
+		t.Fatal("missing or unredacted credential lead")
+	}
+	// Explicitly authorized verification remains available for a later CLAIM.
+	claim := map[string]string{"kind": "credential", "target": "openai", "provider": "openai", "secret": secret, "plain": "配置中出现了疑似泄露的凭据", "fix": "轮换凭据"}
+	_, err = sess.AppendAssistantMessage(textMsg("CLAIM: "+mustJSONString(claim)), nil, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cursor int64
+	o.verifyModelClaimsInSegment(ctx, sess, &cursor, nil)
+	if credCalled != 1 || len(o.verdicts) != 1 || o.verdicts[vd.Key].Status != VerdictVerified {
+		t.Errorf("explicit CLAIM did not upgrade the lead (key=%s calls=%d verdicts=%d)", vd.Key, credCalled, len(o.verdicts))
+	}
+}
+
+func TestCredentialClaimRequiresExplicitVerifier(t *testing.T) {
+	v := NewHostVerifier(VerifierConfig{})
+	claim := CandidateClaim{
+		Kind: ClaimCredential, Provider: "openai", Target: "openai", SecretKind: "openai",
+		Secret: "sk-Qn3Zcb9pLG4vN1Kj7dF6YwB8ax2C0sRt", Plain: "配置中出现了疑似泄露的凭据", Fix: "轮换凭据",
+	}
+	vd := v.VerifyAll(context.Background(), []CandidateClaim{claim}, nil)[0]
+	if vd.Status != VerdictUnverified || !strings.Contains(vd.Reason, "未启用") || v.cfg.Credentials != nil {
+		t.Fatal("credential verification should be disabled by default")
+	}
+	if !strings.Contains(vd.Reason, maskSecretHash(claim.Secret)) || strings.Contains(mustJSONString(vd), claim.Secret) {
+		t.Fatal("expected a redacted credential verdict")
 	}
 }

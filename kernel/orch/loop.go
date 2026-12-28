@@ -1006,7 +1006,7 @@ func (o *Orch) initialPrompt() string {
 func (o *Orch) initPassPrompt() string {
 	return `【当前阶段：初始化测绘与战线建账（暂不做长时间单点死磕）】
 你的任务是用有限轮次摸清目标的整体攻击面，并把值得深入挖掘的每一条战线写进账本交给后续的专攻会话去打。
-1. 快速识别开放端口/服务、Web 框架与技术栈、可访问的路由/接口/静态 JS、敏感路径（.env、.git、actuator、swagger 等）、公开泄露的凭据（看到 Key 不用手动测，宿主会自动独立验证）。
+1. 快速识别开放端口/服务、Web 框架与技术栈、可访问的路由/接口/静态 JS、敏感路径（.env、.git、actuator、swagger 等）、公开泄露的凭据（看到 Key 仍用 CLAIM 提交，不要在笔记或报告中写入原文。宿主默认只做脱敏疑似泄露记录，不会自动外呼验证）。
 2. 不要在一个难缠的点上反复试十几种 payload —— 把具体可疑点记录成 HYPOTHESIS，后面的专攻会话有充足预算深钻。
 3. 每发现一个具体值得挖的方向，输出一行：
 HYPOTHESIS: {"title":"具体假设标题","target":"host:port 或完整URL","kind":"unauth|idor|sqli|rce|ssrf|auth_bypass|credential|info","location":"路径或参数","note":"已观察到的现象和推荐的下一步测试方法"}
@@ -1120,6 +1120,16 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 			continue
 		}
 		o.verdicts[vd.Key] = vd
+		// An evaluated credential claim supersedes any earlier unverified
+		// auto-discovered lead for the same secret (the hash is independent
+		// of the provider label guessed by the scanner).
+		if h := credentialHashSuffix(vd.Key); h != "" && vd.Status != VerdictUnverified {
+			for k, old := range o.verdicts {
+				if k != vd.Key && credentialHashSuffix(k) == h && old.Status == VerdictUnverified {
+					delete(o.verdicts, k)
+				}
+			}
+		}
 		out = append(out, vd)
 		if o.cfg.OnVerdict != nil {
 			o.cfg.OnVerdict(vd)
@@ -1130,43 +1140,41 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 	return out
 }
 
-func (o *Orch) autoHarvestCredentials(ctx context.Context, sess *session.Session, afterSeq int64) []Verdict {
-	if o.verifier == nil {
-		return nil
-	}
-	disc := DiscoverSecrets(sess, afterSeq)
-	if len(disc) == 0 {
-		return nil
-	}
+func (o *Orch) autoHarvestCredentials(_ context.Context, sess *session.Session, afterSeq int64) []Verdict {
 	var out []Verdict
-	for _, d := range disc {
-		key := "cred-auto:" + maskSecretHash(d.Secret)
+	for _, d := range DiscoverSecrets(sess, afterSeq) {
+		vd := credentialLead(d.Provider, d.SecretKind, d.Secret, "宿主自动扫描发现疑似凭据")
 		o.mu.Lock()
-		if o.seenAutoSecrets == nil {
-			o.seenAutoSecrets = map[string]bool{}
-		}
-		already := o.seenAutoSecrets[key]
-		o.seenAutoSecrets[key] = true
-		o.mu.Unlock()
-		if already {
-			continue
-		}
-		vd := o.verifier.VerifyDiscoveredCredential(ctx, d)
-		o.mu.Lock()
-		if prev, ok := o.verdicts[vd.Key]; ok && prev.Status == VerdictVerified {
+		if o.seenAutoSecrets[vd.Key] || o.hasEvaluatedCredentialLocked(vd.Key) {
+			o.seenAutoSecrets[vd.Key] = true
 			o.mu.Unlock()
 			continue
 		}
+		o.seenAutoSecrets[vd.Key] = true
 		o.verdicts[vd.Key] = vd
 		o.mu.Unlock()
-		if vd.Status == VerdictVerified {
-			out = append(out, vd)
-			if o.cfg.OnVerdict != nil {
-				o.cfg.OnVerdict(vd)
-			}
+		out = append(out, vd)
+		if o.cfg.OnVerdict != nil {
+			o.cfg.OnVerdict(vd)
 		}
 	}
 	return out
+}
+
+// hasEvaluatedCredentialLocked reports whether a credential verdict for the
+// same secret hash already exists with an evaluated (non-unverified) status.
+// Caller must hold o.mu.
+func (o *Orch) hasEvaluatedCredentialLocked(key string) bool {
+	h := credentialHashSuffix(key)
+	if h == "" {
+		return false
+	}
+	for k, v := range o.verdicts {
+		if k != key && credentialHashSuffix(k) == h && v.Status != VerdictUnverified {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *Orch) sleepCtx(ctx context.Context, d time.Duration) bool {

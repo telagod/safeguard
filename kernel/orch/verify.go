@@ -247,8 +247,7 @@ type HostVerifier struct {
 	cfg VerifierConfig
 }
 
-// NewHostVerifier builds a Host Verifier. If cfg.Credentials is nil and credential
-// claims arrive, a DefaultCredentialVerifier is created lazily (and reused).
+// NewHostVerifier only enables external credential checks when explicitly configured.
 func NewHostVerifier(cfg VerifierConfig) *HostVerifier {
 	if cfg.ReplayTimeoutMS <= 0 {
 		cfg.ReplayTimeoutMS = 45_000
@@ -375,6 +374,18 @@ func (v *HostVerifier) verifyOne(ctx context.Context, c CandidateClaim, sess *se
 	return v.verifyVuln(ctx, c, vd, sess)
 }
 
+func credentialLead(provider, kind, secret, source string) Verdict {
+	provider = strings.ToLower(firstNonEmptyStr(redactSecret(provider, secret), "unknown"))
+	hash := maskSecretHash(secret)
+	return Verdict{
+		Key: "cred:" + provider + ":" + hash, Status: VerdictUnverified,
+		Target: provider, VulnClass: "credential",
+		Plain:  "疑似凭据泄露（仅脱敏记录，未向第三方服务发送候选值）",
+		Fix:    "核查泄露来源，确认后立即吊销并轮换凭据",
+		Reason: fmt.Sprintf("%s；未发起外部验证调用（provider=%s kind=%s hash=%s）", source, provider, redactSecret(kind, secret), hash),
+	}
+}
+
 func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, vd Verdict, sess *session.Session) Verdict {
 	secret := strings.TrimSpace(c.Secret)
 	if secret == "" {
@@ -415,8 +426,7 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 		return vd
 	}
 	if v.cfg.Credentials == nil {
-		d := NewDefaultCredentialVerifier(nil)
-		v.cfg.Credentials = d
+		return credentialLead(c.Provider, c.SecretKind, secret, "未启用外部凭据验证，仅记录脱敏疑似凭据")
 	}
 	out := v.cfg.Credentials.VerifyCredential(ctx, c)
 	finalProvider := firstNonEmptyStr(out.Provider, firstNonEmptyStr(c.Provider, "unknown"))
@@ -1084,6 +1094,20 @@ func maskSecretHash(secret string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// credentialHashSuffix extracts the secret-hash suffix from a credential dedup
+// key ("cred:<provider>:<hash>"). Returns "" for non-credential keys.
+func credentialHashSuffix(key string) string {
+	if !strings.HasPrefix(key, "cred:") {
+		return ""
+	}
+	rest := key[len("cred:"):]
+	i := strings.LastIndexByte(rest, ':')
+	if i < 0 || i+1 >= len(rest) {
+		return ""
+	}
+	return rest[i+1:]
+}
+
 func reasonLabel(reason, detail string) string {
 	labels := map[string]string{
 		verifier.QualificationReasonModelNotCallable:  "模型不可调用（真实模型调用失败）",
@@ -1222,10 +1246,11 @@ func (d *DefaultCredentialVerifier) probeChatModel(ctx context.Context, baseURL,
 	return false, fmt.Sprintf("chat/completions HTTP %d", resp.StatusCode)
 }
 
-// VerifyDiscoveredCredential verifies a host-harvested secret directly through
-// the production credential verifier (no model claim required). The resulting
-// Verdict is deterministic: qualified only if live + model callable + spend > $5.
+// VerifyDiscoveredCredential checks a candidate only with an explicitly configured verifier.
 func (v *HostVerifier) VerifyDiscoveredCredential(ctx context.Context, d DiscoveredSecret) Verdict {
+	if v.cfg.Credentials == nil {
+		return credentialLead(d.Provider, d.SecretKind, d.Secret, "未启用外部凭据验证，仅记录脱敏疑似凭据")
+	}
 	cls := verifier.ClassifySecret(d.Secret, d.SecretKind, d.BaseURL, d.OriginCmd)
 	provider := cls.Provider
 	if provider == "" {

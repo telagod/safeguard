@@ -136,6 +136,60 @@ func TestBackendProtocol3LeaseExec(t *testing.T) {
 	}
 }
 
+func TestBackendPolicyFenceNeverResends(t *testing.T) {
+	for name, fenceAt := range map[string]int32{"ensureDir": 1, "command": 2} {
+		// Exec first creates the working directory, then submits the command.
+		t.Run(name, func(t *testing.T) {
+			var execs atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v2/tasks/42/lease", func(w http.ResponseWriter, r *http.Request) {
+				var grant map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&grant); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				grant["ticket"] = "ticket"
+				_ = json.NewEncoder(w).Encode(grant)
+			})
+			mux.HandleFunc("POST /v2/tasks/42/exec", func(w http.ResponseWriter, r *http.Request) {
+				if execs.Add(1) < fenceAt {
+					fmt.Fprint(w, `{"exit_code":0}`)
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"code":"policy_fenced","error":"policy changed"}`)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+			client, err := prodsandbox.NewPolicyClient(prodsandbox.PanelConfig{
+				RunnerURL: srv.URL, RunnerToken: "tok", RunIsolation: prodsandbox.ModeRequired,
+			}, func(ctx context.Context, _ string, _ int64) error { return ctx.Err() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads int32
+			b, err := NewBackend(BackendConfig{
+				TaskID: "42", ProdClient: client,
+				DynamicPolicy: func(context.Context) (int64, []string, []string, bool, []prodsandbox.EgressDenyRule, error) {
+					reads++
+					return int64(reads), nil, nil, false, nil, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = b.Exec(context.Background(), ExecRequest{Argv: []string{"true"}})
+			if !errors.Is(err, prodsandbox.ErrPolicyFenced) || !strings.Contains(err.Error(), "result unknown") {
+				t.Errorf("expected fenced execution with unknown result, got %v", err)
+			}
+			if execs.Load() != fenceAt || reads != fenceAt {
+				t.Fatalf("expected %d requests and policy reads, got %d requests and %d reads", fenceAt, execs.Load(), reads)
+			}
+		})
+	}
+}
+
 func TestJournalCrashRecoveryMarksInterruptedRounds(t *testing.T) {
 	dir := t.TempDir()
 	jpath := filepath.Join(dir, "run.jsonl")

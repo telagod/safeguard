@@ -1,13 +1,5 @@
-// Command safeguard-auto is the brain-dead entry point for long-horizon
-// autonomous security runs: give it a target and an LLM, and it runs with zero
-// approvals, hard sandbox/egress isolation, independent host verification and
-// plain-language reporting.
-//
-// Local sandbox dir (quickest try):
-//
-//	safeguard-auto -target example.com -model kimi-k3 -key $LLM_KEY
-//
-// Inside safeguard-runner (strict protocol-3 lease mode, same as production):
+// Command safeguard-auto runs an explicitly authorized task through safeguard-runner.
+// Example with strict protocol-3 leases:
 //
 //	safeguard-auto -target example.com -model kimi-k3 -key $LLM_KEY \
 //	  -runner http://127.0.0.1:8789 -runner-token $SAFEGUARD_RUNNER_TOKEN \
@@ -37,9 +29,9 @@ func main() {
 		baseURL     = flag.String("base-url", os.Getenv("OPENAI_BASE_URL"), "LLM base URL")
 		apiKey      = flag.String("key", firstEnv("OPENAI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"), "LLM API key")
 		model       = flag.String("model", firstEnv("LLM_MODEL", "OPENAI_MODEL"), "LLM model name")
-		runnerURL   = flag.String("runner", "", "safeguard-runner 地址（留空则在本机独立目录执行）")
+		runnerURL   = flag.String("runner", "", "safeguard-runner 地址（必填）")
 		runnerToken = flag.String("runner-token", os.Getenv("SAFEGUARD_RUNNER_TOKEN"), "runner token")
-		taskID      = flag.String("task-id", "", "runner 任务 ID（使用 -runner 时建议填写）")
+		taskID      = flag.String("task-id", "", "runner 任务 ID（必填）")
 		runDir      = flag.String("run-dir", "main", "runner run leaf（默认 main，所有 agent 共享）")
 		policyRev   = flag.Int64("policy-revision", 1, "沙箱策略版本号（strict 协议 3 租约用）")
 		strict      = flag.Bool("strict", true, "runner 为 run_isolation=required 严格模式（走 /v2 协议 3 租约）")
@@ -52,8 +44,9 @@ func main() {
 	)
 	flag.Parse()
 
-	if strings.TrimSpace(*target) == "" || *model == "" || *apiKey == "" {
-		fmt.Fprintln(os.Stderr, "用法: safeguard-auto -target example.com -model <model> -key <apikey> [-base-url URL] [-runner URL -task-id ID]")
+	if strings.TrimSpace(*target) == "" || *model == "" || *apiKey == "" ||
+		strings.TrimSpace(*runnerURL) == "" || strings.TrimSpace(*taskID) == "" {
+		fmt.Fprintln(os.Stderr, "用法: safeguard-auto -target example.com -model <model> -key <apikey> -runner URL -task-id ID [-base-url URL]")
 		os.Exit(2)
 	}
 
@@ -70,56 +63,55 @@ func main() {
 	prov = llm.WithRetry(prov, llm.RetryPolicy())
 
 	brief := orch.Brief{
-		Target:      *target,
-		Prompt:      *promptText,
-		ScopeCIDRs:  splitCSV(*scopeCIDRs),
+		Target:            *target,
+		Prompt:            *promptText,
+		ScopeCIDRs:        splitCSV(*scopeCIDRs),
 		AllowPublicEgress: allowPublic,
 	}
 	if strings.TrimSpace(*scopeDoms) != "" {
 		brief.ScopeDomains = splitCSV(*scopeDoms)
 	}
 
-	var backend *orch.Backend
-	if strings.TrimSpace(*runnerURL) != "" {
-		if *taskID == "" {
-			fmt.Fprintln(os.Stderr, "使用 -runner 时必须提供 -task-id（runner 按任务隔离容器）")
-			os.Exit(2)
-		}
-		prodCfg := prodsandbox.PanelConfig{
-			RunnerURL: *runnerURL, RunnerToken: *runnerToken,
-			RunIsolation: prodsandbox.ModeRequired,
-		}
-		if !*strict {
-			prodCfg.RunIsolation = ""
-		}
-		prodClient, err := prodsandbox.NewPolicyClient(prodCfg, func(ctx context.Context, id string, rev int64) error {
-			return nil // standalone CLI authorizes its own explicit target task
-		})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "runner client 初始化失败:", err)
-			os.Exit(1)
-		}
-		backend, err = orch.NewBackend(orch.BackendConfig{
-			TaskID: *taskID, RunDir: *runDir, RootDir: "/workspace/" + *runDir,
-			ProdClient: prodClient, PolicyRevision: *policyRev,
-			ScopeDomains: brief.ScopeDomains, ScopeCIDRs: brief.ScopeCIDRs,
-			AllowPublicEgress: *allowPublic, MaxTimeoutMS: 300_000,
-		})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "后端初始化失败:", err)
-			os.Exit(1)
-		}
-	} else {
-		backend, err = orch.NewBackend(orch.BackendConfig{Local: true})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "本地后端初始化失败:", err)
-			os.Exit(1)
-		}
-		fmt.Fprintln(os.Stderr, "[提示] 未指定 -runner，将在本机隔离目录运行（生产环境请用 -runner 接入 Docker 沙箱 + 网络白名单代理）")
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	prodCfg := prodsandbox.PanelConfig{
+		RunnerURL: *runnerURL, RunnerToken: *runnerToken,
+		RunIsolation: prodsandbox.ModeRequired,
+	}
+	if !*strict {
+		prodCfg.RunIsolation = prodsandbox.IsolationShared
+	}
+	// 独立 CLI 没有 panel 数据库，无法核验 panel 授权。操作者显式指定
+	// -runner、-task-id 和 -target 即授权该单任务，取消 context 即撤销授权。
+	prodClient, err := prodsandbox.NewPolicyClient(prodCfg, func(ctx context.Context, _ string, _ int64) error {
+		return ctx.Err()
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "runner client 初始化失败:", err)
+		os.Exit(1)
+	}
+	healthCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	h, err := prodClient.Health(healthCtx)
+	cancel()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "runner 健康检查失败:", err)
+		os.Exit(1)
+	}
+	if !h.OK || !h.Docker || (*strict && h.RunIsolation != prodsandbox.ModeRequired) {
+		fmt.Fprintf(os.Stderr, "runner 不满足运行要求 (ok=%t docker=%t run_isolation=%q strict=%t)\n", h.OK, h.Docker, h.RunIsolation, *strict)
+		os.Exit(1)
+	}
+	backend, err := orch.NewBackend(orch.BackendConfig{
+		TaskID: *taskID, RunDir: *runDir, RootDir: "/workspace/" + *runDir,
+		ProdClient: prodClient, PolicyRevision: *policyRev,
+		ScopeDomains: brief.ScopeDomains, ScopeCIDRs: brief.ScopeCIDRs,
+		AllowPublicEgress: *allowPublic, MaxTimeoutMS: 300_000,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "后端初始化失败:", err)
+		os.Exit(1)
+	}
 
 	o, err := orch.New(orch.Config{
 		WorkDir: *workDir, Provider: prov, Model: *model, Backend: backend,
