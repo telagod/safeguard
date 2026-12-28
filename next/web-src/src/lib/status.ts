@@ -58,6 +58,10 @@ const task: Record<string, StatusMeta> = {
   done: { label: t("Completed"), tone: "green" },
   failed: { label: t("Failed"), tone: "red" },
   timeout: { label: t("Timed out"), tone: "amber" },
+  // safeguard-next run statuses (mirrors store.RunStatus*)
+  stopped: { label: t("Stopped"), tone: "slate" },
+  interrupted: { label: t("Interrupted"), tone: "amber" },
+  error: { label: t("Error"), tone: "red" },
 };
 
 const severity: Record<string, StatusMeta> = {
