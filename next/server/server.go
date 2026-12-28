@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -216,22 +217,26 @@ func (s *Server) corsJSON(next http.Handler) http.Handler {
 	})
 }
 
+// spaHandler serves the statically exported Next.js UI embedded in the binary.
+// Embed entries have zero mtime, so each asset is digested (strong ETag) and
+// gzipped once lazily; content-hashed _next/static chunks are immutable while
+// HTML revalidates. Unknown paths fall back to index.html for client routing.
 func spaHandler(fsys http.FileSystem) http.Handler {
-	fileServer := http.FileServer(fsys)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := strings.TrimPrefix(r.URL.Path, "/")
-		if p != "" {
-			f, err := fsys.Open(p)
-			if err == nil {
-				_ = f.Close()
-				fileServer.ServeHTTP(w, r)
+		p := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if p == "" || p == "." {
+			p = "index.html"
+		}
+		// 1) exact file, 2) route dir → <p>/index.html (trailingSlash export),
+		// 3) <p>.html, 4) SPA fallback → index.html
+		for _, cand := range []string{p, p + "/index.html", p + ".html"} {
+			if serveWebAsset(w, r, fsys, cand, webuiImmutable(cand)) {
 				return
 			}
 		}
-		// SPA fallback to index.html
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/"
-		fileServer.ServeHTTP(w, r2)
+		if !serveWebAsset(w, r, fsys, "index.html", false) {
+			http.NotFound(w, r)
+		}
 	})
 }
 

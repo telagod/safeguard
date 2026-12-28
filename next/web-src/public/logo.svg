@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <title>SAFEGUARD</title>
+  <defs>
+    <linearGradient id="sg-main" x1="88" y1="454" x2="424" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8" />
+      <stop offset="52%" stop-color="#0EA5E9" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="sg-facet" x1="256" y1="36" x2="434" y2="448" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#0369A1" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.20" />
+    </linearGradient>
+    <linearGradient id="sg-rim" x1="256" y1="36" x2="256" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.58" />
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="sg-emblem-clip" clip-rule="evenodd">
+      <path d="M256 36 L416 71.1 Q434 75.1 434 94 L434 232 C434 344 362 426 266 472 Q256 477 246 472 C150 426 78 344 78 232 L78 94 Q78 75.1 96 71.1 L256 36 Z M340 128 L326 170 L224 170 Q210 170 210 184 L210 206 Q210 220 224 220 L306 220 Q344 220 344 258 L344 316 Q344 354 306 354 L172 354 L186 312 L288 312 Q302 312 302 298 L302 276 Q302 262 288 262 L206 262 Q168 262 168 224 L168 166 Q168 128 206 128 Z" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#sg-emblem-clip)">
+    <rect x="0" y="0" width="512" height="512" fill="url(#sg-main)" />
+    <polygon points="256,30 444,30 444,484 256,484" fill="url(#sg-facet)" />
+    <path d="M256 42 L414 76.5 Q428 79.8 428 96 L428 232 C428 340 358 420 264 466 Q256 470 248 466 C154 420 84 340 84 232 L84 96 Q84 79.8 98 76.5 L256 42 Z" stroke="url(#sg-rim)" stroke-width="5" />
+  </g>
+</svg>

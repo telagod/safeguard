@@ -1,0 +1,681 @@
+// API types for safeguard-next (/api/*). Shapes match the Go handlers in
+// next/server and next/store (JSON tags); secrets are never present here —
+// only has_key/key_hint or masked hints.
+
+export type LlmFormat = "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+
+export interface RetryRule {
+  attempts: number;
+  interval_ms: number;
+}
+
+export interface ErrorRule {
+  status: string; // "429" | "5xx"
+  action: "retry_same" | "failover" | "reject";
+  hard_failure?: boolean;
+}
+
+export interface RetryOverride {
+  connect: RetryRule;
+  empty: RetryRule;
+  stream: RetryRule;
+  error_rules?: ErrorRule[];
+}
+
+export interface RetryPolicy {
+  connect: RetryRule;
+  empty: RetryRule;
+  stream: RetryRule;
+  breaker: RetryRule;
+  intent: RetryRule;
+  error_rules?: ErrorRule[];
+}
+
+export interface LLMProfile {
+  id: number;
+  name: string;
+  format: LlmFormat;
+  base_url: string;
+  model: string;
+  has_key: boolean;
+  key_hint?: string;
+  is_default: boolean;
+  created_at: string;
+
+  proxy?: string;
+  proxy_set: boolean;
+  custom_headers_set: boolean;
+  session_header_mode?: string;
+  session_header_key?: string;
+  session_recovery_mode?: string;
+  prompt_cache_key_mode?: string;
+  user_agent?: string;
+  rate_per_second: number;
+  rate_per_minute: number;
+  context_window_k: number;
+  max_tokens: number;
+  max_tokens_field?: string;
+  streaming: boolean;
+  temperature?: number | null;
+  thinking_type?: string;
+  reasoning_effort?: string;
+  price_input_per_m: number;
+  price_output_per_m: number;
+  price_cache_read_per_m: number;
+  price_cache_write_per_m: number;
+  priority: number;
+  pool_exclude: boolean;
+  enabled: boolean;
+  retry: RetryOverride;
+}
+
+/** Payload for POST /api/llm/profiles (id > 0 updates; omit api_key to keep the stored key when the route is unchanged). */
+export interface LLMProfileInput {
+  id?: number;
+  name: string;
+  format: LlmFormat;
+  base_url: string;
+  model: string;
+  api_key?: string;
+  is_default?: boolean;
+  proxy?: string;
+  custom_headers?: string;
+  clear_custom_headers?: boolean;
+  session_header_mode?: string;
+  session_header_key?: string;
+  session_recovery_mode?: string;
+  prompt_cache_key_mode?: string;
+  user_agent?: string;
+  rate_per_second?: number;
+  rate_per_minute?: number;
+  context_window_k?: number;
+  max_tokens?: number;
+  max_tokens_field?: string;
+  streaming?: boolean;
+  temperature?: number | null;
+  thinking_type?: string;
+  reasoning_effort?: string;
+  price_input_per_m?: number;
+  price_output_per_m?: number;
+  price_cache_read_per_m?: number;
+  price_cache_write_per_m?: number;
+  priority?: number;
+  pool_exclude?: boolean;
+  enabled?: boolean;
+  retry?: RetryOverride;
+}
+
+export interface LLMPoolMember {
+  profile_id: number;
+  name: string;
+  model: string;
+  format: string;
+  priority: number;
+  active: boolean;
+  excluded: boolean;
+  enabled: boolean;
+  state: "ok" | "degraded" | "tripped";
+  fails: number;
+  trips: number;
+  cooldown_secs: number;
+  last_error?: string;
+  last_at?: string;
+}
+
+export interface LLMPoolStatus {
+  enabled: boolean;
+  bind_fallback: boolean;
+  breaker_after: number;
+  cooldown_sec: number;
+  chain: LLMPoolMember[];
+}
+
+export interface LLMTestRequest {
+  provider: string;
+  model: string;
+  base_url?: string;
+  proxy?: string;
+  api_key?: string;
+  thinking_type?: string;
+  reasoning_effort?: string;
+  profile_id?: number;
+  streaming?: boolean;
+  user_agent?: string;
+  custom_headers?: string;
+  max_tokens_field?: string;
+}
+
+export interface LLMTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  model?: string;
+  reply?: string;
+  stop_reason?: string;
+  error?: string;
+}
+
+export interface LLMListModelsResult {
+  ok: boolean;
+  models?: string[];
+  error?: string;
+}
+
+// --- runs ---
+
+export type RunStatus = "queued" | "running" | "done" | "stopped" | "interrupted" | "error";
+
+export interface EgressRule {
+  kind: "domain" | "cidr" | "ip";
+  pattern: string;
+}
+
+export interface Run {
+  id: string;
+  run_seq: number;
+  target: string;
+  objective?: string;
+  scope_domains?: string[];
+  scope_cidrs?: string[];
+  allow_public_egress: boolean;
+  deny_rules?: EgressRule[];
+  policy_revision: number;
+  status: RunStatus;
+  model_config_id?: number;
+  profile_ids?: number[];
+  rotate?: boolean;
+  enable_intel?: boolean;
+  max_rounds: number;
+  max_duration_sec: number;
+  max_tokens: number;
+  rounds: number;
+  restarts: number;
+  tokens_used: number;
+  summary: string;
+  stop_reason?: string;
+  error?: string;
+  created_at: string;
+  started_at?: string;
+  ended_at?: string;
+}
+
+export interface RunCard extends Run {
+  verified_count: number;
+}
+
+export interface CreateRunInput {
+  target: string;
+  objective?: string;
+  scope_domains?: string[];
+  scope_cidrs?: string[];
+  allow_public_egress?: boolean;
+  model_config_id?: number;
+  profile_ids?: number[];
+  rotate?: boolean;
+  enable_intel?: boolean;
+  deny_rules?: EgressRule[];
+  max_rounds?: number;
+  max_duration_sec?: number;
+  max_tokens?: number;
+}
+
+export interface Loot {
+  id: number;
+  run_id: string;
+  dedup_key: string;
+  kind: string; // credential | vuln
+  target: string;
+  vuln_class?: string;
+  plain: string;
+  fix?: string;
+  evidence?: string;
+  verdict: string; // verified | sealed | rejected | unverified | out_of_scope | low_value
+  qualification: string;
+  spend_usd: number;
+  spend_known: boolean;
+  reason?: string;
+  occurrences: number;
+  updated_at: string;
+  disposition?: string;
+  note?: string;
+  tags?: string[];
+}
+
+export type LootDisposition =
+  "open" | "confirmed" | "reported" | "accepted" | "rejected" | "fixed" | "ignored" | "duplicate" | "sealed";
+
+export interface RunEvent {
+  run_id: string;
+  seq: number;
+  created_at: string;
+  kind: string; // log | command | output | status | loot | note | error | egress
+  text: string;
+  data?: Record<string, unknown>;
+}
+
+export interface RunEgressEvent {
+  id: number;
+  run_id: string;
+  ts: string;
+  host: string;
+  port: number;
+  resolved_ip?: string;
+  protocol?: string;
+  decision: string;
+  bytes: number;
+  upstream_id?: string;
+  error_code?: string;
+  attempts?: number;
+  status_code?: number;
+  created_at: string;
+}
+
+// --- usage ---
+
+export interface UsageTotals {
+  days: number;
+  calls: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_eur: number;
+  avg_latency_ms: number;
+}
+
+export interface UsageSummary {
+  day?: string;
+  profile_id?: number;
+  profile_name?: string;
+  model?: string;
+  format?: string;
+  calls: number;
+  errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_eur: number;
+  avg_latency_ms: number;
+}
+
+export interface LLMUsage {
+  id: number;
+  run_id?: string;
+  round?: number;
+  purpose?: string;
+  profile_id?: number;
+  profile_name?: string;
+  model?: string;
+  format?: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  latency_ms: number;
+  status: string; // ok | error
+  error_class?: string;
+  created_at: string;
+}
+
+// --- settings ---
+
+export interface EgressSettings {
+  mode: "direct" | "proxy" | "pool" | "blocked";
+  rotate_mode: "off" | "interval" | "per_request" | "sticky";
+  rotate_interval_sec: number;
+  skip_unhealthy: boolean;
+  private_proxy?: string;
+  global_proxy?: string;
+}
+
+export interface PublicEgress {
+  mode: string;
+  rotate_mode: string;
+  rotate_interval_sec: number;
+  skip_unhealthy: boolean;
+  private_proxy_set: boolean;
+  private_proxy_hint?: string;
+  global_proxy_set: boolean;
+  global_proxy_hint?: string;
+}
+
+export interface WebSearchSettings {
+  enabled: boolean;
+  provider: "ddgs" | "brave-free" | "tavily" | "keenable";
+  brave_key?: string;
+  tavily_key?: string;
+  keenable_key?: string;
+  keenable_title?: string;
+  proxy?: string;
+}
+
+export interface PublicWebSearch {
+  enabled: boolean;
+  provider: string;
+  brave_key_set: boolean;
+  brave_key_hint?: string;
+  tavily_key_set: boolean;
+  tavily_key_hint?: string;
+  keenable_key_set: boolean;
+  keenable_key_hint?: string;
+  keenable_title?: string;
+  proxy_set: boolean;
+  proxy_hint?: string;
+}
+
+export interface IntelSettings {
+  web_search: WebSearchSettings;
+  shodan: { enabled: boolean; api_key?: string; proxy?: string };
+  fofa: { enabled: boolean; email?: string; api_key?: string; proxy?: string };
+}
+
+export interface PublicIntel {
+  web_search: PublicWebSearch;
+  shodan: { enabled: boolean; api_key_set: boolean; api_key_hint?: string; proxy_set: boolean; proxy_hint?: string };
+  fofa: {
+    enabled: boolean;
+    email?: string;
+    api_key_set: boolean;
+    api_key_hint?: string;
+    proxy_set: boolean;
+    proxy_hint?: string;
+  };
+}
+
+export interface AutoscaleSettings {
+  mode: "off" | "queue_only" | "pressure_aware";
+  max_concurrent_runs: number;
+  min_concurrent_runs: number;
+  max_concurrent_cap: number;
+  pressure_cpu_high: number;
+  pressure_mem_high: number;
+}
+
+export interface RetentionSettings {
+  usage_days: number;
+  events_days: number;
+  egress_days: number;
+}
+
+export interface NotifySettings {
+  enabled: boolean;
+  public_base_url?: string;
+  digest_interval_min: number;
+  summary_max_runes: number;
+}
+
+export interface LLMPoolSettings {
+  enabled: boolean;
+  bind_fallback: boolean;
+  breaker_after: number;
+  cooldown_sec: number;
+}
+
+export interface DefaultsSettings {
+  max_rounds: number;
+  max_duration_sec: number;
+  max_tokens: number;
+}
+
+export interface PublicSettings {
+  egress: PublicEgress;
+  intel: PublicIntel;
+  autoscale: AutoscaleSettings;
+  retention: RetentionSettings;
+  notify: NotifySettings;
+  llm_pool: LLMPoolSettings;
+  defaults: DefaultsSettings;
+  llm_retry?: RetryPolicy;
+}
+
+export interface EgressStatus {
+  pushed: boolean;
+  last_push_at?: string;
+  last_error?: string;
+}
+
+export interface NotifyMeta {
+  enabled: boolean;
+  digest_interval_min: number;
+  summary_max_runes: number;
+  public_base_url?: string;
+}
+
+export interface SettingsResponse {
+  settings: PublicSettings;
+  egress: EgressStatus;
+  retry: RetryPolicy;
+  notify: NotifyMeta;
+}
+
+export interface IntelTestResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+}
+
+export type ProxyTestResult = { ok: boolean; latency_ms?: number; egress_ip?: string; error?: string };
+
+export interface ProxyEntry {
+  id: number;
+  label: string;
+  address_hint: string;
+  enabled: boolean;
+  last_check_at?: string;
+  last_check_ok?: boolean;
+  last_check_error?: string;
+  latency_ms?: number;
+  egress_ip?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProxyCheckResult {
+  id: number;
+  ok: boolean;
+  latency_ms?: number;
+  egress_ip?: string;
+  error?: string;
+}
+
+// --- notify ---
+
+export interface NotifyKindMeta {
+  kind: string;
+  label: string;
+  secret_keys: string[];
+  destination_keys: string[];
+  default_rate_per_min: number;
+}
+
+export interface NotifyFilter {
+  events?: string[];
+  min_verdict?: string;
+}
+
+export interface NotifyChannel {
+  id: number;
+  name: string;
+  kind: string;
+  config: Record<string, unknown>;
+  mode: "realtime" | "digest";
+  enabled: boolean;
+  rate_per_min: number;
+  filter: NotifyFilter;
+  revision: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotifyChannelInput {
+  name: string;
+  kind: string;
+  config: Record<string, unknown>;
+  mode?: "realtime" | "digest";
+  enabled?: boolean;
+  rate_per_min?: number;
+  filter?: NotifyFilter;
+}
+
+export interface NotifyDelivery {
+  id: number;
+  channel_id: number;
+  channel_name?: string;
+  run_id?: string;
+  kind?: string;
+  title?: string;
+  summary?: string;
+  status: string;
+  attempts: number;
+  last_error?: string;
+  created_at: string;
+  sent_at?: string;
+}
+
+export interface NotifyStats {
+  channels: number;
+  channels_on: number;
+  sent_today: number;
+  pending: number;
+  failed: number;
+}
+
+export interface NotifyMetaResponse {
+  kinds: NotifyKindMeta[];
+  stats: NotifyStats;
+  global: NotifyMeta;
+}
+
+// --- system ---
+
+export interface HostSample {
+  ts: number;
+  cpu_percent: number;
+  cpu_ema: number;
+  cpu_count: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  mem_total_bytes: number;
+  mem_available_bytes: number;
+  mem_used_bytes: number;
+  mem_percent: number;
+  mem_ema: number;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  disk_percent: number;
+}
+
+export interface SchedulerInfo {
+  running: number;
+  queued: number;
+  max_concurrent: number;
+  mode: string;
+  paused: boolean;
+  paused_reason?: string;
+  active_run_ids?: string[];
+  queue_run_ids?: string[];
+  cooling_profiles?: number[];
+}
+
+export interface ContainerMetric {
+  id: string;
+  name: string;
+  task_id?: string;
+  component?: string;
+  state: string;
+  cpu_percent: number;
+  mem_bytes: number;
+  mem_limit: number;
+  mem_percent: number;
+  pids: number;
+}
+
+export interface RunnerView {
+  ok: boolean;
+  docker: boolean;
+  version?: string;
+  host_cpu_cores?: number;
+  host_mem_total_bytes?: number;
+  worker_memory_mb?: number;
+  managed_containers: number;
+  running_workers: number;
+  running_proxies: number;
+  total_cpu_percent: number;
+  total_mem_bytes: number;
+  containers: ContainerMetric[];
+  updated_at: number;
+}
+
+export interface SandboxHealth {
+  run_isolation?: string;
+  lease_protocol?: number;
+  ok: boolean;
+  docker: boolean;
+  workers: number;
+  version?: string;
+}
+
+export interface MetricsSnapshot {
+  timestamp: number;
+  host: HostSample;
+  history: HostSample[];
+  runner?: RunnerView;
+  runner_error?: string;
+  scheduler: SchedulerInfo;
+  sandbox?: SandboxHealth;
+}
+
+export interface SandboxResponse {
+  configured: boolean;
+  health?: SandboxHealth;
+  error?: string;
+  egress?: EgressStatus;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  target?: string;
+  detail?: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  service: string;
+  time: string;
+  version?: string;
+  auth_enabled: boolean;
+  runner?: Record<string, unknown>;
+  runner_error?: string;
+  queue?: {
+    running: number;
+    queued: number;
+    max_concurrent: number;
+    paused: boolean;
+    paused_reason?: string;
+  };
+}
+
+export interface AuthStatus {
+  auth_enabled: boolean;
+  initialized: boolean;
+  active_sessions?: number;
+}
+
+export interface LoginResponse {
+  token: string;
+  expires_at: string;
+  username?: string;
+}
+
+export interface AuthMe {
+  username: string;
+  role: string;
+  auth_enabled: boolean;
+  session_id?: string;
+  expires_at?: string;
+}

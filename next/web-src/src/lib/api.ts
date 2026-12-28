@@ -1,0 +1,270 @@
+// API client for safeguard-next. Every call goes through apiFetch (Bearer token,
+// 401 → /login). Secrets are never sent back by the server: profiles return
+// has_key/key_hint and settings return *_set/*_hint.
+
+import { t } from "@/i18n";
+import { ApiError, apiFetch, errorMessage, isCurrentSession, publicFetch } from "@/lib/api-fetch";
+import { auth, clearSession } from "@/lib/auth";
+import type {
+  AuditEntry,
+  AuthMe,
+  AuthStatus,
+  AutoscaleSettings,
+  CreateRunInput,
+  DefaultsSettings,
+  EgressRule,
+  EgressSettings,
+  HealthResponse,
+  IntelSettings,
+  IntelTestResult,
+  LLMListModelsResult,
+  LLMPoolSettings,
+  LLMPoolStatus,
+  LLMProfile,
+  LLMProfileInput,
+  LLMTestRequest,
+  LLMTestResult,
+  LLMUsage,
+  LoginResponse,
+  Loot,
+  MetricsSnapshot,
+  NotifyChannel,
+  NotifyChannelInput,
+  NotifyDelivery,
+  NotifyMetaResponse,
+  NotifySettings,
+  ProxyCheckResult,
+  ProxyEntry,
+  ProxyTestResult,
+  PublicSettings,
+  RetentionSettings,
+  RetryPolicy,
+  Run,
+  RunCard,
+  RunEgressEvent,
+  RunEvent,
+  SandboxResponse,
+  SchedulerInfo,
+  SettingsResponse,
+  UsageSummary,
+  UsageTotals,
+} from "@/lib/types";
+
+export { ApiError, ForbiddenError } from "@/lib/api-fetch";
+
+export const API_BASE = "/api";
+
+async function parseJSON<T>(r: Response): Promise<T> {
+  if (r.status === 204) return undefined as T;
+  const text = await r.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
+}
+
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const r = await apiFetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  if (!r.ok) {
+    throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
+  }
+  return parseJSON<T>(r);
+}
+
+const get = <T>(path: string, signal?: AbortSignal) => http<T>(path, { signal });
+const post = <T>(path: string, body?: unknown) =>
+  http<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+const put = <T>(path: string, body: unknown) => http<T>(path, { method: "PUT", body: JSON.stringify(body) });
+const patch = <T>(path: string, body: unknown) => http<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+const del = <T>(path: string) => http<T>(path, { method: "DELETE" });
+
+function qs(params: Record<string, string | number | boolean | undefined | null>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === "") continue;
+    sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
+
+// sseUrl builds a same-origin URL for the run event stream. The token is sent
+// as an Authorization header by SSEStream (fetch-based), never in the URL.
+export function sseUrl(runId: string, after = 0): string {
+  return `${API_BASE}/runs/${encodeURIComponent(runId)}/stream${after > 0 ? `?after=${after}` : ""}`;
+}
+
+export function streamToken(): string | null {
+  return auth.getToken();
+}
+
+export function streamUnauthorized(token: string | null): void {
+  if (isCurrentSession(token)) clearSession(token);
+}
+
+// --- public auth (no session required) ---
+
+export const authApi = {
+  async status(signal?: AbortSignal): Promise<AuthStatus> {
+    const r = await publicFetch("/auth/status", { signal });
+    if (!r.ok) throw new ApiError(await errorMessage(r, `GET /auth/status: ${r.status}`), r.status);
+    return r.json();
+  },
+  async init(password: string, setupToken: string): Promise<{ ok: boolean }> {
+    const r = await publicFetch("/auth/init", {
+      method: "POST",
+      body: JSON.stringify({ password, setup_token: setupToken }),
+    });
+    if (!r.ok) throw new ApiError(await errorMessage(r, `POST /auth/init: ${r.status}`), r.status);
+    return r.json();
+  },
+  async login(username: string, password: string): Promise<LoginResponse> {
+    const r = await publicFetch("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    if (!r.ok) throw new ApiError(await errorMessage(r, t("Invalid username or password")), r.status);
+    return r.json();
+  },
+};
+
+export const api = {
+  health: (signal?: AbortSignal) => publicGet<HealthResponse>("/health", signal),
+
+  // --- auth (session required) ---
+  me: (signal?: AbortSignal) => get<AuthMe>("/auth/me", signal),
+  logout: () => post<{ ok: boolean }>("/auth/logout"),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    post<LoginResponse>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
+
+  // --- llm profiles / pool / retry ---
+  llmProfiles: (signal?: AbortSignal) => get<{ profiles: LLMProfile[]; items: LLMProfile[] }>("/llm/profiles", signal),
+  saveLLMProfile: (input: LLMProfileInput) => post<{ id: number; profile: LLMProfile }>("/llm/profiles", input),
+  deleteLLMProfile: (id: number) => del<{ ok: boolean }>(`/llm/profiles/${id}`),
+  activateLLMProfile: (id: number) => post<{ ok: boolean }>("/llm/profiles/active", { id }),
+  testLLM: (req: LLMTestRequest) => post<LLMTestResult>("/llm/test", req),
+  listLLMModels: (req: {
+    provider: string;
+    base_url?: string;
+    api_key?: string;
+    proxy?: string;
+    profile_id?: number;
+  }) => post<LLMListModelsResult>("/llm/models", req),
+  llmPool: (signal?: AbortSignal) => get<LLMPoolStatus>("/llm/pool", signal),
+  resetLLMPool: (id?: number) => post<LLMPoolStatus>("/llm/pool/reset", id ? { id } : {}),
+  retryPolicy: (signal?: AbortSignal) => get<RetryPolicy>("/llm/retry-policy", signal),
+  saveRetryPolicy: (p: RetryPolicy) => post<RetryPolicy>("/llm/retry-policy", p),
+
+  // --- runs ---
+  runs: (signal?: AbortSignal) => get<{ items: RunCard[] }>("/runs", signal),
+  createRun: (input: CreateRunInput) => post<Run>("/runs", input),
+  run: (id: string, signal?: AbortSignal) =>
+    get<{ run: Run; verified: Loot[]; excluded: Loot[] }>(`/runs/${encodeURIComponent(id)}`, signal),
+  deleteRun: (id: string) => del<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}`),
+  stopRun: (id: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/stop`),
+  extendRun: (id: string, seconds: number) => post<Run>(`/runs/${encodeURIComponent(id)}/extend`, { seconds }),
+  addScope: (id: string, body: { domains?: string[]; cidrs?: string[]; allow_public_egress?: boolean }) =>
+    post<Run>(`/runs/${encodeURIComponent(id)}/scope`, body),
+  setDenyRules: (id: string, rules: EgressRule[]) => post<Run>(`/runs/${encodeURIComponent(id)}/deny-rules`, { rules }),
+  setRunProfiles: (id: string, profile_ids: number[], rotate: boolean) =>
+    post<Run>(`/runs/${encodeURIComponent(id)}/profiles`, { profile_ids, rotate }),
+  rerun: (id: string, overrides?: { max_rounds?: number; max_duration_sec?: number; max_tokens?: number }) =>
+    post<Run>(`/runs/${encodeURIComponent(id)}/rerun`, overrides ?? {}),
+  runLoot: (id: string, signal?: AbortSignal) => get<{ items: Loot[] }>(`/runs/${encodeURIComponent(id)}/loot`, signal),
+  runReport: (id: string, signal?: AbortSignal) =>
+    get<{ report_md: string; open_leads_md: string }>(`/runs/${encodeURIComponent(id)}/report?format=json`, signal),
+  runEvents: (id: string, after = 0, signal?: AbortSignal) =>
+    get<{ items: RunEvent[] }>(`/runs/${encodeURIComponent(id)}/events${qs({ after })}`, signal),
+  runEgress: (id: string, after = 0, limit = 500, signal?: AbortSignal) =>
+    get<{ items: RunEgressEvent[] }>(`/runs/${encodeURIComponent(id)}/egress${qs({ after, limit })}`, signal),
+  runUsage: (id: string, limit = 200, signal?: AbortSignal) =>
+    get<{ totals: UsageTotals; items: LLMUsage[] }>(`/runs/${encodeURIComponent(id)}/usage${qs({ limit })}`, signal),
+
+  // --- loot ---
+  loot: (params: { verdict?: string; disposition?: string; q?: string; limit?: number } = {}, signal?: AbortSignal) =>
+    get<{ items: Loot[] }>(`/loot${qs(params)}`, signal),
+  patchLoot: (id: number, body: { disposition?: string; note?: string; tags?: string[] }) =>
+    patch<Loot>(`/loot/${id}`, body),
+
+  // --- usage analytics ---
+  usageSummary: (days = 30, signal?: AbortSignal) =>
+    get<{ totals: UsageTotals; by_day: UsageSummary[] }>(`/usage/summary${qs({ days })}`, signal),
+  usageByProfile: (days = 30, signal?: AbortSignal) =>
+    get<{ items: UsageSummary[] }>(`/usage/by-profile${qs({ days })}`, signal),
+  usageByRun: (days = 30, signal?: AbortSignal) =>
+    get<{ items: UsageSummary[] }>(`/usage/by-run${qs({ days })}`, signal),
+  usageRecent: (limit = 100, signal?: AbortSignal) =>
+    get<{ items: LLMUsage[] }>(`/usage/recent${qs({ limit })}`, signal),
+
+  // --- settings ---
+  settings: (signal?: AbortSignal) => get<SettingsResponse>("/settings", signal),
+  putSettings: (patchBody: Partial<PublicSettings> & Record<string, unknown>) =>
+    put<{ settings: PublicSettings }>("/settings", patchBody),
+  testIntel: (provider: string, settings?: Record<string, unknown>) =>
+    post<IntelTestResult>("/settings/intel/test", { provider, settings }),
+  testProxy: (proxy: string) => post<ProxyTestResult>("/settings/proxy/test", { proxy }),
+
+  // --- proxy pool ---
+  proxyPool: (signal?: AbortSignal) =>
+    get<{ items: ProxyEntry[]; status: { pushed: boolean; last_push_at?: string; last_error?: string } }>(
+      "/proxy-pool",
+      signal,
+    ),
+  addProxy: (label: string, address: string, enabled = true) =>
+    post<ProxyEntry>("/proxy-pool", { label, address, enabled }),
+  updateProxy: (id: number, body: { label?: string; address?: string; enabled?: boolean }) =>
+    patch<ProxyEntry>(`/proxy-pool/${id}`, body),
+  deleteProxy: (id: number) => del<{ ok: boolean }>(`/proxy-pool/${id}`),
+  checkProxy: (id: number) => post<ProxyCheckResult>(`/proxy-pool/${id}/check`),
+  checkAllProxies: () =>
+    post<{ results: ProxyCheckResult[]; checked: number; ok_count: number; failed_count: number }>(
+      "/proxy-pool/check-all",
+    ),
+  rotateProxy: () => post<{ ok: boolean; entry?: ProxyEntry; error?: string }>("/proxy-pool/rotate"),
+
+  // --- notify ---
+  notifyMeta: (signal?: AbortSignal) => get<NotifyMetaResponse>("/notify/meta", signal),
+  notifyChannels: (signal?: AbortSignal) => get<{ channels: NotifyChannel[] }>("/notify/channels", signal),
+  createNotifyChannel: (input: NotifyChannelInput) =>
+    post<{ id: number; channel: NotifyChannel }>("/notify/channels", input),
+  updateNotifyChannel: (id: number, input: NotifyChannelInput) =>
+    patch<{ id: number; channel: NotifyChannel }>(`/notify/channels/${id}`, input),
+  deleteNotifyChannel: (id: number) => del<{ ok: boolean }>(`/notify/channels/${id}`),
+  testNotifyChannel: (id: number) =>
+    post<{ ok: boolean; latency_ms?: number; error?: string }>(`/notify/channels/${id}/test`),
+  notifyDeliveries: (channel?: number, limit = 100, signal?: AbortSignal) =>
+    get<{ items: NotifyDelivery[] }>(`/notify/deliveries${qs({ channel, limit })}`, signal),
+
+  // --- system ---
+  systemMetrics: (signal?: AbortSignal) => get<MetricsSnapshot>("/system/metrics", signal),
+  systemSandbox: (signal?: AbortSignal) => get<SandboxResponse>("/system/sandbox", signal),
+  systemQueue: (signal?: AbortSignal) => get<SchedulerInfo>("/system/queue", signal),
+  auditLog: (limit = 200, signal?: AbortSignal) => get<{ items: AuditEntry[] }>(`/audit${qs({ limit })}`, signal),
+  purgeEgress: () => del<{ deleted: number }>("/egress-events"),
+
+  // --- exports ---
+  usageExportUrl: (limit = 1000) => `${API_BASE}/usage/export.csv${qs({ limit })}`,
+  runReportUrl: (id: string) => `${API_BASE}/runs/${encodeURIComponent(id)}/report`,
+};
+
+async function publicGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await publicFetch(path, { signal });
+  if (!r.ok) throw new ApiError(await errorMessage(r, `GET ${path}: ${r.status}`), r.status);
+  return r.json() as Promise<T>;
+}
+
+// Convenience for editable settings sections (helps the settings page keep
+// explicit types when sending partial updates).
+export type SettingsPatch = {
+  egress?: Partial<EgressSettings>;
+  intel?: Partial<IntelSettings>;
+  autoscale?: Partial<AutoscaleSettings>;
+  retention?: Partial<RetentionSettings>;
+  notify?: Partial<NotifySettings>;
+  llm_pool?: Partial<LLMPoolSettings>;
+  defaults?: Partial<DefaultsSettings>;
+};
