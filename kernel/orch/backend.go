@@ -229,7 +229,11 @@ func (b *Backend) Exec(ctx context.Context, req ExecRequest) (*ExecResponse, err
 	if err != nil {
 		return nil, err
 	}
-	if err := b.EnsureDir(ctx, wd); err != nil {
+	if b.cfg.Local {
+		if err := os.MkdirAll(wd, 0o755); err != nil {
+			return nil, fmt.Errorf("ensure workdir: %w", err)
+		}
+	} else if err := b.EnsureDir(ctx, wd); err != nil {
 		return nil, fmt.Errorf("ensure workdir: %w", err)
 	}
 	req.Workdir = wd

@@ -64,53 +64,60 @@ type DenyRule struct {
 // Config tunes the orchestration outer loop. Every field has a sensible default;
 // a caller can run with `Config{}` zero value + Brief.
 type Config struct {
-	WorkDir                 string        // host directory for session JSONL, run.jsonl, report.md, open_leads.md (required)
-	MaxRounds               int           // default 80
-	MaxDuration             time.Duration // default 2h
-	RestartAfterCompactions int           // default 4 (0 with DisableRestart=true disables)
-	DisableRestart          bool
-	VerifyPrompts           int // consecutive non-DONE work stops allowed before rotating hypothesis prompt (default 3; resets on real progress)
-	IdlePromptLimit         int // consecutive tool-less replies before pausing/stopping (default 4)
-	RepeatCommandLimit      int // identical command repeat count before <hint> (default 3)
-	// ContextTokenBudget triggers host PreStep reminder to update NOTES.md when
-	// recent input tokens exceed this estimate (default 110000).
-	ContextTokenBudget int
-	// MaxTotalTokens caps cumulative (input + output) tokens across the whole
-	// run (main agent + compaction calls counted from session usage).
-	// 0 = unlimited (default). At 85% the model gets a soft wind-down notice;
-	// at 100% no new rounds start and the run stops with "token_budget_exhausted".
+	WorkDir string // host directory for session JSONL, run.jsonl, report.md, open_leads.md, ledger.json
+
+	// MaxRounds bounds total outer-loop turns (each turn = one Prompt call into
+	// the active session). Default 150. Distinct from the model's internal tool
+	// steps which run freely inside a single Prompt call.
+	MaxRounds int
+	// MaxDuration caps total wall-clock runtime (default 2h).
+	MaxDuration time.Duration
+	// MaxTotalTokens caps cumulative (input + output) tokens (0 = unlimited).
 	MaxTotalTokens int64
-	// InitialRunSeq or RunDir configuration lives on Backend.
+
+	// ContextTokenBudget is the input-token threshold that triggers a HOT HANDOFF
+	// (fresh session on the SAME hypothesis, inheriting sandbox files + handoff).
+	// Default 90000 (~70% of a 128K context window; keeps attention sharp).
+	ContextTokenBudget int
+	// RestartAfterCompactions triggers a hot handoff once a single session has
+	// compacted this many times (default 2). Set DisableRestart=true to disable.
+	RestartAfterCompactions int
+	DisableRestart          bool
+
+	// IdlePromptLimit bounds consecutive tool-less replies WITHOUT a VERDICT
+	// directive before ending the session on a hypothesis (default 5).
+	IdlePromptLimit int
+	// RepeatCommandLimit attaches a <hint> on identical consecutive bash cmds (default 3).
+	RepeatCommandLimit int
+	// NoProgressToolLimit: after this many tool calls with no information gain
+	// (duplicate outputs / same commands), force a handoff or hypothesis switch (default 18; 0 disables).
+	NoProgressToolLimit int
+	// MaxHypothesisAttempts caps how many separate attack sessions a single
+	// hypothesis gets before it is marked exhausted (default 2).
+	MaxHypothesisAttempts int
+
+	// DisableInitPass skips the initial recon & ledger-building pass and starts
+	// directly on hypotheses (default false; init pass runs if ledger is empty).
+	DisableInitPass bool
+	// InitPassBudget bounds the initial recon turn count (default 14 outer turns).
+	InitPassBudget int
 
 	// Forks (host-spawned read-only scouts). Default enabled; DisableForks turns off.
 	DisableForks      bool
-	ForkMaxConcurrent int           // default 2
-	ForkMaxRounds     int           // default 6
-	ForkTimeout       time.Duration // default 3m
+	ForkMaxConcurrent int
+	ForkMaxRounds     int
+	ForkTimeout       time.Duration
 
-	// Preset and Persona override the system prompt / tool params.
-	Persona string
-
-	// Provider/Model for the agent loop (required unless New sets them via SetLLM).
+	Persona  string
 	Provider llm.Provider
 	Model    string
+	Backend  *Backend
 
-	// Backend is the execution backend. Provide Backend OR SandboxRunner/ProdClient fields.
-	Backend *Backend
-
-	// Optional pre-built Verifier; if nil HostVerifier is built from Backend + Scope.
-	Verifier *HostVerifier
-	// Credentials verifier override (e.g. custom HTTP client or mock in tests).
+	Verifier           *HostVerifier
 	CredentialVerifier CredentialVerifier
 
-	// OnEvent receives lifecycle progress events for UIs/CLIs (never blocks agent safety).
-	OnEvent func(Event)
-	// OnVerdict is called synchronously whenever a candidate claim is verified
-	// (or re-verified with changed status) so callers can persist loot to DB and
-	// stream it in real time before the run finishes.
-	OnVerdict func(Verdict)
-	// OnToolActivity, when non-nil, is called on each completed bash/editor tool
-	// call (for live terminal streaming UIs). cmd and out are raw tool I/O.
+	OnEvent        func(Event)
+	OnVerdict      func(Verdict)
 	OnToolActivity func(agentLabel string, call llm.Block, res kernelTool.Result)
 }
 
@@ -128,11 +135,13 @@ type Orch struct {
 	backend  *Backend
 	journal  *Journal
 	verifier *HostVerifier
+	ledger   *Ledger
 	scope    ScopePolicy
 
 	mu              sync.Mutex
 	verdicts        map[string]Verdict // merged by dedup key
 	seenAutoSecrets map[string]bool
+	hasExpansionRun bool
 	repeatHist      map[string]int // last-N window command repetition tracking
 	lastCommand     string
 	repeatCount     int
@@ -191,8 +200,8 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 		scope:           ScopePolicy{Domains: doms, CIDRs: cidrs, AllowPublicEgress: allowPub},
 		verdicts:        map[string]Verdict{},
 		seenAutoSecrets: map[string]bool{},
-		repeatHist:      map[string]int{},
-		forkNotes:       make(chan string, 32),
+
+		forkNotes: make(chan string, 32),
 	}
 	if cfg.DisableForks || cfg.ForkMaxConcurrent <= 0 {
 		o.forksSem = nil
@@ -235,6 +244,12 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 			Backend: o.backend, ScopeRef: &o.scope, Credentials: cfg.CredentialVerifier,
 		})
 	}
+	ledger, lerr := LoadOrCreateLedger(cfg.WorkDir)
+	if lerr != nil {
+		return nil, lerr
+	}
+	o.ledger = ledger
+
 	j, err := OpenJournal(filepath.Join(cfg.WorkDir, "run.jsonl"))
 	if err != nil {
 		return nil, err
@@ -296,25 +311,31 @@ func (o *Orch) Close() error {
 
 func (c *Config) defaults() {
 	if c.MaxRounds <= 0 {
-		c.MaxRounds = 80
+		c.MaxRounds = 150
 	}
 	if c.MaxDuration <= 0 {
 		c.MaxDuration = 2 * time.Hour
 	}
-	if c.RestartAfterCompactions <= 0 && !c.DisableRestart {
-		c.RestartAfterCompactions = 4
+	if c.ContextTokenBudget <= 0 {
+		c.ContextTokenBudget = 90_000
 	}
-	if c.VerifyPrompts <= 0 {
-		c.VerifyPrompts = 3
+	if c.RestartAfterCompactions <= 0 && !c.DisableRestart {
+		c.RestartAfterCompactions = 2
 	}
 	if c.IdlePromptLimit <= 0 {
-		c.IdlePromptLimit = 4
+		c.IdlePromptLimit = 5
 	}
 	if c.RepeatCommandLimit <= 0 {
 		c.RepeatCommandLimit = 3
 	}
-	if c.ContextTokenBudget <= 0 {
-		c.ContextTokenBudget = 110_000
+	if c.NoProgressToolLimit == 0 {
+		c.NoProgressToolLimit = 18
+	}
+	if c.MaxHypothesisAttempts <= 0 {
+		c.MaxHypothesisAttempts = 3
+	}
+	if c.InitPassBudget <= 0 {
+		c.InitPassBudget = 14
 	}
 	if c.ForkMaxConcurrent <= 0 {
 		c.ForkMaxConcurrent = 2
@@ -364,7 +385,14 @@ CLAIM: {"kind":"vuln","target":"https://target-host:port","vuln_class":"idor|una
    For credentials/keys: you don't even need a CLAIM — host auto-scans bash outputs for leaked API keys and tests them itself. Or submit one (include base_url for self-hosted gateways):
 CLAIM: {"kind":"credential","target":"provider","provider":"openai|gemini|litellm|...","secret":"完整Key原文","base_url":"自建网关根地址(如有)","plain":"一句大白话说明这是什么Key、能干什么","fix":"一句大白话修复建议"}
    Never curl api.openai.com etc. from inside the sandbox — sandbox network is locked to target scope; host tests leaked keys outside the sandbox.
-7. Finishing: when all high-value routes are exhausted and NOTES.md is up to date, end with a line "DONE: <一句大白话总结本次拿到的东西>". DONE with unverified claims is rejected by the host.
+7. Two special text markers for the host ledger (ONLY way to add ideas or close your current assigned hypothesis):
+   - Propose a NEW idea (host schedules other sessions for it; don't chase unrelated tangents yourself):
+     HYPOTHESIS: {"title":"具体假设标题","target":"host:port 或URL","kind":"unauth|idor|sqli|rce|ssrf|auth_bypass|credential|info","location":"路径或参数","note":"观察到的线索与推荐测法"}
+   - Close YOUR CURRENT assigned line (plain text / summaries NEVER close your line — the host will keep pushing you to act until you emit one of these):
+     VERDICT: verified <一句大白话总结本战线拿到的战果>   (ONLY write this when your PoC already passed host verification — if host rejected your CLAIMs, fix and resubmit or use refuted!)
+     VERDICT: refuted <具体证伪原因与拦截证据>            (use when you exhausted distinct mechanisms and disproved this hypothesis)
+     VERDICT: blocked <具体阻塞原因>                      (use when external blocker prevents further progress after multiple mechanisms)
+   During the initial recon pass ONLY (prompt says 初始化测绘): finish with "INIT_DONE" instead of VERDICT.
 
 Reply in the user's language (Chinese for Chinese objectives).`
 
@@ -390,6 +418,17 @@ func (o *Orch) Run(ctx context.Context) (Report, error) {
 
 	// Final claim sweep on any DONE / last assistant text so late claims are verified.
 	// (runPrimary already verifies claims continuously at round boundaries.)
+	// Fold unverified/refuted/open ledger entries into open_leads.md
+	if o.ledger != nil {
+		known := map[string]bool{}
+		for k := range o.verdicts {
+			known[k] = true
+		}
+		_ = known
+		for _, lv := range o.ledger.FormatLedgerLeads(nil) {
+			o.verdicts[lv.Key] = lv
+		}
+	}
 	o.mu.Lock()
 	var verified, excluded []Verdict
 	for _, v := range o.verdicts {

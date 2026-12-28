@@ -188,13 +188,13 @@ func TestCleanContextRestartReadsNotesFromSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := &Orch{backend: backend, cfg: Config{Provider: &scriptProvider{}, Model: "m"}, brief: Brief{Target: "example.com"}, scope: ScopePolicy{Domains: []string{"example.com"}}}
-	notes := o.readSandboxNotes(ctx, workdir)
+	notes := o.readSandboxHandoff(ctx, workdir, "h001", "")
 	if !strings.Contains(notes, "run exploit.sh") {
-		t.Fatalf("readSandboxNotes failed: %q", notes)
+		t.Fatalf("readSandboxHandoff failed: %q", notes)
 	}
-	rp := o.restartPrompt(notes)
-	if !strings.Contains(rp, "run exploit.sh") || !strings.Contains(rp, "example.com") {
-		t.Fatalf("restartPrompt missing notes/objective: %s", rp)
+	rp := o.hypothesisPrompt(&Hypothesis{ID: "h001", Title: "test line", Target: "example.com", Kind: "rce", Location: "/"}, 1)
+	if !strings.Contains(rp, "example.com") {
+		t.Fatalf("hypothesisPrompt missing target: %s", rp)
 	}
 }
 
@@ -247,7 +247,7 @@ func TestForksRunConcurrentlyWithSharedRunDirAndInjectAtBoundary(t *testing.T) {
 				allText += m.Text() + "\n"
 			}
 			if strings.Contains(allText, "子域名 api.example.com 开放 8080") {
-				return textMsg("支线情报已收到。DONE: 确认主线正常接收情报"), llm.StopEndTurn, nil
+				return textMsg("支线情报已收到，这条线无漏洞。\nVERDICT: refuted 侦察无战果"), llm.StopEndTurn, nil
 			}
 			if n >= 8 {
 				return textMsg("DONE: 超时退出"), llm.StopEndTurn, nil
@@ -268,7 +268,7 @@ func TestForksRunConcurrentlyWithSharedRunDirAndInjectAtBoundary(t *testing.T) {
 	work := t.TempDir()
 	o, err := New(Config{
 		WorkDir: work, Provider: prov, Model: "m", Backend: b2,
-		MaxRounds: 10, MaxDuration: 20 * time.Second, ForkTimeout: 5 * time.Second,
+		MaxRounds: 40, MaxDuration: 20 * time.Second, ForkTimeout: 5 * time.Second, DisableInitPass: true,
 	}, Brief{Target: "example.com", ScopeDomains: []string{"example.com"}})
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestForksRunConcurrentlyWithSharedRunDirAndInjectAtBoundary(t *testing.T) {
 	if nonMainRunDir.Load() != 0 {
 		t.Fatalf("some exec used RunDir != main (%d times)", nonMainRunDir.Load())
 	}
-	if rep.StopReason != "done" && rep.StopReason != "cancelled" {
+	if rep.StopReason != "done" && rep.StopReason != "cancelled" && rep.StopReason != "all_hypotheses_closed" {
 		t.Fatalf("unexpected stop reason: %+v", rep)
 	}
 }

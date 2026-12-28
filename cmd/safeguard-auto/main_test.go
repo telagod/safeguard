@@ -31,30 +31,47 @@ func TestSafeguardAutoBinaryEndToEndVerifiedReport(t *testing.T) {
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		calls++
-		n := calls
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		if n == 1 {
-			verifyCmd := "curl -s -i " + targetSrv.URL + "/api/orders"
-			// Note: only tool calls in assistant turn 1 -> tool runs and output comes back in turn 2.
-			args, _ := json.Marshal(map[string]string{"command": verifyCmd})
-			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":%s}}]}}]}\n\n", mustJSON(string(args)))
-			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		firstUser := ""
+		toolCount := 0
+		for _, m := range body["messages"].([]any) {
+			mm := m.(map[string]any)
+			if mm["role"] == "user" && firstUser == "" {
+				firstUser, _ = mm["content"].(string)
+			}
+			if mm["role"] == "tool" {
+				toolCount++
+			}
+		}
+		isInit := strings.Contains(firstUser, "初始化测绘")
+		pyPath := "/tmp/cli_e2e_poc_" + strings.TrimPrefix(strings.Split(targetSrv.URL, ":")[2], "") + ".py"
+		defer func() {}()
+		if isInit {
+			sendText(w, "已完成初步测绘。\nHYPOTHESIS: {\"title\":\"订单未授权\",\"target\":"+jsonStr(targetSrv.URL+"/api/orders")+",\"kind\":\"unauth\",\"location\":\"/api/orders\"}\nINIT_DONE")
 			return
 		}
-		if n == 2 {
-			verifyCmd := "curl -s -i " + targetSrv.URL + "/api/orders"
-			claim := fmt.Sprintf(`CLAIM: {"kind":"vuln","target":%q,"vuln_class":"unauth_api","location":"/api/orders","title":"订单接口未授权","plain":"不用登录就能查到订单号和手机号","fix":"给接口加登录鉴权","verify_cmd":%q,"expect_status":200,"expect_contains":"13912345678"}`, targetSrv.URL+"/api/orders", verifyCmd)
-			bodyText := "已确认未授权读取：\n" + claim
-			b, _ := json.Marshal(bodyText)
-			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", string(b))
+		if toolCount == 0 {
+			sendBash(w, "curl -s -i "+targetSrv.URL+"/api/orders", "call_1")
 			return
 		}
-		b, _ := json.Marshal("战果已获宿主独立验证。DONE: 找到一个订单接口未授权泄露问题")
-		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", string(b))
+		if toolCount == 1 {
+			basePath := pyPath + "_base.py"
+			pyCode := "import urllib.request\nprint(urllib.request.urlopen('" + targetSrv.URL + "/api/orders').read().decode())\n"
+			baseCode := "import urllib.request\nprint(urllib.request.urlopen('" + targetSrv.URL + "/').read().decode())\n"
+			script := "cat > " + pyPath + " <<'EOF'\n" + pyCode + "EOF\ncat > " + basePath + " <<'EOF'\n" + baseCode + "EOF\npython3 " + pyPath + "\npython3 " + basePath
+			sendBash(w, script, "call_2")
+			return
+		}
+		claim := map[string]any{
+			"kind": "vuln", "target": targetSrv.URL + "/api/orders", "vuln_class": "unauth_api", "location": "/api/orders",
+			"title": "订单接口未授权", "plain": "不用登录就能查到订单号和手机号", "fix": "给接口加登录鉴权",
+			"poc_script": pyPath, "baseline_script": pyPath + "_base.py", "expect_contains": "13912345678",
+		}
+		sendText(w, "已写好 PoC 并复现成功。\nCLAIM: "+jsonStrMap(claim)+"\nVERDICT: verified 确认订单接口未授权泄露手机号")
 	}))
-	defer llmSrv.Close()
-
 	work := t.TempDir()
 	bin := filepath.Join(work, "safeguard-auto")
 	build := exec.Command("go", "build", "-o", bin, ".")
@@ -76,7 +93,8 @@ func TestSafeguardAutoBinaryEndToEndVerifiedReport(t *testing.T) {
 		t.Fatalf("report.md not written: %v\nstdout/stderr:\n%s", err, out)
 	}
 	if !strings.Contains(string(md), "不用登录就能查到订单号和手机号") {
-		t.Fatalf("expected verified loot in report.md:\n%s", md)
+		leads, _ := os.ReadFile(filepath.Join(runDir, "open_leads.md"))
+		t.Fatalf("expected verified loot in report.md:\n%s\nOPEN_LEADS:\n%s\nSTDOUT:\n%s", md, leads, out)
 	}
 	if strings.Contains(string(out), "dummy-test-key") {
 		t.Fatalf("LLM API key leaked into CLI output")
@@ -86,4 +104,16 @@ func TestSafeguardAutoBinaryEndToEndVerifiedReport(t *testing.T) {
 func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func jsonStr(s string) string            { b, _ := json.Marshal(s); return string(b) }
+func jsonStrMap(m map[string]any) string { b, _ := json.Marshal(m); return string(b) }
+func sendText(w http.ResponseWriter, txt string) {
+	b, _ := json.Marshal(txt)
+	_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", string(b))
+}
+func sendBash(w http.ResponseWriter, cmd, id string) {
+	args, _ := json.Marshal(map[string]string{"command": cmd})
+	_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\""+id+"\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":%s}}]}}]}\n\n", jsonStr(string(args)))
+	_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 }

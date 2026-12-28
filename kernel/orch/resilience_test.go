@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"iter"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func TestModelMidStreamFailureSalvageAndContinue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Done {
+	if strings.HasPrefix(rep.StopReason, "error:") || rep.StopReason == "cancelled" {
 		t.Fatalf("run aborted on transient stream failure instead of recovering: %+v", rep)
 	}
 }

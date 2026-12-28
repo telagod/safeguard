@@ -419,6 +419,8 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 		v.cfg.Credentials = d
 	}
 	out := v.cfg.Credentials.VerifyCredential(ctx, c)
+	finalProvider := firstNonEmptyStr(out.Provider, firstNonEmptyStr(c.Provider, "unknown"))
+	vd.Key = "cred:" + strings.ToLower(finalProvider) + ":" + maskSecretHash(c.Secret)
 	qual := verifier.ApplyQualificationMetadata(&out, firstNonEmptyStr(c.SecretKind, metaString(out.Metadata, "secret_kind")))
 	vd.SpendUSD = qual.SpendCapacityUSD
 	vd.SpendKnown = qual.SpendCapacityKnown
