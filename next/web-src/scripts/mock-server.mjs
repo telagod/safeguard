@@ -27,7 +27,7 @@ const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
 const daysAgo = (d) => new Date(Date.now() - d * 86400000).toISOString();
 
 // --- in-memory fixture state ---
-let profileSeq = 3;
+let profileSeq = 4;
 let profiles = [
   {
     id: 1,
