@@ -60,11 +60,11 @@ export default function LoginPage() {
   return (
     <div className="space-y-5">
       <div className="space-y-1">
-        <h1 className="font-semibold text-xl tracking-tight">{t("Sign in")}</h1>
+        <h1 suppressHydrationWarning className="font-semibold text-xl tracking-tight">{t("Sign in")}</h1>
         <p className="text-muted-foreground text-sm">{t("Enter the administrator password to open the console.")}</p>
       </div>
       {checking ? (
-        <p className="text-muted-foreground text-sm">{t("Checking the backend service…")}</p>
+        <p suppressHydrationWarning className="text-muted-foreground text-sm">{t("Checking the backend service…")}</p>
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-1.5">

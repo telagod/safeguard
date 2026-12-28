@@ -9,7 +9,10 @@
     "typecheck": "tsc --noEmit",
     "check": "biome check",
     "test:i18n": "node scripts/check-i18n.mjs",
-    "test:i18n:strict": "node scripts/check-i18n.mjs --strict"
+    "test:i18n:strict": "node scripts/check-i18n.mjs --strict",
+    "mock": "node scripts/mock-server.mjs",
+    "format": "biome format --write .",
+    "check:fix": "biome check --write ."
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

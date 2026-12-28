@@ -74,7 +74,7 @@ export default function SetupPage() {
   return (
     <div className="space-y-5">
       <div className="space-y-1">
-        <h1 className="font-semibold text-xl tracking-tight">{t("First-time setup")}</h1>
+        <h1 suppressHydrationWarning className="font-semibold text-xl tracking-tight">{t("First-time setup")}</h1>
         <p className="text-muted-foreground text-sm">
           {t(
             "Create the administrator password. The one-time setup token is printed in the server logs on first start.",
@@ -87,7 +87,7 @@ export default function SetupPage() {
           <AlertDescription>{t("Unable to connect to the backend service")}</AlertDescription>
         </Alert>
       ) : checking ? (
-        <p className="text-muted-foreground text-sm">{t("Checking the backend service…")}</p>
+        <p suppressHydrationWarning className="text-muted-foreground text-sm">{t("Checking the backend service…")}</p>
       ) : (
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-1.5">
