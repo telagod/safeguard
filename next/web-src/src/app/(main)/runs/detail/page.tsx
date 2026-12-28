@@ -1,8 +1,436 @@
 "use client";
 
-import { PageHeader } from "@/components/shell/app-shell";
-import { t } from "@/i18n";
+import * as React from "react";
 
-export default function Page() {
-  return <PageHeader title={t("Run detail")} description={t("This page is being built.")} />;
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  ClockIcon,
+  CpuIcon,
+  GlobeIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  ShieldBanIcon,
+  SquareIcon,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { EgressTab } from "@/components/runs/detail/egress-tab";
+import { LiveStreamTab } from "@/components/runs/detail/live-stream-tab";
+import { LootTab } from "@/components/runs/detail/loot-tab";
+import { OverviewTab } from "@/components/runs/detail/overview-tab";
+import { ReportTab } from "@/components/runs/detail/report-tab";
+import { UsageTab } from "@/components/runs/detail/usage-tab";
+import { useRunEvents } from "@/components/runs/detail/use-run-events";
+import {
+  AddScopeDialog,
+  DenyRulesDialog,
+  ExtendRunDialog,
+  ModelChainDialog,
+} from "@/components/runs/run-action-dialogs";
+import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/app-shell";
+import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Progress } from "@/components/ui/progress";
+import { Separator } from "@/components/ui/separator";
+import { SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
+import { useSnapshot } from "@/hooks/use-snapshot";
+import { t } from "@/i18n";
+import { ApiError, api } from "@/lib/api";
+import { formatRunElapsed } from "@/lib/download";
+import { formatDurationMs, formatTokens } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const DETAIL_TABS = ["overview", "stream", "loot", "egress", "usage", "report"] as const;
+
+export default function RunDetailPage() {
+  const router = useRouter();
+  const [runId] = useQueryState("id", "");
+  const [tab, setTab] = useQueryState("tab", "overview", DETAIL_TABS);
+
+  const [extendOpen, setExtendOpen] = React.useState(false);
+  const [scopeOpen, setScopeOpen] = React.useState(false);
+  const [denyOpen, setDenyOpen] = React.useState(false);
+  const [modelOpen, setModelOpen] = React.useState(false);
+  const [busyAction, setBusyAction] = React.useState<string | null>(null);
+
+  const detailSnap = useSnapshot(
+    runId ? `run:detail:${runId}` : null,
+    async (signal) => {
+      const [detail, queue, profilesRes] = await Promise.all([
+        api.run(runId, signal),
+        api.systemQueue(signal).catch(() => undefined),
+        api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
+      ]);
+      return {
+        run: detail.run,
+        verified: detail.verified ?? [],
+        excluded: detail.excluded ?? [],
+        queue,
+        profiles: profilesRes.profiles ?? profilesRes.items ?? [],
+      };
+    },
+    5_000,
+  );
+
+  const run = detailSnap.value?.run;
+  const verified = detailSnap.value?.verified ?? [];
+  const excluded = detailSnap.value?.excluded ?? [];
+  const queue = detailSnap.value?.queue;
+  const profiles = detailSnap.value?.profiles ?? [];
+
+  const isActive = run?.status === "running" || run?.status === "queued";
+  const stream = useRunEvents(run ? run.id : null, Boolean(isActive));
+
+  async function handleStop() {
+    if (!run) return;
+    setBusyAction("stop");
+    try {
+      await api.stopRun(run.id);
+      toast.success(t("Stopped run {target}", { target: run.target }));
+      await detailSnap.refresh(true);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleRerun() {
+    if (!run) return;
+    setBusyAction("rerun");
+    try {
+      const next = await api.rerun(run.id);
+      toast.success(t("Rerun queued for {target}", { target: next.target }));
+      router.push(`/runs/detail?id=${encodeURIComponent(next.id)}`);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  const notFound = !runId || (detailSnap.error instanceof ApiError && detailSnap.error.status === 404);
+
+  const roundsPct = run && run.max_rounds > 0 ? Math.min(100, Math.round((run.rounds / run.max_rounds) * 100)) : 0;
+  const tokensPct = run && run.max_tokens > 0 ? Math.min(100, Math.round((run.tokens_used / run.max_tokens) * 100)) : 0;
+  let tokensProgress = 0;
+  if (run && run.max_tokens > 0) {
+    tokensProgress = tokensPct;
+  } else if (run && run.tokens_used > 0) {
+    tokensProgress = 100;
+  }
+  const elapsedSec = React.useMemo(() => {
+    if (!run?.started_at) return 0;
+    const start = Date.parse(run.started_at);
+    const end = run.ended_at ? Date.parse(run.ended_at) : Date.now();
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return 0;
+    return Math.max(0, Math.floor((end - start) / 1000));
+  }, [run?.started_at, run?.ended_at]);
+  const durationPct =
+    run && run.max_duration_sec > 0 ? Math.min(100, Math.round((elapsedSec / run.max_duration_sec) * 100)) : 0;
+
+  return (
+    <div className="flex min-h-full min-w-0 flex-col">
+      {/* Top sticky header (AppShell sets isFullBleed on /runs/detail) */}
+      <header className="bg-background/80 sticky top-0 z-30 flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 backdrop-blur-md sm:px-4 lg:px-6">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <SidebarTrigger className="-ml-1" />
+          <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
+          <Button asChild variant="ghost" size="sm" className="gap-1 px-2">
+            <Link prefetch={false} href="/runs">
+              <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+              <span>{t("Runs")}</span>
+            </Link>
+          </Button>
+          {run && (
+            <>
+              <span className="text-muted-foreground hidden sm:inline">/</span>
+              <span className="hidden truncate font-mono text-xs font-medium sm:inline">{run.target}</span>
+              <span className="text-muted-foreground hidden font-mono text-xs sm:inline">#{run.run_seq}</span>
+            </>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("Refresh")}
+            onClick={() => {
+              void detailSnap.refresh(true);
+              void stream.refresh();
+            }}
+          >
+            <RefreshCwIcon className={cn("size-3.5", detailSnap.refreshing && "animate-spin")} />
+          </Button>
+          <LocaleSwitcher />
+          <ThemeToggleButton />
+        </div>
+      </header>
+
+      <div className="min-w-0 flex-1 overflow-x-hidden p-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-6">
+        {notFound && (
+          <Empty className="bg-card mx-auto mt-8 max-w-lg border py-12">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <AlertTriangleIcon />
+              </EmptyMedia>
+              <EmptyTitle>{!runId ? t("No run selected") : t("Run not found")}</EmptyTitle>
+              <EmptyDescription>
+                {!runId
+                  ? t("Select a run from the Runs list to inspect its live stream, findings, and report.")
+                  : t("The requested run could not be found or has been deleted.")}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button asChild>
+                <Link prefetch={false} href="/runs">
+                  <ArrowLeftIcon className="size-4" />
+                  {t("Back to runs")}
+                </Link>
+              </Button>
+            </EmptyContent>
+          </Empty>
+        )}
+        {!notFound && !run && (
+          <div className="grid gap-4">
+            <Skeleton className="h-28 rounded-xl" />
+            <Skeleton className="h-10 w-80 rounded-lg" />
+            <Skeleton className="h-72 rounded-xl" />
+          </div>
+        )}
+        {!notFound && run && (
+          <div className="grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0">
+            {/* Run header summary + actions */}
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    domain="task"
+                    value={run.status}
+                    dot
+                    className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+                  />
+                  <h1 className="truncate font-mono text-lg font-semibold tracking-tight sm:text-xl">{run.target}</h1>
+                  <Badge variant="outline" className="font-mono text-xs">
+                    #{run.run_seq}
+                  </Badge>
+                  {run.stop_reason && (
+                    <Badge variant="secondary" className="font-mono text-xs">
+                      {run.stop_reason}
+                    </Badge>
+                  )}
+                  {queue && (
+                    <Badge variant="outline" className="text-muted-foreground font-mono text-[11px]">
+                      {t("Queue: {running}/{max} running · {queued} queued", {
+                        running: queue.running,
+                        max: queue.max_concurrent,
+                        queued: queue.queued,
+                      })}
+                    </Badge>
+                  )}
+                </div>
+                {run.objective && <p className="text-muted-foreground text-sm">{run.objective}</p>}
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {isActive && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleStop()}
+                  >
+                    <SquareIcon className="size-3.5" />
+                    {t("Stop")}
+                  </Button>
+                )}
+                {run.status === "running" && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => setExtendOpen(true)}>
+                    <ClockIcon className="size-3.5" />
+                    {t("Extend")}
+                  </Button>
+                )}
+                <Button type="button" size="sm" variant="outline" onClick={() => setScopeOpen(true)}>
+                  <GlobeIcon className="size-3.5" />
+                  {t("Add scope")}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setDenyOpen(true)}>
+                  <ShieldBanIcon className="size-3.5" />
+                  {t("Deny rules")}
+                </Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setModelOpen(true)}>
+                  <CpuIcon className="size-3.5" />
+                  {t("Model chain")}
+                </Button>
+                {!isActive && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleRerun()}
+                  >
+                    <RotateCcwIcon className="size-3.5" />
+                    {t("Rerun")}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {run.error && (
+              <Alert variant="destructive">
+                <AlertTriangleIcon />
+                <AlertTitle>{t("Run error")}</AlertTitle>
+                <AlertDescription className="font-mono text-xs">{run.error}</AlertDescription>
+              </Alert>
+            )}
+
+            {detailSnap.error && (
+              <Alert variant="destructive">
+                <AlertDescription>{detailSnap.error.message}</AlertDescription>
+              </Alert>
+            )}
+
+            {/* Progress cards */}
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Card size="sm">
+                <CardContent className="grid gap-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">{t("Rounds")}</span>
+                    <span className="font-mono font-medium">
+                      {run.rounds} / {run.max_rounds > 0 ? run.max_rounds : "∞"}
+                    </span>
+                  </div>
+                  <Progress value={roundsPct} className="h-1.5" />
+                </CardContent>
+              </Card>
+              <Card size="sm">
+                <CardContent className="grid gap-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">{t("Tokens")}</span>
+                    <span className="font-mono font-medium">
+                      {formatTokens(run.tokens_used)}
+                      {run.max_tokens > 0 ? ` / ${formatTokens(run.max_tokens)}` : ""}
+                    </span>
+                  </div>
+                  <Progress value={tokensProgress} className="h-1.5" />
+                </CardContent>
+              </Card>
+              <Card size="sm">
+                <CardContent className="grid gap-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">{t("Duration")}</span>
+                    <span className="font-mono font-medium">
+                      {formatRunElapsed(run.started_at, run.ended_at)}
+                      {run.max_duration_sec > 0 ? ` / ${formatDurationMs(run.max_duration_sec * 1000)}` : ""}
+                    </span>
+                  </div>
+                  <Progress value={durationPct} className="h-1.5" />
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* 6 Tabs */}
+            <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
+              <div className="max-w-full min-w-0 overflow-x-auto pb-1">
+                <TabsList className="w-max sm:w-fit">
+                  <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
+                  <TabsTrigger value="stream">
+                    {t("Live stream")}
+                    <Badge variant="secondary" className="ml-1.5 font-mono text-[10px]">
+                      {stream.events.length}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="loot">
+                    {t("Loot")}
+                    <Badge variant="secondary" className="ml-1.5 font-mono text-[10px]">
+                      {verified.length + excluded.length}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="egress">{t("Network (Egress)")}</TabsTrigger>
+                  <TabsTrigger value="usage">{t("Usage")}</TabsTrigger>
+                  <TabsTrigger value="report">{t("Report")}</TabsTrigger>
+                </TabsList>
+              </div>
+
+              <TabsContent value="overview">
+                <OverviewTab
+                  run={run}
+                  verified={verified}
+                  excluded={excluded}
+                  profiles={profiles}
+                  onOpenLoot={() => setTab("loot")}
+                />
+              </TabsContent>
+
+              <TabsContent value="stream">
+                <LiveStreamTab
+                  events={stream.events}
+                  mode={stream.mode}
+                  loading={stream.loading}
+                  error={stream.error}
+                  onRefresh={() => void stream.refresh()}
+                />
+              </TabsContent>
+
+              <TabsContent value="loot">
+                <LootTab verified={verified} excluded={excluded} onUpdated={() => void detailSnap.refresh(true)} />
+              </TabsContent>
+
+              <TabsContent value="egress">
+                <EgressTab runId={run.id} />
+              </TabsContent>
+
+              <TabsContent value="usage">
+                <UsageTab runId={run.id} />
+              </TabsContent>
+
+              <TabsContent value="report">
+                <ReportTab runId={run.id} target={run.target} />
+              </TabsContent>
+            </Tabs>
+
+            <ExtendRunDialog
+              run={run}
+              open={extendOpen}
+              onOpenChange={setExtendOpen}
+              onUpdated={() => void detailSnap.refresh(true)}
+            />
+            <AddScopeDialog
+              run={run}
+              open={scopeOpen}
+              onOpenChange={setScopeOpen}
+              onUpdated={() => void detailSnap.refresh(true)}
+            />
+            <DenyRulesDialog
+              run={run}
+              open={denyOpen}
+              onOpenChange={setDenyOpen}
+              onUpdated={() => void detailSnap.refresh(true)}
+            />
+            <ModelChainDialog
+              run={run}
+              profiles={profiles}
+              open={modelOpen}
+              onOpenChange={setModelOpen}
+              onUpdated={() => void detailSnap.refresh(true)}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
