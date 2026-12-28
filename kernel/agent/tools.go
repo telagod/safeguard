@@ -44,6 +44,9 @@ func (a *Agent) runStep(ctx context.Context, turn, step int) (session.TurnEndRea
 		req := llm.Request{
 			Model: a.opts.Model, System: system, Messages: msgs,
 			Tools: tools, MaxTokens: a.opts.MaxTokens,
+			ReasoningEffort: a.opts.ReasoningEffort, Temperature: a.opts.Temperature,
+			ThinkingType: a.opts.ThinkingType, ThinkingBudget: a.opts.ThinkingBudget,
+			MaxTokensField: a.opts.MaxTokensField,
 		}
 
 		var (

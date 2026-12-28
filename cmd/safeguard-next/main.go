@@ -22,12 +22,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/telagod/safeguard/next/auth"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
+	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/server"
+	"github.com/telagod/safeguard/next/settings"
 	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/web"
 )
@@ -43,6 +47,8 @@ func main() {
 		wsRoot       = flag.String("workspace-root", envOr("WORKSPACE_ROOT", "/app/data-next/tasks"), "host workspace root mounted by runner")
 		auRoot       = flag.String("audit-root", envOr("AUDIT_ROOT", "/app/data-next/egress-audit"), "host audit root mounted by runner")
 		skillsDir    = flag.String("skills-dir", envOr("SKILLS_DIR", "/opt/next-skills"), "skills library directory (mounted into sandbox)")
+		origins      = flag.String("allowed-origins", envOr("SAFEGUARD_NEXT_ALLOWED_ORIGINS", ""), "comma-separated CORS origins (empty = same-origin)")
+		version      = flag.String("version", "next-dev", "reported version")
 	)
 	flag.Parse()
 
@@ -69,6 +75,16 @@ func main() {
 	}
 	mm := models.NewManager(st, box)
 
+	sms := settings.NewManager(st, box)
+	guard := netguard.New()
+	authSvc, err := auth.New(st, box, *dataDir)
+	if err != nil {
+		log.Fatalf("auth init: %v", err)
+	}
+	if err := authSvc.EnsureSetupToken(ctx); err != nil {
+		log.Printf("setup token warning: %v", err)
+	}
+
 	mgr, err := manager.New(manager.Config{
 		DataDir:       filepath.Join(*dataDir, "artifacts"),
 		WorkspaceRoot: *wsRoot,
@@ -78,6 +94,8 @@ func main() {
 		RunnerToken:   *runnerToken,
 		RunIsolation:  *runIsolation,
 		MaxConcurrent: 3,
+		Settings:      sms,
+		Guard:         guard,
 	}, st, mm)
 	if err != nil {
 		log.Fatalf("manager init: %v", err)
@@ -85,6 +103,8 @@ func main() {
 	if err := mgr.Recover(ctx); err != nil {
 		log.Printf("recover interrupted runs warning: %v", err)
 	}
+	mgr.Start(ctx)
+	defer mgr.Close()
 
 	// Seed a default model from environment if no model is configured yet.
 	if list, err := st.ListModels(ctx); err == nil && len(list) == 0 {
@@ -104,9 +124,14 @@ func main() {
 		}
 	}
 
+	var allowed []string
+	for _, o := range splitComma(*origins) {
+		allowed = append(allowed, o)
+	}
 	staticFS := web.FS()
 	h := server.New(&server.Server{
-		Store: st, Models: mm, Manager: mgr, StaticFS: staticFS,
+		Store: st, Models: mm, Manager: mgr, Auth: authSvc, Guard: guard,
+		AllowedOrigins: allowed, Version: *version, StaticFS: staticFS,
 	})
 
 	srv := &http.Server{
@@ -126,6 +151,16 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http serve: %v", err)
 	}
+}
+
+func splitComma(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func envOr(key, def string) string {

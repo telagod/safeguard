@@ -84,14 +84,14 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 	if !o.cfg.DisableInitPass {
 		o.runInitPass(ctx, sandboxWorkdir, &res)
 		if ctx.Err() != nil {
-			res.StopReason = stopReasonForCtx(ctx)
+			res.StopReason = o.stopReasonForCtx(ctx)
 			return res
 		}
 	}
 
 	for {
 		if ctx.Err() != nil {
-			stopReason = stopReasonForCtx(ctx)
+			stopReason = o.stopReasonForCtx(ctx)
 			break
 		}
 		if o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens {
@@ -244,8 +244,8 @@ finish:
 	return res
 }
 
-func stopReasonForCtx(ctx context.Context) string {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+func (o *Orch) stopReasonForCtx(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || o.timedOut.Load() {
 		return "timeout"
 	}
 	return "cancelled"
@@ -430,7 +430,7 @@ func (o *Orch) runAttackSegment(
 
 	for {
 		if ctx.Err() != nil {
-			out.Kind = stopReasonForCtx(ctx)
+			out.Kind = o.stopReasonForCtx(ctx)
 			out.Err = ctx.Err()
 			return out
 		}
@@ -495,7 +495,7 @@ func (o *Orch) runAttackSegment(
 		}
 
 		if ctx.Err() != nil {
-			out.Kind = stopReasonForCtx(ctx)
+			out.Kind = o.stopReasonForCtx(ctx)
 			out.Err = ctx.Err()
 			return out
 		}
@@ -629,6 +629,13 @@ func (o *Orch) buildAgentForSession(ctx context.Context, sess *session.Session, 
 	return o.buildAgentWithFlag(ctx, sess, compactions, live, preStepStop)
 }
 
+func (o *Orch) modelMaxTokens() int {
+	if o.cfg.ModelMaxTokens > 0 {
+		return o.cfg.ModelMaxTokens
+	}
+	return 8192
+}
+
 func (o *Orch) addUsage(u llm.Usage) {
 	if u.InputTokens > 0 || u.OutputTokens > 0 {
 		o.addTokens(u.InputTokens, u.OutputTokens)
@@ -644,7 +651,12 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 		Provider:              o.cfg.Provider,
 		Tools:                 reg,
 		Session:               sess,
-		MaxTokens:             8192,
+		MaxTokens:             o.modelMaxTokens(),
+		ReasoningEffort:       o.cfg.ReasoningEffort,
+		Temperature:           o.cfg.Temperature,
+		ThinkingType:          o.cfg.ThinkingType,
+		ThinkingBudget:        o.cfg.ThinkingBudget,
+		MaxTokensField:        o.cfg.MaxTokensField,
 		MaxParallelToolCalls:  8,
 		MaxCompactionsPerTurn: 4,
 		Compact:               compact,
@@ -678,7 +690,12 @@ func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, co
 		Provider:              o.cfg.Provider,
 		Tools:                 reg,
 		Session:               sess,
-		MaxTokens:             8192,
+		MaxTokens:             o.modelMaxTokens(),
+		ReasoningEffort:       o.cfg.ReasoningEffort,
+		Temperature:           o.cfg.Temperature,
+		ThinkingType:          o.cfg.ThinkingType,
+		ThinkingBudget:        o.cfg.ThinkingBudget,
+		MaxTokensField:        o.cfg.MaxTokensField,
 		MaxParallelToolCalls:  8,
 		MaxCompactionsPerTurn: 4,
 		Compact:               compact,
@@ -914,7 +931,7 @@ func (o *Orch) generateHandoffSummary(ctx context.Context, sess *session.Session
 		sb.WriteString("[" + it.role + "] " + clipRunesStr(it.text, 2000) + "\n")
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	cctx, cancel := context.WithTimeout(llm.WithPurpose(ctx, "handoff"), 30*time.Second)
 	defer cancel()
 	var summaryText string
 	var usageReported bool

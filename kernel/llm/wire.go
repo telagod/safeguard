@@ -12,14 +12,15 @@ import (
 // ---------------------------------------------------------------------------
 
 type openAIRequest struct {
-	Model           string          `json:"model"`
-	Messages        []openAIMessage `json:"messages"`
-	Tools           []openAITool    `json:"tools,omitempty"`
-	MaxTokens       int             `json:"max_tokens,omitempty"`
-	Stream          bool            `json:"stream"`
-	StreamOptions   map[string]any  `json:"stream_options,omitempty"`
-	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
-	Temperature     *float64        `json:"temperature,omitempty"`
+	Model               string          `json:"model"`
+	Messages            []openAIMessage `json:"messages"`
+	Tools               []openAITool    `json:"tools,omitempty"`
+	MaxTokens           int             `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
+	Stream              bool            `json:"stream"`
+	StreamOptions       map[string]any  `json:"stream_options,omitempty"`
+	ReasoningEffort     string          `json:"reasoning_effort,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
 }
 
 type openAIMessage struct {
@@ -135,9 +136,15 @@ func buildOpenAIRequest(req Request) ([]byte, error) {
 		})
 	}
 	wire := openAIRequest{
-		Model: req.Model, Messages: msgs, MaxTokens: req.MaxTokens,
+		Model: req.Model, Messages: msgs,
 		Stream: true, StreamOptions: map[string]any{"include_usage": true},
 		ReasoningEffort: req.ReasoningEffort, Temperature: req.Temperature,
+	}
+	switch req.MaxTokensField {
+	case "max_completion_tokens":
+		wire.MaxCompletionTokens = req.MaxTokens
+	default:
+		wire.MaxTokens = req.MaxTokens
 	}
 	if len(tools) > 0 {
 		wire.Tools = tools
@@ -390,14 +397,15 @@ func (s *streamAccumulator) complete(sawDone bool) bool {
 // ---------------------------------------------------------------------------
 
 type anthropicRequest struct {
-	Model       string             `json:"model"`
-	MaxTokens   int                `json:"max_tokens"`
-	System      string             `json:"system,omitempty"`
-	Messages    []anthropicMessage `json:"messages"`
-	Tools       []anthropicTool    `json:"tools,omitempty"`
-	Stream      bool               `json:"stream"`
-	Temperature *float64           `json:"temperature,omitempty"`
-	Thinking    map[string]any     `json:"thinking,omitempty"`
+	Model        string             `json:"model"`
+	MaxTokens    int                `json:"max_tokens"`
+	System       string             `json:"system,omitempty"`
+	Messages     []anthropicMessage `json:"messages"`
+	Tools        []anthropicTool    `json:"tools,omitempty"`
+	Stream       bool               `json:"stream"`
+	Temperature  *float64           `json:"temperature,omitempty"`
+	Thinking     map[string]any     `json:"thinking,omitempty"`
+	OutputConfig map[string]any     `json:"output_config,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -499,6 +507,22 @@ func buildAnthropicRequest(req Request) ([]byte, error) {
 	body := anthropicRequest{
 		Model: req.Model, MaxTokens: req.MaxTokens, System: req.System,
 		Messages: msgs, Tools: tools, Stream: true, Temperature: req.Temperature,
+	}
+	switch req.ThinkingType {
+	case "disabled":
+		body.Thinking = map[string]any{"type": "disabled"}
+	case "enabled":
+		budget := req.ThinkingBudget
+		if budget <= 0 {
+			budget = req.MaxTokens - 1024
+		}
+		if budget < 1024 {
+			budget = 1024
+		}
+		body.Thinking = map[string]any{"type": "enabled", "budget_tokens": budget}
+	}
+	if req.ReasoningEffort != "" {
+		body.OutputConfig = map[string]any{"effort": req.ReasoningEffort}
 	}
 	return json.Marshal(body)
 }

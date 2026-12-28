@@ -244,7 +244,7 @@ func runSecuritySummaryCallWithUsage(ctx context.Context, prov llm.Provider, mod
 		prompt = prompt[:halfHead] + "\n\n[... middle section omitted to fit summary request — see Deterministic Dead-End Notes below ...]\n\n" + prompt[len(prompt)-tail:]
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	cctx, cancel := context.WithTimeout(llm.WithPurpose(ctx, "compaction"), 45*time.Second)
 	defer cancel()
 	var out string
 	var reported bool

@@ -1,5 +1,5 @@
-// Package server implements the minimal REST + SSE HTTP API for safeguard-next
-// using only the Go standard library.
+// Package server implements the REST + SSE HTTP API for safeguard-next using
+// only the Go standard library.
 package server
 
 import (
@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/telagod/safeguard/kernel/orch"
+	"github.com/telagod/safeguard/next/auth"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
+	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/store"
 )
 
@@ -23,49 +25,192 @@ type Server struct {
 	Store   *store.Store
 	Models  *models.Manager
 	Manager *manager.Manager
+	// Auth is the admin auth service; nil disables authentication (tests / compat).
+	Auth *auth.Service
+	// Guard is the SSRF guard for test/check endpoints (defaults to netguard.New).
+	Guard *netguard.Guard
+	// AllowedOrigins lists CORS origins; empty = same-origin only (no CORS headers).
+	AllowedOrigins []string
+	// Version is reported by /api/health.
+	Version string
 	// StaticFS serves the embedded SPA (optional; if nil, API-only mode).
 	StaticFS http.FileSystem
 }
 
 // New builds the http.Handler with all routes registered.
 func New(s *Server) http.Handler {
+	if s.Guard == nil {
+		s.Guard = netguard.New()
+		if s.Manager != nil {
+			if g := s.Manager.Guard(); g != nil {
+				s.Guard = g
+			}
+		}
+	}
 	mux := http.NewServeMux()
 
-	// Health
+	// Health (public)
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 
-	// Models
+	// Auth
+	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/auth/init", s.handleAuthInit)
+	mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("POST /api/auth/change-password", s.handleAuthChangePassword)
+	mux.HandleFunc("GET /api/auth/me", s.handleAuthMe)
+
+	// Legacy model endpoints (compat superset of /api/llm/profiles)
 	mux.HandleFunc("GET /api/models", s.handleListModels)
 	mux.HandleFunc("POST /api/models", s.handleCreateModel)
 	mux.HandleFunc("POST /api/models/{id}/default", s.handleSetDefaultModel)
 	mux.HandleFunc("DELETE /api/models/{id}", s.handleDeleteModel)
 
+	// LLM profiles / pool / retry policy / test / model listing
+	mux.HandleFunc("GET /api/llm/profiles", s.handleListModels)
+	mux.HandleFunc("POST /api/llm/profiles", s.handleSaveProfile)
+	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.handleDeleteModel)
+	mux.HandleFunc("POST /api/llm/profiles/active", s.handleActivateProfile)
+	mux.HandleFunc("POST /api/llm/test", s.handleLLMTest)
+	mux.HandleFunc("POST /api/llm/models", s.handleLLMListModels)
+	mux.HandleFunc("GET /api/llm/pool", s.handleLLMPool)
+	mux.HandleFunc("POST /api/llm/pool/reset", s.handleLLMPoolReset)
+	mux.HandleFunc("GET /api/llm/retry-policy", s.handleGetRetryPolicy)
+	mux.HandleFunc("POST /api/llm/retry-policy", s.handleSaveRetryPolicy)
+
 	// Runs
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
 	mux.HandleFunc("POST /api/runs", s.handleCreateRun)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
+	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
 	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStopRun)
+	mux.HandleFunc("POST /api/runs/{id}/extend", s.handleExtendRun)
 	mux.HandleFunc("POST /api/runs/{id}/scope", s.handleAddScope)
+	mux.HandleFunc("POST /api/runs/{id}/deny-rules", s.handleDenyRules)
+	mux.HandleFunc("POST /api/runs/{id}/profiles", s.handleUpdateRunProfiles)
+	mux.HandleFunc("POST /api/runs/{id}/rerun", s.handleRerun)
 	mux.HandleFunc("GET /api/runs/{id}/loot", s.handleRunLoot)
 	mux.HandleFunc("GET /api/runs/{id}/report", s.handleRunReport)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.handleRunEvents)
 	mux.HandleFunc("GET /api/runs/{id}/stream", s.handleRunStream)
+	mux.HandleFunc("GET /api/runs/{id}/egress", s.handleRunEgress)
+	mux.HandleFunc("GET /api/runs/{id}/usage", s.handleRunUsage)
+
+	// Loot triage
+	mux.HandleFunc("GET /api/loot", s.handleListLoot)
+	mux.HandleFunc("PATCH /api/loot/{id}", s.handlePatchLoot)
+
+	// Usage analytics
+	mux.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
+	mux.HandleFunc("GET /api/usage/by-profile", s.handleUsageByProfile)
+	mux.HandleFunc("GET /api/usage/by-run", s.handleUsageByRun)
+	mux.HandleFunc("GET /api/usage/recent", s.handleUsageRecent)
+	mux.HandleFunc("GET /api/usage/export.csv", s.handleUsageExport)
+
+	// Settings
+	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
+	mux.HandleFunc("POST /api/settings/intel/test", s.handleIntelTest)
+	mux.HandleFunc("POST /api/settings/proxy/test", s.handleProxyTest)
+
+	// Proxy pool
+	mux.HandleFunc("GET /api/proxy-pool", s.handleProxyPoolList)
+	mux.HandleFunc("POST /api/proxy-pool", s.handleProxyPoolCreate)
+	mux.HandleFunc("PATCH /api/proxy-pool/{id}", s.handleProxyPoolUpdate)
+	mux.HandleFunc("DELETE /api/proxy-pool/{id}", s.handleProxyPoolDelete)
+	mux.HandleFunc("POST /api/proxy-pool/{id}/check", s.handleProxyPoolCheck)
+	mux.HandleFunc("POST /api/proxy-pool/check-all", s.handleProxyPoolCheckAll)
+	mux.HandleFunc("POST /api/proxy-pool/rotate", s.handleProxyPoolRotate)
+
+	// Notifications
+	mux.HandleFunc("GET /api/notify/meta", s.handleNotifyMeta)
+	mux.HandleFunc("GET /api/notify/channels", s.handleNotifyList)
+	mux.HandleFunc("POST /api/notify/channels", s.handleNotifyCreate)
+	mux.HandleFunc("PATCH /api/notify/channels/{id}", s.handleNotifyUpdate)
+	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.handleNotifyDelete)
+	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.handleNotifyTest)
+	mux.HandleFunc("GET /api/notify/deliveries", s.handleNotifyDeliveries)
+
+	// System / metrics / audit
+	mux.HandleFunc("GET /api/system/metrics", s.handleSystemMetrics)
+	mux.HandleFunc("GET /api/system/sandbox", s.handleSystemSandbox)
+	mux.HandleFunc("GET /api/system/queue", s.handleSystemQueue)
+	mux.HandleFunc("GET /api/audit", s.handleAuditLog)
+	mux.HandleFunc("DELETE /api/egress-events", s.handleEgressPurge)
 
 	// SPA static files (everything not under /api/)
 	if s.StaticFS != nil {
 		mux.Handle("/", spaHandler(s.StaticFS))
 	}
-	return corsJSON(mux)
+	return s.withAuth(s.corsJSON(mux))
 }
 
-func corsJSON(next http.Handler) http.Handler {
+// publicPaths are reachable without a bearer token.
+func isPublicPath(r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case p == "/api/health":
+		return true
+	case strings.HasPrefix(p, "/api/auth/"):
+		return true
+	}
+	return false
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		if s.Auth == nil || isPublicPath(r) || !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := ""
+		if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+			token = strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+		} else if q := r.URL.Query().Get("token"); q != "" && strings.HasSuffix(r.URL.Path, "/stream") {
+			// EventSource fallback for the SSE stream (kept for CLI tools).
+			token = q
+		}
+		claims, err := s.Auth.Verify(r.Context(), token)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="safeguard-next"`)
+			writeErr(w, http.StatusUnauthorized, "unauthorized: "+err.Error())
+			return
+		}
+		ctx := context.WithValue(r.Context(), claimsKey{}, claims)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+type claimsKey struct{}
+
+func (s *Server) corsJSON(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			allowed := ""
+			for _, o := range s.AllowedOrigins {
+				if o == "*" || strings.EqualFold(o, origin) {
+					allowed = origin
+					if o == "*" {
+						allowed = "*"
+					}
+					break
+				}
+			}
+			if allowed != "" {
+				w.Header().Set("Access-Control-Allow-Origin", allowed)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			}
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -112,19 +257,54 @@ func decodeJSON(r *http.Request, dst any) error {
 	return json.Unmarshal(b, dst)
 }
 
-// --- Handlers ---
+func (s *Server) audit(r *http.Request, action, target, detail string) {
+	if s.Store == nil {
+		return
+	}
+	actor := "admin"
+	if v := r.Context().Value(claimsKey{}); v != nil {
+		if c, ok := v.(*auth.Claims); ok && c.Subject != "" {
+			actor = c.Subject
+		}
+	}
+	_ = s.Store.InsertAudit(r.Context(), actor, action, target, detail)
+}
+
+func clientIP(r *http.Request) string {
+	if f := r.Header.Get("X-Forwarded-For"); f != "" {
+		return strings.TrimSpace(strings.Split(f, ",")[0])
+	}
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+// --- Health ---
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"ok": true, "service": "safeguard-next", "time": time.Now().UTC()}
+	if s.Version != "" {
+		out["version"] = s.Version
+	}
+	out["auth_enabled"] = s.Auth != nil
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	if rh, err := s.Manager.RunnerHealth(ctx); err == nil {
-		out["runner"] = rh
-	} else {
-		out["runner_error"] = err.Error()
+	if s.Manager != nil {
+		if rh, err := s.Manager.RunnerHealth(ctx); err == nil {
+			out["runner"] = rh
+		} else {
+			out["runner_error"] = err.Error()
+		}
+		if q := s.Manager.SchedulerInfo(); true {
+			out["queue"] = map[string]any{"running": q.Running, "queued": q.Queued, "max_concurrent": q.MaxConcurrent, "paused": q.Paused, "paused_reason": q.PausedReason}
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// --- Legacy model handlers (kept for compatibility; full profile logic in handlers_llm.go) ---
 
 func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Models.List(r.Context())
@@ -132,7 +312,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": list})
+	writeJSON(w, 200, map[string]any{"profiles": list, "items": list})
 }
 
 func (s *Server) handleCreateModel(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +326,7 @@ func (s *Server) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.audit(r, "model.create", c.Name, "id="+strconv.FormatInt(c.ID, 10))
 	writeJSON(w, 201, c.View())
 }
 
@@ -159,20 +340,32 @@ func (s *Server) handleSetDefaultModel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.audit(r, "model.activate", strconv.FormatInt(id, 10), "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err := s.Models.Delete(r.Context(), id); err != nil {
-		writeErr(w, 500, err.Error())
+		status := 500
+		if errors.Is(err, models.ErrNotFound) {
+			status = 404
+		} else if strings.Contains(err.Error(), "cannot delete the active") {
+			status = 400
+		} else if strings.Contains(err.Error(), "not found") {
+			status = 404
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
+	s.audit(r, "model.delete", strconv.FormatInt(id, 10), "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
+// --- Runs (basic handlers; extended ones in handlers_runs.go) ---
+
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListRuns(r.Context(), 50)
+	list, err := s.Store.ListRuns(r.Context(), 200)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -180,7 +373,6 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []*store.Run{}
 	}
-	// Attach verified loot counts for cards on the list view.
 	type runCard struct {
 		*store.Run
 		VerifiedCount int `json:"verified_count"`
@@ -207,13 +399,10 @@ func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.Manager.Create(r.Context(), in)
 	if err != nil {
-		code := 400
-		if strings.Contains(err.Error(), "model not configured") {
-			code = 400
-		}
-		writeErr(w, code, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
+	s.audit(r, "run.create", run.ID, run.Target)
 	writeJSON(w, 201, run)
 }
 
@@ -258,6 +447,7 @@ func (s *Server) handleStopRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.audit(r, "run.stop", id, "")
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
@@ -277,6 +467,7 @@ func (s *Server) handleAddScope(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.audit(r, "run.scope", id, strings.Join(body.Domains, ",")+" "+strings.Join(body.CIDRs, ","))
 	writeJSON(w, 200, run)
 }
 
@@ -361,6 +552,7 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
 	var after int64
 	if la := r.Header.Get("Last-Event-ID"); la != "" {

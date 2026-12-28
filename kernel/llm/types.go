@@ -128,6 +128,15 @@ type Request struct {
 	MaxTokens       int       `json:"max_tokens,omitempty"`
 	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
 	Temperature     *float64  `json:"temperature,omitempty"`
+	// ThinkingType controls an explicit thinking switch: "" = not sent,
+	// "disabled" = send disabled, "enabled" = send enabled with a budget.
+	ThinkingType string `json:"thinking_type,omitempty"`
+	// ThinkingBudget is the Anthropic thinking budget_tokens when enabled
+	// (0 = derive from MaxTokens).
+	ThinkingBudget int `json:"thinking_budget,omitempty"`
+	// MaxTokensField selects the OpenAI field that carries the output cap:
+	// "" or "max_tokens" (default) vs "max_completion_tokens".
+	MaxTokensField string `json:"max_tokens_field,omitempty"`
 }
 
 // StreamEventKind classifies streamed model events.

@@ -33,6 +33,12 @@ type ProviderConfig struct {
 	IdleTimeout time.Duration // max time between streamed events; default 120s
 	MaxTokens   int           // default max_tokens if Request.MaxTokens is 0
 	Temperature *float64
+	// ReasoningEffort, ThinkingType, ThinkingBudget and MaxTokensField are
+	// request defaults applied when the caller leaves them empty.
+	ReasoningEffort string
+	ThinkingType    string
+	ThinkingBudget  int
+	MaxTokensField  string
 	// MaxRetries applies transport/5xx/429 retries at the provider level.
 	// Default 0 (caller / retry wrapper owns retry policy).
 	MaxRetries     int
@@ -93,6 +99,18 @@ func (p *provider) Stream(ctx context.Context, req Request) iter.Seq2[StreamEven
 		}
 		if req.Temperature == nil {
 			req.Temperature = p.cfg.Temperature
+		}
+		if req.ReasoningEffort == "" {
+			req.ReasoningEffort = p.cfg.ReasoningEffort
+		}
+		if req.ThinkingType == "" {
+			req.ThinkingType = p.cfg.ThinkingType
+		}
+		if req.ThinkingBudget == 0 {
+			req.ThinkingBudget = p.cfg.ThinkingBudget
+		}
+		if req.MaxTokensField == "" {
+			req.MaxTokensField = p.cfg.MaxTokensField
 		}
 		var (
 			body []byte

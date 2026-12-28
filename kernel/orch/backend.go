@@ -110,6 +110,17 @@ func (b *Backend) UpdateScope(domains, cidrs []string, allowPublic bool) {
 	b.policyFrozen = true
 }
 
+// UpdatePolicy replaces the frozen network scope plus deny rules.
+func (b *Backend) UpdatePolicy(domains, cidrs []string, allowPublic bool, deny []prodsandbox.EgressDenyRule) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.scopeDomains = append([]string(nil), domains...)
+	b.scopeCIDRs = append([]string(nil), cidrs...)
+	b.allowPublic = allowPublic
+	b.denyRules = append([]prodsandbox.EgressDenyRule(nil), deny...)
+	b.policyFrozen = true
+}
+
 // Root returns the container run root directory (or local root in local mode).
 func (b *Backend) Root() string { return b.cfg.RootDir }
 

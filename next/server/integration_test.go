@@ -69,8 +69,8 @@ func TestNextStackRealPGAndHTTP(t *testing.T) {
 	}
 	// Verify v2_ tables exist.
 	var cnt int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'v2_%'`).Scan(&cnt); err != nil || cnt != 4 {
-		t.Fatalf("expected 4 v2_ tables, got %d (err=%v)", cnt, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'v2_%'`).Scan(&cnt); err != nil || cnt != 13 {
+		t.Fatalf("expected 13 v2_ tables, got %d (err=%v)", cnt, err)
 	}
 
 	dataDir := t.TempDir()
@@ -196,6 +196,7 @@ func TestNextStackRealPGAndHTTP(t *testing.T) {
 	}
 
 	// Test Recover: insert orphan running row and call Recover.
+	_ = st.DeleteRun(ctx, "r_orphan_test")
 	orphan := &store.Run{ID: "r_orphan_test", Target: "example.org", Status: store.RunStatusRunning, PolicyRevision: 1, MaxRounds: 10, MaxDurationSec: 60}
 	if err := st.InsertRun(ctx, orphan); err != nil {
 		t.Fatal(err)

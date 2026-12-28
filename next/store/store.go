@@ -1,7 +1,6 @@
 // Package store is the persistence layer for the next-generation system.
-// It connects to PostgreSQL via pgx/v5 and ONLY creates/reads/writes four v2_
-// tables (v2_runs, v2_loot, v2_events, v2_model_configs). It never touches any
-// pre-existing table.
+// It connects to PostgreSQL via pgx/v5 and ONLY creates/reads/writes v2_ tables.
+// It never touches any pre-existing table.
 package store
 
 import (
@@ -18,6 +17,7 @@ var ErrNotFound = errors.New("record not found")
 
 // RunStatus values stored in v2_runs.status.
 const (
+	RunStatusQueued      = "queued"
 	RunStatusRunning     = "running"
 	RunStatusDone        = "done"
 	RunStatusStopped     = "stopped"
@@ -25,19 +25,29 @@ const (
 	RunStatusError       = "error"
 )
 
+// EgressRule is a stored per-run network deny rule.
+type EgressRule struct {
+	Kind    string `json:"kind"` // domain | cidr | ip
+	Pattern string `json:"pattern"`
+}
+
 // Run is one autonomous engagement stored in v2_runs.
 type Run struct {
-	ID                string   `json:"id"`      // UUID-like string; also used as runner TaskID
-	RunSeq            int64    `json:"run_seq"` // monotonic sequence -> runner RunDir = "i<RunSeq>"
-	Target            string   `json:"target"`
-	Objective         string   `json:"objective,omitempty"`
-	ScopeDomains      []string `json:"scope_domains,omitempty"`
-	ScopeCIDRs        []string `json:"scope_cidrs,omitempty"`
-	AllowPublicEgress bool     `json:"allow_public_egress"`
+	ID                string       `json:"id"`      // UUID-like string; also used as runner TaskID
+	RunSeq            int64        `json:"run_seq"` // monotonic sequence -> runner RunDir = "i<RunSeq>"
+	Target            string       `json:"target"`
+	Objective         string       `json:"objective,omitempty"`
+	ScopeDomains      []string     `json:"scope_domains,omitempty"`
+	ScopeCIDRs        []string     `json:"scope_cidrs,omitempty"`
+	AllowPublicEgress bool         `json:"allow_public_egress"`
+	DenyRules         []EgressRule `json:"deny_rules,omitempty"`
 
-	PolicyRevision int64  `json:"policy_revision"` // >=1, bumped on explicit user scope additions
-	Status         string `json:"status"`
-	ModelConfigID  int64  `json:"model_config_id,omitempty"`
+	PolicyRevision int64   `json:"policy_revision"` // >=1, bumped on explicit user scope additions
+	Status         string  `json:"status"`
+	ModelConfigID  int64   `json:"model_config_id,omitempty"`
+	ProfileIDs     []int64 `json:"profile_ids,omitempty"` // optional per-run fallback chain
+	Rotate         bool    `json:"rotate,omitempty"`
+	EnableIntel    bool    `json:"enable_intel,omitempty"`
 
 	MaxRounds      int   `json:"max_rounds"`
 	MaxDurationSec int   `json:"max_duration_sec"`
@@ -73,6 +83,10 @@ type Loot struct {
 	Reason        string    `json:"reason,omitempty"`
 	Occurrences   int       `json:"occurrences"`
 	UpdatedAt     time.Time `json:"updated_at"`
+
+	Disposition string   `json:"disposition,omitempty"` // open | confirmed | reported | accepted | rejected | fixed | ignored | duplicate | sealed
+	Note        string   `json:"note,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 // Event is a stream record stored in v2_events for SSE replay & live tail.
@@ -80,9 +94,132 @@ type Event struct {
 	RunID     string         `json:"run_id"`
 	Seq       int64          `json:"seq"`
 	CreatedAt time.Time      `json:"created_at"`
-	Kind      string         `json:"kind"` // log | command | output | status | loot | note | error
+	Kind      string         `json:"kind"` // log | command | output | status | loot | note | error | egress
 	Text      string         `json:"text"`
 	Data      map[string]any `json:"data,omitempty"`
+}
+
+// Setting is one row of the v2_settings key/value store.
+type Setting struct {
+	Key      string
+	Value    []byte // JSON value
+	ValueEnc string // encrypted secret (optional)
+	Updated  time.Time
+}
+
+// LLMUsage is one recorded model call.
+type LLMUsage struct {
+	ID               int64     `json:"id"`
+	RunID            string    `json:"run_id,omitempty"`
+	Round            int       `json:"round,omitempty"`
+	Purpose          string    `json:"purpose,omitempty"`
+	ProfileID        int64     `json:"profile_id,omitempty"`
+	ProfileName      string    `json:"profile_name,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	Format           string    `json:"format,omitempty"`
+	InputTokens      int64     `json:"input_tokens"`
+	OutputTokens     int64     `json:"output_tokens"`
+	CacheReadTokens  int64     `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64     `json:"cache_write_tokens,omitempty"`
+	LatencyMS        int64     `json:"latency_ms"`
+	Status           string    `json:"status"` // ok | error
+	ErrorClass       string    `json:"error_class,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// LLMHealth is the persisted circuit-breaker state for one profile.
+type LLMHealth struct {
+	ProfileID int64     `json:"profile_id"`
+	Fails     int       `json:"fails"`
+	Trips     int       `json:"trips"`
+	OpenUntil time.Time `json:"open_until"`
+	LastError string    `json:"last_error,omitempty"`
+	LastAt    time.Time `json:"last_at"`
+}
+
+// EgressEvent is one parsed egress.jsonl row from the runner audit volume.
+type EgressEvent struct {
+	ID         int64     `json:"id"`
+	RunID      string    `json:"run_id"`
+	TS         string    `json:"ts"`
+	Host       string    `json:"host"`
+	Port       int       `json:"port"`
+	ResolvedIP string    `json:"resolved_ip,omitempty"`
+	Protocol   string    `json:"protocol,omitempty"`
+	Decision   string    `json:"decision"`
+	Bytes      int64     `json:"bytes"`
+	UpstreamID string    `json:"upstream_id,omitempty"`
+	ErrorCode  string    `json:"error_code,omitempty"`
+	Attempts   int       `json:"attempts,omitempty"`
+	StatusCode int       `json:"status_code,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ProxyEntry is one node in the upstream egress proxy pool.
+type ProxyEntry struct {
+	ID             int64      `json:"id"`
+	Label          string     `json:"label"`
+	AddressEnc     string     `json:"-"` // never serialized
+	AddressHint    string     `json:"address_hint"`
+	Enabled        bool       `json:"enabled"`
+	LastCheckAt    *time.Time `json:"last_check_at,omitempty"`
+	LastCheckOK    *bool      `json:"last_check_ok,omitempty"`
+	LastCheckError string     `json:"last_check_error,omitempty"`
+	LatencyMS      int64      `json:"latency_ms,omitempty"`
+	EgressIP       string     `json:"egress_ip,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// NotifyChannel is one notification channel configuration.
+type NotifyChannel struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Kind       string    `json:"kind"`
+	ConfigEnc  string    `json:"-"`
+	Mode       string    `json:"mode"` // realtime | digest
+	Enabled    bool      `json:"enabled"`
+	RatePerMin int       `json:"rate_per_min"`
+	FilterJSON []byte    `json:"-"`
+	Revision   string    `json:"revision"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// NotifyDelivery is one recorded push attempt.
+type NotifyDelivery struct {
+	ID          int64      `json:"id"`
+	ChannelID   int64      `json:"channel_id"`
+	ChannelName string     `json:"channel_name,omitempty"`
+	RunID       string     `json:"run_id,omitempty"`
+	Kind        string     `json:"kind,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	Summary     string     `json:"summary,omitempty"`
+	Status      string     `json:"status"` // pending | sent | failed | held
+	Attempts    int        `json:"attempts"`
+	LastError   string     `json:"last_error,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	SentAt      *time.Time `json:"sent_at,omitempty"`
+}
+
+// Session is one admin login session (JWT jti).
+type Session struct {
+	JTI       string     `json:"jti"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	UserAgent string     `json:"user_agent,omitempty"`
+	IP        string     `json:"ip,omitempty"`
+}
+
+// AuditLog is one sensitive action record.
+type AuditLog struct {
+	ID     int64     `json:"id"`
+	TS     time.Time `json:"ts"`
+	Actor  string    `json:"actor"`
+	Action string    `json:"action"`
+	Target string    `json:"target,omitempty"`
+	Detail string    `json:"detail,omitempty"`
 }
 
 // Store wraps a pgx pool. Table names are hardcoded constants below (never
@@ -120,8 +257,8 @@ func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // Close closes the connection pool.
 func (s *Store) Close() { s.pool.Close() }
 
-// Migrate creates the four v2_ tables idempotently. It NEVER alters or drops
-// any existing table.
+// Migrate creates the v2_ tables idempotently. It never alters or drops any
+// table outside the v2_ namespace; column additions use IF NOT EXISTS.
 func (s *Store) Migrate(ctx context.Context) error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS v2_model_configs (
@@ -134,6 +271,31 @@ func (s *Store) Migrate(ctx context.Context) error {
             is_default BOOLEAN NOT NULL DEFAULT FALSE,
             created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )`,
+		// Extended model profile columns (all default so old rows stay valid).
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS proxy TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS custom_headers_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS session_header_mode TEXT NOT NULL DEFAULT 'off'`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS session_header_key TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS session_recovery_mode TEXT NOT NULL DEFAULT 'off'`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS prompt_cache_key_mode TEXT NOT NULL DEFAULT 'off'`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS rate_per_second INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS rate_per_minute INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS context_window_k INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS max_tokens INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS max_tokens_field TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS streaming BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS temperature DOUBLE PRECISION`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS thinking_type TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS reasoning_effort TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS price_input_per_m DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS price_output_per_m DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS price_cache_read_per_m DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS price_cache_write_per_m DOUBLE PRECISION NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS priority INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS pool_exclude BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE`,
+		`ALTER TABLE v2_model_configs ADD COLUMN IF NOT EXISTS retry_json JSONB NOT NULL DEFAULT '{}'::jsonb`,
 		`CREATE TABLE IF NOT EXISTS v2_runs (
             id TEXT PRIMARY KEY,
             run_seq BIGSERIAL NOT NULL UNIQUE,
@@ -143,7 +305,7 @@ func (s *Store) Migrate(ctx context.Context) error {
             scope_cidrs JSONB NOT NULL DEFAULT '[]'::jsonb,
             allow_public_egress BOOLEAN NOT NULL DEFAULT FALSE,
             policy_revision BIGINT NOT NULL DEFAULT 1,
-            status TEXT NOT NULL DEFAULT 'running',
+            status TEXT NOT NULL DEFAULT 'queued',
             model_config_id BIGINT NOT NULL DEFAULT 0,
             max_rounds INT NOT NULL DEFAULT 80,
             max_duration_sec INT NOT NULL DEFAULT 7200,
@@ -158,6 +320,10 @@ func (s *Store) Migrate(ctx context.Context) error {
             started_at TIMESTAMPTZ,
             ended_at TIMESTAMPTZ
         )`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS deny_rules JSONB NOT NULL DEFAULT '[]'::jsonb`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS profile_ids JSONB NOT NULL DEFAULT '[]'::jsonb`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS rotate BOOLEAN NOT NULL DEFAULT FALSE`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS enable_intel BOOLEAN NOT NULL DEFAULT FALSE`,
 		`CREATE TABLE IF NOT EXISTS v2_loot (
             id BIGSERIAL PRIMARY KEY,
             run_id TEXT NOT NULL REFERENCES v2_runs(id) ON DELETE CASCADE,
@@ -177,6 +343,9 @@ func (s *Store) Migrate(ctx context.Context) error {
             updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             UNIQUE (run_id, dedup_key)
         )`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS disposition TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb`,
 		`CREATE SEQUENCE IF NOT EXISTS v2_events_seq_global START 1`,
 		`CREATE TABLE IF NOT EXISTS v2_events (
             run_id TEXT NOT NULL REFERENCES v2_runs(id) ON DELETE CASCADE,
@@ -189,6 +358,126 @@ func (s *Store) Migrate(ctx context.Context) error {
         )`,
 		`CREATE INDEX IF NOT EXISTS v2_events_run_idx ON v2_events(run_id, seq)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_created_idx ON v2_runs(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS v2_runs_status_idx ON v2_runs(status)`,
+
+		// Platform settings (KV + encrypted secrets).
+		`CREATE TABLE IF NOT EXISTS v2_settings (
+            key TEXT PRIMARY KEY,
+            value JSONB NOT NULL DEFAULT '{}'::jsonb,
+            value_enc TEXT NOT NULL DEFAULT '',
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		// LLM usage ledger.
+		`CREATE TABLE IF NOT EXISTS v2_llm_usage (
+            id BIGSERIAL PRIMARY KEY,
+            run_id TEXT NOT NULL DEFAULT '',
+            round INT NOT NULL DEFAULT 0,
+            purpose TEXT NOT NULL DEFAULT '',
+            profile_id BIGINT NOT NULL DEFAULT 0,
+            profile_name TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            format TEXT NOT NULL DEFAULT '',
+            input_tokens BIGINT NOT NULL DEFAULT 0,
+            output_tokens BIGINT NOT NULL DEFAULT 0,
+            cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+            cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+            latency_ms BIGINT NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ok',
+            error_class TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_llm_usage_created_idx ON v2_llm_usage(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS v2_llm_usage_run_idx ON v2_llm_usage(run_id)`,
+		`CREATE INDEX IF NOT EXISTS v2_llm_usage_profile_idx ON v2_llm_usage(profile_id)`,
+		// Pool breaker state (persists cooldowns across restarts).
+		`CREATE TABLE IF NOT EXISTS v2_llm_health (
+            profile_id BIGINT PRIMARY KEY,
+            fails INT NOT NULL DEFAULT 0,
+            trips INT NOT NULL DEFAULT 0,
+            open_until TIMESTAMPTZ,
+            last_error TEXT NOT NULL DEFAULT '',
+            last_at TIMESTAMPTZ
+        )`,
+		// Egress audit events parsed from runner audit logs.
+		`CREATE TABLE IF NOT EXISTS v2_egress_events (
+            id BIGSERIAL PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES v2_runs(id) ON DELETE CASCADE,
+            ts TEXT NOT NULL DEFAULT '',
+            host TEXT NOT NULL DEFAULT '',
+            port INT NOT NULL DEFAULT 0,
+            resolved_ip TEXT NOT NULL DEFAULT '',
+            protocol TEXT NOT NULL DEFAULT '',
+            decision TEXT NOT NULL DEFAULT '',
+            bytes BIGINT NOT NULL DEFAULT 0,
+            upstream_id TEXT NOT NULL DEFAULT '',
+            error_code TEXT NOT NULL DEFAULT '',
+            attempts INT NOT NULL DEFAULT 0,
+            status_code INT NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_egress_run_idx ON v2_egress_events(run_id, id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS v2_egress_uniq ON v2_egress_events(run_id, ts, host, port, decision, resolved_ip)`,
+		// Upstream proxy pool.
+		`CREATE TABLE IF NOT EXISTS v2_proxy_pool (
+            id BIGSERIAL PRIMARY KEY,
+            label TEXT NOT NULL DEFAULT '',
+            address_enc TEXT NOT NULL DEFAULT '',
+            address_hint TEXT NOT NULL DEFAULT '',
+            enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            last_check_at TIMESTAMPTZ,
+            last_check_ok BOOLEAN,
+            last_check_error TEXT NOT NULL DEFAULT '',
+            latency_ms BIGINT NOT NULL DEFAULT 0,
+            egress_ip TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		// Notification channels & deliveries.
+		`CREATE TABLE IF NOT EXISTS v2_notify_channels (
+            id BIGSERIAL PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT '',
+            config_enc TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'realtime',
+            enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            rate_per_min INT NOT NULL DEFAULT 0,
+            filter_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            revision TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE TABLE IF NOT EXISTS v2_notify_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            channel_id BIGINT NOT NULL REFERENCES v2_notify_channels(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            attempts INT NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            sent_at TIMESTAMPTZ
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_notify_deliveries_created_idx ON v2_notify_deliveries(created_at DESC)`,
+		// Admin sessions (JWT jti) and audit log.
+		`CREATE TABLE IF NOT EXISTS v2_sessions (
+            jti TEXT PRIMARY KEY,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            expires_at TIMESTAMPTZ NOT NULL,
+            revoked_at TIMESTAMPTZ,
+            user_agent TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT ''
+        )`,
+		`CREATE TABLE IF NOT EXISTS v2_audit_log (
+            id BIGSERIAL PRIMARY KEY,
+            ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+            actor TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL DEFAULT '',
+            target TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT ''
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_audit_log_ts_idx ON v2_audit_log(ts DESC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {

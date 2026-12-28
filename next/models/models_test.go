@@ -16,13 +16,24 @@ type memStore struct {
 
 func newMemStore() *memStore { return &memStore{items: map[int64]*Config{}, next: 1} }
 
-func (s *memStore) InsertModel(ctx context.Context, m *Config, enc string) error {
+func (s *memStore) InsertModel(ctx context.Context, m *Config, enc, encHeaders string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m.ID = s.next
 	s.next++
 	cp := *m
 	cp.SetEncKey(enc)
+	cp.CustomHeadersEnc = encHeaders
+	s.items[m.ID] = &cp
+	return nil
+}
+
+func (s *memStore) UpdateModel(ctx context.Context, m *Config, enc, encHeaders string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *m
+	cp.SetEncKey(enc)
+	cp.CustomHeadersEnc = encHeaders
 	s.items[m.ID] = &cp
 	return nil
 }

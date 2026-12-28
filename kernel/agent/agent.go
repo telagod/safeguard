@@ -110,6 +110,12 @@ type Options struct {
 	Tools        *tool.Registry
 	Session      *session.Session
 	MaxTokens    int
+	// Model request extras forwarded to llm.Request on every step.
+	ReasoningEffort string
+	Temperature     *float64
+	ThinkingType    string
+	ThinkingBudget  int
+	MaxTokensField  string
 	// MaxParallelToolCalls caps parallel tool bodies per batch (default 10).
 	MaxParallelToolCalls int
 	// Classifier overrides per-tool concurrency classification.

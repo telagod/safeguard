@@ -13,16 +13,65 @@ import (
 
 // --- Model configs (models.Store implementation) ---
 
-func (s *Store) InsertModel(ctx context.Context, m *models.Config, encKey string) error {
-	err := s.pool.QueryRow(ctx, `INSERT INTO v2_model_configs (name, format, base_url, model, api_key_enc, is_default, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, m.Name, m.Format, m.BaseURL, m.Model, encKey, m.IsDefault, m.CreatedAt).Scan(&m.ID)
+func (s *Store) InsertModel(ctx context.Context, m *models.Config, encKey, encHeaders string) error {
+	retry, _ := json.Marshal(m.Retry)
+	if m.RetryJSON != "" {
+		retry = []byte(m.RetryJSON)
+	}
+	err := s.pool.QueryRow(ctx, `INSERT INTO v2_model_configs
+        (name, format, base_url, model, api_key_enc, is_default, created_at,
+         proxy, custom_headers_enc, session_header_mode, session_header_key, session_recovery_mode,
+         prompt_cache_key_mode, user_agent, rate_per_second, rate_per_minute, context_window_k,
+         max_tokens, max_tokens_field, streaming, temperature, thinking_type, reasoning_effort,
+         price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m,
+         priority, pool_exclude, enabled, retry_json)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+        RETURNING id`,
+		m.Name, m.Format, m.BaseURL, m.Model, encKey, m.IsDefault, m.CreatedAt,
+		m.Proxy, encHeaders, m.SessionHeaderMode, m.SessionHeaderKey, m.SessionRecovery,
+		m.PromptCacheKey, m.UserAgent, m.RatePerSecond, m.RatePerMinute, m.ContextWindowK,
+		m.MaxTokens, m.MaxTokensField, m.Streaming, m.Temperature, m.ThinkingType, m.ReasoningEffort,
+		m.PriceInputPerM, m.PriceOutputPerM, m.PriceCacheReadPerM, m.PriceCacheWritePerM,
+		m.Priority, m.PoolExclude, m.Enabled, retry).Scan(&m.ID)
+	return err
+}
+
+func (s *Store) UpdateModel(ctx context.Context, m *models.Config, encKey, encHeaders string) error {
+	retry, _ := json.Marshal(m.Retry)
+	if m.RetryJSON != "" {
+		retry = []byte(m.RetryJSON)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE v2_model_configs SET
+        name=$2, format=$3, base_url=$4, model=$5, api_key_enc=$6,
+        proxy=$7, custom_headers_enc=$8, session_header_mode=$9, session_header_key=$10,
+        session_recovery_mode=$11, prompt_cache_key_mode=$12, user_agent=$13,
+        rate_per_second=$14, rate_per_minute=$15, context_window_k=$16,
+        max_tokens=$17, max_tokens_field=$18, streaming=$19, temperature=$20,
+        thinking_type=$21, reasoning_effort=$22,
+        price_input_per_m=$23, price_output_per_m=$24, price_cache_read_per_m=$25, price_cache_write_per_m=$26,
+        priority=$27, pool_exclude=$28, enabled=$29, retry_json=$30
+        WHERE id=$1`,
+		m.ID, m.Name, m.Format, m.BaseURL, m.Model, encKey,
+		m.Proxy, encHeaders, m.SessionHeaderMode, m.SessionHeaderKey,
+		m.SessionRecovery, m.PromptCacheKey, m.UserAgent,
+		m.RatePerSecond, m.RatePerMinute, m.ContextWindowK,
+		m.MaxTokens, m.MaxTokensField, m.Streaming, m.Temperature,
+		m.ThinkingType, m.ReasoningEffort,
+		m.PriceInputPerM, m.PriceOutputPerM, m.PriceCacheReadPerM, m.PriceCacheWritePerM,
+		m.Priority, m.PoolExclude, m.Enabled, retry)
 	return err
 }
 
 func scanModel(row pgx.Row) (*models.Config, error) {
 	var m models.Config
-	var enc string
-	err := row.Scan(&m.ID, &m.Name, &m.Format, &m.BaseURL, &m.Model, &enc, &m.IsDefault, &m.CreatedAt)
+	var enc, encH string
+	var retry []byte
+	err := row.Scan(&m.ID, &m.Name, &m.Format, &m.BaseURL, &m.Model, &enc, &m.IsDefault, &m.CreatedAt,
+		&m.Proxy, &encH, &m.SessionHeaderMode, &m.SessionHeaderKey, &m.SessionRecovery,
+		&m.PromptCacheKey, &m.UserAgent, &m.RatePerSecond, &m.RatePerMinute, &m.ContextWindowK,
+		&m.MaxTokens, &m.MaxTokensField, &m.Streaming, &m.Temperature, &m.ThinkingType, &m.ReasoningEffort,
+		&m.PriceInputPerM, &m.PriceOutputPerM, &m.PriceCacheReadPerM, &m.PriceCacheWritePerM,
+		&m.Priority, &m.PoolExclude, &m.Enabled, &retry)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, models.ErrNotFound
@@ -30,10 +79,21 @@ func scanModel(row pgx.Row) (*models.Config, error) {
 		return nil, err
 	}
 	m.SetEncKey(enc)
+	m.CustomHeadersEnc = encH
+	m.CustomHeadersSet = encH != ""
+	if len(retry) > 0 && string(retry) != "{}" {
+		_ = json.Unmarshal(retry, &m.Retry)
+		m.RetryJSON = string(retry)
+	}
 	return &m, nil
 }
 
-const modelCols = `id, name, format, base_url, model, api_key_enc, is_default, created_at`
+const modelCols = `id, name, format, base_url, model, api_key_enc, is_default, created_at,
+    proxy, custom_headers_enc, session_header_mode, session_header_key, session_recovery_mode,
+    prompt_cache_key_mode, user_agent, rate_per_second, rate_per_minute, context_window_k,
+    max_tokens, max_tokens_field, streaming, temperature, thinking_type, reasoning_effort,
+    price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m,
+    priority, pool_exclude, enabled, retry_json`
 
 func (s *Store) ListModels(ctx context.Context) ([]*models.Config, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+modelCols+` FROM v2_model_configs ORDER BY id`)
@@ -79,9 +139,10 @@ func (s *Store) SetDefaultModel(ctx context.Context, id int64) error {
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
-	var domJSON, cidJSON []byte
+	var domJSON, cidJSON, denyJSON, profJSON []byte
 	err := row.Scan(&r.ID, &r.RunSeq, &r.Target, &r.Objective, &domJSON, &cidJSON,
-		&r.AllowPublicEgress, &r.PolicyRevision, &r.Status, &r.ModelConfigID,
+		&r.AllowPublicEgress, &denyJSON, &r.PolicyRevision, &r.Status, &r.ModelConfigID,
+		&profJSON, &r.Rotate, &r.EnableIntel,
 		&r.MaxRounds, &r.MaxDurationSec, &r.MaxTokens,
 		&r.Rounds, &r.Restarts, &r.TokensUsed, &r.Summary, &r.StopReason, &r.Error,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt)
@@ -93,27 +154,39 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	}
 	_ = json.Unmarshal(domJSON, &r.ScopeDomains)
 	_ = json.Unmarshal(cidJSON, &r.ScopeCIDRs)
+	_ = json.Unmarshal(denyJSON, &r.DenyRules)
+	_ = json.Unmarshal(profJSON, &r.ProfileIDs)
 	return &r, nil
 }
 
-const runCols = `id, run_seq, target, objective, scope_domains, scope_cidrs, allow_public_egress, policy_revision,
-    status, model_config_id, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at`
+const runCols = `id, run_seq, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
+    status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at`
 
 // InsertRun inserts a new run row. run_seq is assigned by BIGSERIAL and read back.
 func (s *Store) InsertRun(ctx context.Context, r *Run) error {
 	dom, _ := json.Marshal(r.ScopeDomains)
 	cid, _ := json.Marshal(r.ScopeCIDRs)
+	deny, _ := json.Marshal(r.DenyRules)
+	profs, _ := json.Marshal(r.ProfileIDs)
+	if profs == nil || string(profs) == "null" {
+		profs = []byte("[]")
+	}
 	if r.PolicyRevision <= 0 {
 		r.PolicyRevision = 1
+	}
+	if r.Status == "" {
+		r.Status = RunStatusQueued
 	}
 	now := time.Now().UTC()
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = now
 	}
 	return s.pool.QueryRow(ctx, `INSERT INTO v2_runs
-        (id, target, objective, scope_domains, scope_cidrs, allow_public_egress, policy_revision, status, model_config_id, max_rounds, max_duration_sec, max_tokens, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING run_seq`,
-		r.ID, r.Target, r.Objective, dom, cid, r.AllowPublicEgress, r.PolicyRevision, r.Status, r.ModelConfigID, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt).Scan(&r.RunSeq)
+        (id, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
+         status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING run_seq`,
+		r.ID, r.Target, r.Objective, dom, cid, r.AllowPublicEgress, deny, r.PolicyRevision,
+		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt).Scan(&r.RunSeq)
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
@@ -140,9 +213,31 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]*Run, error) {
 	return out, rows.Err()
 }
 
-// MarkRunning sets status running and started_at.
+// ListRunsByStatus returns all runs with the given status in FIFO order.
+func (s *Store) ListRunsByStatus(ctx context.Context, status string, limit int) ([]*Run, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+runCols+` FROM v2_runs WHERE status=$1 ORDER BY created_at ASC LIMIT $2`, status, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// MarkRunning sets status running and started_at (only from queued/running).
 func (s *Store) MarkRunning(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, started_at=now(), error='' WHERE id=$2`, RunStatusRunning, id)
+	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, started_at=COALESCE(started_at, now()), error='' WHERE id=$2 AND status IN ($3,$1)`,
+		RunStatusRunning, id, RunStatusQueued)
 	return err
 }
 
@@ -158,6 +253,28 @@ func (s *Store) UpdateRunProgress(ctx context.Context, id string, rounds, restar
 	return err
 }
 
+// UpdateRunDuration extends a run's max_duration_sec and returns the new row.
+func (s *Store) UpdateRunDuration(ctx context.Context, id string, maxDurationSec int) (*Run, error) {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET max_duration_sec=$2 WHERE id=$1`, id, maxDurationSec)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetRun(ctx, id)
+}
+
+// UpdateRunProfiles sets the per-run model profile chain.
+func (s *Store) UpdateRunProfiles(ctx context.Context, id string, ids []int64, rotate bool) (*Run, error) {
+	if ids == nil {
+		ids = []int64{}
+	}
+	b, _ := json.Marshal(ids)
+	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET profile_ids=$2, rotate=$3 WHERE id=$1`, id, b, rotate)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetRun(ctx, id)
+}
+
 // FinishRun sets terminal status and summary.
 func (s *Store) FinishRun(ctx context.Context, id, status, stopReason, summary, errMsg string, rounds, restarts int, tokens int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$2, stop_reason=$3, summary=$4, error=$5, rounds=$6, restarts=$7, tokens_used=$8, ended_at=now() WHERE id=$1`,
@@ -165,44 +282,65 @@ func (s *Store) FinishRun(ctx context.Context, id, status, stopReason, summary, 
 	return err
 }
 
+// DeleteRun removes a run row (cascades loot/events/egress).
+func (s *Store) DeleteRun(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM v2_runs WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // AddRunScope atomically appends new scope entries and bumps policy_revision.
 func (s *Store) AddRunScope(ctx context.Context, id string, domains, cidrs []string, allowPublic bool) (*Run, error) {
-	// Use simple retry loop for optimistic concurrency.
+	return s.updateRunPolicy(ctx, id, func(r *Run) {
+		for _, d := range domains {
+			if !containsString(r.ScopeDomains, d) {
+				r.ScopeDomains = append(r.ScopeDomains, d)
+			}
+		}
+		for _, c := range cidrs {
+			if !containsString(r.ScopeCIDRs, c) {
+				r.ScopeCIDRs = append(r.ScopeCIDRs, c)
+			}
+		}
+		r.AllowPublicEgress = r.AllowPublicEgress || allowPublic
+	})
+}
+
+// UpdateRunDenyRules replaces the run's deny rules and bumps policy_revision.
+func (s *Store) UpdateRunDenyRules(ctx context.Context, id string, rules []EgressRule) (*Run, error) {
+	return s.updateRunPolicy(ctx, id, func(r *Run) {
+		r.DenyRules = append([]EgressRule(nil), rules...)
+	})
+}
+
+// UpdateRunPolicyAtomic applies fn to the run row with optimistic concurrency
+// and bumps policy_revision (used for scope/deny changes while running).
+func (s *Store) updateRunPolicy(ctx context.Context, id string, fn func(r *Run)) (*Run, error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		r, err := s.GetRun(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		mergedDoms := append([]string(nil), r.ScopeDomains...)
-		for _, d := range domains {
-			found := false
-			for _, x := range mergedDoms {
-				if x == d {
-					found = true
-					break
-				}
-			}
-			if !found {
-				mergedDoms = append(mergedDoms, d)
-			}
+		fn(r)
+		dom, _ := json.Marshal(r.ScopeDomains)
+		cid, _ := json.Marshal(r.ScopeCIDRs)
+		deny, _ := json.Marshal(r.DenyRules)
+		if r.ScopeDomains == nil {
+			dom = []byte("[]")
 		}
-		mergedCIDRs := append([]string(nil), r.ScopeCIDRs...)
-		for _, c := range cidrs {
-			found := false
-			for _, x := range mergedCIDRs {
-				if x == c {
-					found = true
-					break
-				}
-			}
-			if !found {
-				mergedCIDRs = append(mergedCIDRs, c)
-			}
+		if r.ScopeCIDRs == nil {
+			cid = []byte("[]")
 		}
-		domJSON, _ := json.Marshal(mergedDoms)
-		cidJSON, _ := json.Marshal(mergedCIDRs)
-		tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET scope_domains=$2, scope_cidrs=$3, allow_public_egress=$4, policy_revision=policy_revision+1
-            WHERE id=$1 AND policy_revision=$5`, id, domJSON, cidJSON, r.AllowPublicEgress || allowPublic, r.PolicyRevision)
+		if r.DenyRules == nil {
+			deny = []byte("[]")
+		}
+		tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET scope_domains=$2, scope_cidrs=$3, allow_public_egress=$4, deny_rules=$5, policy_revision=policy_revision+1
+            WHERE id=$1 AND policy_revision=$6`, id, dom, cid, r.AllowPublicEgress, deny, r.PolicyRevision)
 		if err != nil {
 			return nil, err
 		}
@@ -210,11 +348,21 @@ func (s *Store) AddRunScope(ctx context.Context, id string, domains, cidrs []str
 			return s.GetRun(ctx, id)
 		}
 	}
-	return nil, errors.New("concurrent scope update conflict, retry")
+	return nil, errors.New("concurrent policy update conflict, retry")
+}
+
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // RecoverInterruptedRuns marks any v2_runs still 'running' after a server restart
-// as 'interrupted' (a single active process owns in-memory runs). Returns count.
+// as 'interrupted' (a single active process owns in-memory runs). Queued runs
+// stay queued so the scheduler can pick them up. Returns count.
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, stop_reason='server_restarted', ended_at=now() WHERE status=$2`,
 		RunStatusInterrupted, RunStatusRunning)
@@ -258,22 +406,85 @@ func (s *Store) UpsertLoot(ctx context.Context, l *Loot) error {
 	return err
 }
 
+const lootCols = `id, run_id, dedup_key, kind, target, vuln_class, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, disposition, note, tags`
+
+func scanLoot(row interface{ Scan(...any) error }) (*Loot, error) {
+	var l Loot
+	var tags []byte
+	if err := row.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt, &l.Disposition, &l.Note, &tags); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal(tags, &l.Tags)
+	return &l, nil
+}
+
 func (s *Store) ListLoot(ctx context.Context, runID string) ([]*Loot, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, run_id, dedup_key, kind, target, vuln_class, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at
-        FROM v2_loot WHERE run_id=$1 ORDER BY (verdict='verified') DESC, id ASC`, runID)
+	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE run_id=$1 ORDER BY (verdict='verified') DESC, id ASC`, runID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*Loot
 	for rows.Next() {
-		var l Loot
-		if err := rows.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt); err != nil {
+		l, err := scanLoot(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &l)
+		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// ListAllLoot returns loot across all runs (newest first), optionally filtered.
+func (s *Store) ListAllLoot(ctx context.Context, verdict, disposition, q string, limit int) ([]*Loot, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot
+        WHERE ($1='' OR verdict=$1) AND ($2='' OR disposition=$2) AND ($3='' OR plain ILIKE '%'||$3||'%' OR target ILIKE '%'||$3||'%' OR vuln_class ILIKE '%'||$3||'%')
+        ORDER BY updated_at DESC, id DESC LIMIT $4`, verdict, disposition, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Loot
+	for rows.Next() {
+		l, err := scanLoot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// GetLoot returns one loot row by id.
+func (s *Store) GetLoot(ctx context.Context, id int64) (*Loot, error) {
+	return scanLoot(s.pool.QueryRow(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE id=$1`, id))
+}
+
+var validDispositions = map[string]bool{
+	"": true, "open": true, "confirmed": true, "reported": true, "accepted": true,
+	"rejected": true, "fixed": true, "ignored": true, "duplicate": true, "sealed": true,
+}
+
+// UpdateLootDisposition updates the triage fields of one loot row.
+func (s *Store) UpdateLootDisposition(ctx context.Context, id int64, disposition, note string, tags []string) (*Loot, error) {
+	if !validDispositions[disposition] {
+		return nil, errors.New("invalid disposition")
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	b, _ := json.Marshal(tags)
+	_, err := s.pool.Exec(ctx, `UPDATE v2_loot SET disposition=$2, note=$3, tags=$4 WHERE id=$1`, id, disposition, note, b)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetLoot(ctx, id)
 }
 
 // --- Events ---

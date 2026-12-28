@@ -49,7 +49,7 @@ func (o *Orch) SpawnFork(question string) bool {
 	if parent == nil {
 		parent = context.Background()
 	}
-	forkCtx, cancel := context.WithTimeout(parent, o.cfg.ForkTimeout)
+	forkCtx, cancel := context.WithTimeout(llm.WithPurpose(parent, "fork"), o.cfg.ForkTimeout)
 	o.forkSeq++
 	id := o.forkSeq
 	o.forkCancels = append(o.forkCancels, cancel)

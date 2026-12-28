@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/telagod/safeguard/kernel/llm"
@@ -113,6 +114,23 @@ type Config struct {
 	Model    string
 	Backend  *Backend
 
+	// ModelMaxTokens is the per-reply output cap for primary/session agents
+	// (default 8192). 0 keeps the built-in default.
+	ModelMaxTokens int
+	// Model request extras forwarded to every primary/session agent step.
+	ReasoningEffort string
+	Temperature     *float64
+	ThinkingType    string
+	ThinkingBudget  int
+	MaxTokensField  string
+
+	// ExtraHelpers are additional helper scripts (name -> content) deployed to
+	// ./.orch-bin/ alongside the built-in helpers.
+	ExtraHelpers map[string]string
+	// ExtraPromptTail is appended to the persona once at construction (static
+	// for the whole run, so the prompt-cache header stays stable).
+	ExtraPromptTail string
+
 	Verifier           *HostVerifier
 	CredentialVerifier CredentialVerifier
 
@@ -157,6 +175,12 @@ type Orch struct {
 	recentSigs []string
 	closeOnce  sync.Once
 	tokensUsed int64
+
+	deadlineMu     sync.Mutex
+	deadlineTimer  *time.Timer
+	deadlineCancel context.CancelFunc
+	deadlineAt     time.Time
+	timedOut       atomic.Bool
 
 	// resumeRound is the highest round number seen in a replayed journal so a
 	// restarted run keeps its MaxRounds budget instead of resetting to zero.
@@ -354,6 +378,12 @@ func (c *Config) defaults() {
 	if c.Persona == "" {
 		c.Persona = DefaultPersona
 	}
+	if c.ExtraPromptTail != "" {
+		c.Persona = c.Persona + "\n\n" + c.ExtraPromptTail
+	}
+	if c.ModelMaxTokens <= 0 {
+		c.ModelMaxTokens = 8192
+	}
 }
 
 // DefaultPersona is the frozen, complete system prompt of the deep primary
@@ -410,12 +440,25 @@ Reply in the user's language (Chinese for Chinese objectives).`
 // Run executes the engagement until done, budget exhaustion, timeout, or ctx
 // cancellation, writes report.md and open_leads.md into WorkDir, and returns Report.
 func (o *Orch) Run(ctx context.Context) (Report, error) {
-	runCtx := ctx
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	if o.cfg.MaxDuration > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, o.cfg.MaxDuration)
-		defer cancel()
+		o.deadlineMu.Lock()
+		o.deadlineCancel = cancelRun
+		o.deadlineAt = time.Now().Add(o.cfg.MaxDuration)
+		o.deadlineTimer = time.AfterFunc(o.cfg.MaxDuration, func() {
+			o.timedOut.Store(true)
+			cancelRun()
+		})
+		o.deadlineMu.Unlock()
 	}
+	defer func() {
+		o.deadlineMu.Lock()
+		if o.deadlineTimer != nil {
+			o.deadlineTimer.Stop()
+		}
+		o.deadlineMu.Unlock()
+	}()
 	defer o.Close()
 
 	o.forkMu.Lock()
@@ -649,6 +692,42 @@ func (o *Orch) UpdateScope(domains, cidrs []string, allowPublic bool) {
 		o.backend.UpdateScope(domains, cidrs, allowPublic)
 	}
 }
+
+// UpdatePolicy updates the network scope AND the explicit deny rules in both
+// the host policy snapshot and the execution backend.
+func (o *Orch) UpdatePolicy(domains, cidrs []string, allowPublic bool, deny []prodsandbox.EgressDenyRule) {
+	o.scopeMu.Lock()
+	o.scope = ScopePolicy{Domains: append([]string(nil), domains...), CIDRs: append([]string(nil), cidrs...), AllowPublicEgress: allowPublic}
+	o.scopeMu.Unlock()
+	if o.backend != nil {
+		o.backend.UpdatePolicy(domains, cidrs, allowPublic, deny)
+	}
+}
+
+// ExtendDuration pushes the run's wall-clock deadline out by d from now (or
+// from the current deadline if it is still in the future). It returns the new
+// remaining time and whether a deadline timer is active.
+func (o *Orch) ExtendDuration(d time.Duration) (time.Duration, bool) {
+	if d <= 0 {
+		d = 0
+	}
+	o.deadlineMu.Lock()
+	defer o.deadlineMu.Unlock()
+	if o.deadlineTimer == nil || o.deadlineCancel == nil {
+		return 0, false
+	}
+	base := time.Now()
+	if o.deadlineAt.After(base) {
+		base = o.deadlineAt
+	}
+	o.deadlineAt = base.Add(d)
+	o.deadlineTimer.Reset(time.Until(o.deadlineAt))
+	o.timedOut.Store(false)
+	return time.Until(o.deadlineAt), true
+}
+
+// TimedOut reports whether the run's wall-clock deadline fired.
+func (o *Orch) TimedOut() bool { return o.timedOut.Load() }
 
 // currentScope returns a snapshot of the active scope policy.
 func (o *Orch) currentScope() ScopePolicy {

@@ -11,13 +11,24 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/telagod/safeguard/kernel/llm"
 	"github.com/telagod/safeguard/kernel/orch"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
+	"github.com/telagod/safeguard/next/audit"
+	"github.com/telagod/safeguard/next/egressctl"
+	"github.com/telagod/safeguard/next/intel"
+	"github.com/telagod/safeguard/next/llmcfg"
+	"github.com/telagod/safeguard/next/llmpool"
+	"github.com/telagod/safeguard/next/metrics"
 	"github.com/telagod/safeguard/next/models"
+	"github.com/telagod/safeguard/next/netguard"
+	"github.com/telagod/safeguard/next/notify"
+	"github.com/telagod/safeguard/next/settings"
 	"github.com/telagod/safeguard/next/store"
+	"github.com/telagod/safeguard/next/usage"
 	"github.com/telagod/safeguard/next/workspace"
 	prodsandbox "github.com/telagod/safeguard/sandbox"
 )
@@ -34,19 +45,32 @@ type Config struct {
 	// RunIsolation: default required (strict protocol-3 leases). Set "shared" or "" only for dev.
 	RunIsolation string
 
-	MaxConcurrent int // default 3 simultaneous runs
+	MaxConcurrent int // default 3 simultaneous runs (overridden by settings.autoscale when Settings set)
+
+	// Settings, Guard and Health may be injected; nil builds defaults from store/models.
+	Settings *settings.Manager
+	Guard    *netguard.Guard
+	Health   *llmpool.Registry
+	Intel    *intel.Service
+	Notify   *notify.Service
+	Monitor  *metrics.Monitor
+	Egress   *egressctl.Controller
+	Audit    *audit.Tailer
 
 	// InjectBackend, when non-nil, overrides runner backend creation (used by tests).
 	InjectBackend func(run *store.Run, dynPolicy func(ctx context.Context) (int64, []string, []string, bool, []prodsandbox.EgressDenyRule, error)) (*orch.Backend, error)
 	// InjectLLM, when non-nil, overrides LLM provider construction (tests).
 	InjectLLM func(cfg *models.Config) (llm.Provider, string, error)
+	// DisableScheduler keeps runs queued until StartScheduler is called (tests).
+	DisableScheduler bool
 }
 
 type activeRun struct {
 	cancel context.CancelFunc
 	doneCh chan struct{}
-	orch   *orch.Orch
+	orch   atomic.Pointer[orch.Orch]
 	mu     sync.Mutex
+	round  atomic.Int64
 }
 
 // Manager orchestrates multiple concurrent runs against strict runners.
@@ -56,13 +80,28 @@ type Manager struct {
 	models  *models.Manager
 	prodCli *prodsandbox.Client
 
+	settings  *settings.Manager
+	guard     *netguard.Guard
+	health    *llmpool.Registry
+	intel     *intel.Service
+	notify    *notify.Service
+	monitor   *metrics.Monitor
+	egress    *egressctl.Controller
+	audit     *audit.Tailer
+	usageSink usage.Sink
+
 	mu     sync.Mutex
 	active map[string]*activeRun
 	// subscribers per runID -> map of sub channels
 	subs map[string]map[chan *store.Event]struct{}
 
-	// Semaphore limiting concurrent runs (non-blocking queue: runs waiting for a slot stay in 'queued').
-	sem chan struct{}
+	paused       bool
+	pausedReason string
+
+	schedSignal chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	closeOnce   sync.Once
 }
 
 // New creates a Manager and builds the protocol-3 runner client if RunnerURL is set.
@@ -78,14 +117,81 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 			return nil, err
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
-		cfg:    cfg,
-		store:  st,
-		models: mm,
-		active: map[string]*activeRun{},
-		subs:   map[string]map[chan *store.Event]struct{}{},
-		sem:    make(chan struct{}, cfg.MaxConcurrent),
+		cfg:         cfg,
+		store:       st,
+		models:      mm,
+		active:      map[string]*activeRun{},
+		subs:        map[string]map[chan *store.Event]struct{}{},
+		schedSignal: make(chan struct{}, 1),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
+	if cfg.Settings != nil {
+		m.settings = cfg.Settings
+	} else {
+		m.settings = settings.NewManager(st, mm.Box())
+	}
+	if cfg.Guard != nil {
+		m.guard = cfg.Guard
+	} else {
+		m.guard = netguard.New()
+	}
+	if cfg.Health != nil {
+		m.health = cfg.Health
+	} else {
+		m.health = llmpool.NewRegistry(
+			func(id int64, st llmpool.State) {
+				_ = st2save(m).SaveLLMHealth(context.Background(), store.LLMHealth{ProfileID: id, Fails: st.Fails, Trips: st.Trips, OpenUntil: st.OpenUntil, LastError: st.LastError, LastAt: st.LastAt})
+			},
+			func(id int64) {
+				_ = st2save(m).DeleteLLMHealth(context.Background(), id)
+			},
+		)
+		if rows, err := st.LoadLLMHealth(context.Background()); err == nil {
+			llmpool.RestoreFromStore(m.health, rows)
+		}
+	}
+	if cfg.Intel != nil {
+		m.intel = cfg.Intel
+	} else {
+		m.intel = intel.New(m.guard, func() settings.Settings { return m.settings.Current(context.Background()) })
+	}
+	if cfg.Notify != nil {
+		m.notify = cfg.Notify
+	} else {
+		m.notify = notify.New(st, mm.Box(),
+			func() bool { return m.settings.Current(context.Background()).Notify.Enabled },
+			func() string { return m.settings.Current(context.Background()).Notify.PublicBaseURL })
+	}
+	if cfg.Monitor != nil {
+		m.monitor = cfg.Monitor
+	} else {
+		m.monitor = metrics.New(5*time.Second, nil)
+	}
+	m.monitor.SetSchedulerFn(m.SchedulerInfo)
+	m.monitor.SetCoolingFn(m.coolingProfiles)
+	if cfg.Egress != nil {
+		m.egress = cfg.Egress
+	} else {
+		m.egress = egressctl.New(st, mm.Box(), m.guard, func() settings.Settings { return m.settings.Current(context.Background()) },
+			func() egressctl.Runner {
+				if m.prodCli == nil {
+					return nil
+				}
+				return m.prodCli
+			})
+	}
+	if cfg.Audit != nil {
+		m.audit = cfg.Audit
+	} else {
+		m.audit = audit.New(cfg.AuditRoot, st, func(e *store.EgressEvent) {
+			m.emitEvent(e.RunID, &store.Event{Kind: "egress", Text: fmt.Sprintf("%s %s:%d %s", e.Decision, e.Host, e.Port, e.ErrorCode),
+				Data: map[string]any{"host": e.Host, "port": e.Port, "decision": e.Decision, "status_code": e.StatusCode, "error_code": e.ErrorCode}})
+		})
+	}
+	m.usageSink = st
 	if cfg.RunnerURL != "" && cfg.InjectBackend == nil {
 		// PolicyClient callback: checks run still marked running in store (and lease not revoked).
 		prodCli, err := prodsandbox.NewPolicyClient(prodsandbox.PanelConfig{
@@ -93,8 +199,6 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 			RunnerToken:  cfg.RunnerToken,
 			RunIsolation: cfg.RunIsolation,
 		}, func(ctx context.Context, id string, rev int64) error {
-			// Authorization check for protocol-3 lease renewal:
-			// run must still exist and be running in our v2_runs table.
 			r, err := st.GetRun(context.Background(), id)
 			if err != nil {
 				return err
@@ -111,8 +215,101 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 			return nil, err
 		}
 		m.prodCli = prodCli
+		m.monitor = metrics.New(5*time.Second, prodCli)
+		m.monitor.SetSchedulerFn(m.SchedulerInfo)
+		m.monitor.SetCoolingFn(m.coolingProfiles)
+	}
+	m.applyPoolPolicy()
+	if !cfg.DisableScheduler {
+		go m.schedulerLoop()
 	}
 	return m, nil
+}
+
+func st2save(m *Manager) *store.Store { return m.store }
+
+// Close stops the scheduler, monitor and tailers.
+func (m *Manager) Close() {
+	m.closeOnce.Do(func() {
+		m.cancel()
+		m.audit.StopAll()
+		m.monitor.Stop()
+	})
+}
+
+// Settings returns the settings manager.
+func (m *Manager) Settings() *settings.Manager { return m.settings }
+
+// Guard returns the SSRF guard.
+func (m *Manager) Guard() *netguard.Guard { return m.guard }
+
+// Health returns the LLM pool breaker registry.
+func (m *Manager) Health() *llmpool.Registry { return m.health }
+
+// Intel returns the intelligence service.
+func (m *Manager) Intel() *intel.Service { return m.intel }
+
+// Notify returns the notification service.
+func (m *Manager) Notify() *notify.Service { return m.notify }
+
+// Monitor returns the metrics monitor.
+func (m *Manager) Monitor() *metrics.Monitor { return m.monitor }
+
+// Egress returns the egress proxy controller.
+func (m *Manager) Egress() *egressctl.Controller { return m.egress }
+
+// Auditor returns the egress audit tailer.
+func (m *Manager) Auditor() *audit.Tailer { return m.audit }
+
+// RunnerClient exposes the protocol-3 runner client (nil when not configured).
+func (m *Manager) RunnerClient() *prodsandbox.Client { return m.prodCli }
+
+// Start starts the monitor, egress pusher and audit retention loops.
+func (m *Manager) Start(ctx context.Context) {
+	m.monitor.Start(ctx)
+	m.egress.StartPusher(ctx)
+	go m.retentionLoop(ctx)
+	_, _ = m.settings.Load(ctx)
+	m.applyPoolPolicy()
+	_, _ = m.egress.Push(ctx)
+}
+
+// ApplySettingsChanged re-applies settable side effects after settings update.
+func (m *Manager) ApplySettingsChanged(ctx context.Context) {
+	m.applyPoolPolicy()
+	_, _ = m.egress.Push(ctx)
+	m.signalScheduler()
+}
+
+func (m *Manager) applyPoolPolicy() {
+	s := m.settings.Current(context.Background())
+	m.health.SetPolicy(s.LLMPool.BreakerAfter, time.Duration(s.LLMPool.CooldownSec)*time.Second)
+}
+
+func (m *Manager) retentionLoop(ctx context.Context) {
+	t := time.NewTicker(6 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.runRetention(ctx)
+		}
+	}
+}
+
+func (m *Manager) runRetention(ctx context.Context) {
+	s := m.settings.Current(ctx)
+	if s.Retention.UsageDays > 0 {
+		_, _ = m.store.Exec(ctx, `DELETE FROM v2_llm_usage WHERE created_at < now() - make_interval(days => $1)`, s.Retention.UsageDays)
+	}
+	if s.Retention.EventsDays > 0 {
+		_, _ = m.store.Exec(ctx, `DELETE FROM v2_events WHERE created_at < now() - make_interval(days => $1)`, s.Retention.EventsDays)
+	}
+	if s.Retention.EgressDays > 0 {
+		_, _ = m.store.Exec(ctx, `DELETE FROM v2_egress_events WHERE created_at < now() - make_interval(days => $1)`, s.Retention.EgressDays)
+	}
 }
 
 // RunnerHealth checks the sandbox runner /v1/health endpoint (for /api/health).
@@ -125,42 +322,63 @@ func (m *Manager) RunnerHealth(ctx context.Context) (prodsandbox.HealthResponse,
 
 // CreateInput is the POST /api/runs payload.
 type CreateInput struct {
-	Target            string   `json:"target"`
-	Objective         string   `json:"objective,omitempty"`
-	ScopeDomains      []string `json:"scope_domains,omitempty"`
-	ScopeCIDRs        []string `json:"scope_cidrs,omitempty"`
-	AllowPublicEgress *bool    `json:"allow_public_egress,omitempty"`
-	ModelConfigID     int64    `json:"model_config_id,omitempty"`
-	MaxRounds         int      `json:"max_rounds,omitempty"`
-	MaxDurationSec    int      `json:"max_duration_sec,omitempty"`
-	MaxTokens         int64    `json:"max_tokens,omitempty"`
+	Target            string             `json:"target"`
+	Objective         string             `json:"objective,omitempty"`
+	ScopeDomains      []string           `json:"scope_domains,omitempty"`
+	ScopeCIDRs        []string           `json:"scope_cidrs,omitempty"`
+	AllowPublicEgress *bool              `json:"allow_public_egress,omitempty"`
+	ModelConfigID     int64              `json:"model_config_id,omitempty"`
+	ProfileIDs        []int64            `json:"profile_ids,omitempty"`
+	Rotate            bool               `json:"rotate,omitempty"`
+	EnableIntel       bool               `json:"enable_intel,omitempty"`
+	DenyRules         []store.EgressRule `json:"deny_rules,omitempty"`
+	MaxRounds         int                `json:"max_rounds,omitempty"`
+	MaxDurationSec    int                `json:"max_duration_sec,omitempty"`
+	MaxTokens         int64              `json:"max_tokens,omitempty"`
 }
 
-// Create validates inputs, persists a v2_runs row, prepares its host run
-// directory + read-only skills, and starts it asynchronously.
+// Create validates inputs, persists a queued v2_runs row, and asks the
+// scheduler to start it when a slot is free.
 func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error) {
 	target := strings.TrimSpace(in.Target)
 	if target == "" {
 		return nil, errors.New("target is required")
 	}
-	// Validate model config exists early so user gets immediate feedback.
+	// Validate model config exists early so the user gets immediate feedback.
 	mc, err := m.models.Resolve(ctx, in.ModelConfigID)
 	if err != nil {
 		return nil, fmt.Errorf("model not configured: %w", err)
 	}
+	// Validate explicit profile chain ids.
+	for _, id := range in.ProfileIDs {
+		if _, perr := m.models.Resolve(ctx, id); perr != nil {
+			return nil, fmt.Errorf("model profile %d not found", id)
+		}
+	}
+	st := m.settings.Current(ctx)
 	if in.MaxRounds <= 0 {
-		in.MaxRounds = 80
+		in.MaxRounds = st.Defaults.MaxRounds
 	}
 	if in.MaxDurationSec <= 0 {
-		in.MaxDurationSec = 7200
+		in.MaxDurationSec = st.Defaults.MaxDurationSec
+	}
+	if in.MaxTokens <= 0 {
+		in.MaxTokens = st.Defaults.MaxTokens
 	}
 	allowPub := false
 	if in.AllowPublicEgress != nil {
 		allowPub = *in.AllowPublicEgress
 	}
-	doms := append([]string(nil), in.ScopeDomains...)
+	doms := cleanStrings(in.ScopeDomains)
 	if len(doms) == 0 {
 		doms = deriveDomains(target)
+	}
+	cidrs := cleanStrings(in.ScopeCIDRs)
+	var deny []store.EgressRule
+	for _, d := range in.DenyRules {
+		if k := strings.ToLower(strings.TrimSpace(d.Kind)); k != "" {
+			deny = append(deny, store.EgressRule{Kind: k, Pattern: strings.TrimSpace(d.Pattern)})
+		}
 	}
 	id := newRunID()
 	r := &store.Run{
@@ -168,11 +386,15 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		Target:            target,
 		Objective:         strings.TrimSpace(in.Objective),
 		ScopeDomains:      doms,
-		ScopeCIDRs:        append([]string(nil), in.ScopeCIDRs...),
+		ScopeCIDRs:        cidrs,
 		AllowPublicEgress: allowPub,
+		DenyRules:         deny,
 		PolicyRevision:    1,
-		Status:            store.RunStatusRunning, // stored immediately; starts in background
+		Status:            store.RunStatusQueued,
 		ModelConfigID:     mc.ID,
+		ProfileIDs:        in.ProfileIDs,
+		Rotate:            in.Rotate,
+		EnableIntel:       in.EnableIntel,
 		MaxRounds:         in.MaxRounds,
 		MaxDurationSec:    in.MaxDurationSec,
 		MaxTokens:         in.MaxTokens,
@@ -180,24 +402,161 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	if err := m.store.InsertRun(ctx, r); err != nil {
 		return nil, err
 	}
-	go m.execute(r.ID)
+	m.signalScheduler()
 	return r, nil
 }
 
-// Stop cancels an active run's context. It never calls task-wide /kill on any
-// shared task, and (since each run has its own runner TaskID) its worker cannot
-// affect any other run.
+func (m *Manager) signalScheduler() {
+	select {
+	case m.schedSignal <- struct{}{}:
+	default:
+	}
+}
+
+// effectiveMaxConcurrent returns the current concurrency cap.
+func (m *Manager) effectiveMaxConcurrent() int {
+	if m.settings != nil {
+		s := m.settings.Current(context.Background())
+		if s.Autoscale.MaxConcurrent > 0 {
+			return s.Autoscale.MaxConcurrent
+		}
+	}
+	if m.cfg.MaxConcurrent > 0 {
+		return m.cfg.MaxConcurrent
+	}
+	return 3
+}
+
+// schedulerLoop admits queued runs while slots are free and pressure allows.
+func (m *Manager) schedulerLoop() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-t.C:
+		case <-m.schedSignal:
+		}
+		m.scheduleOnce()
+	}
+}
+
+func (m *Manager) scheduleOnce() {
+	ctx := context.Background()
+	s := m.settings.Current(ctx)
+	m.mu.Lock()
+	running := len(m.active)
+	m.mu.Unlock()
+	maxC := m.effectiveMaxConcurrent()
+	paused := false
+	reason := ""
+	// Pressure-aware mode: hold new admissions while the host is under pressure.
+	if s.Autoscale.Mode == "pressure_aware" {
+		cpu, mem := m.monitor.HostPressure()
+		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) {
+			paused = true
+			reason = fmt.Sprintf("主机压力过高（CPU %.0f%% / 内存 %.0f%%）", cpu, mem)
+		}
+	}
+	// LLM pool backpressure: if pooling is on and every enabled profile is cooling down, wait.
+	if !paused && s.LLMPool.Enabled && m.poolAllCooling(ctx) {
+		paused = true
+		reason = "全部模型渠道处于冷却中"
+	}
+	if !paused && s.Autoscale.Mode != "off" && running >= maxC {
+		reason = fmt.Sprintf("并发已满（%d/%d）", running, maxC)
+	}
+	m.mu.Lock()
+	m.paused = paused || running >= maxC
+	m.pausedReason = reason
+	m.mu.Unlock()
+	if paused {
+		return
+	}
+	// Admission loop.
+	for running < maxC {
+		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 20)
+		if err != nil || len(queued) == 0 {
+			return
+		}
+		// Pick the oldest queued run; mark running and launch.
+		r := queued[0]
+		_ = m.store.MarkRunning(ctx, r.ID)
+		m.mu.Lock()
+		_, already := m.active[r.ID]
+		var runCtx context.Context
+		if !already {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithCancel(context.Background())
+			ar := &activeRun{cancel: cancel, doneCh: make(chan struct{})}
+			m.active[r.ID] = ar
+		}
+		m.mu.Unlock()
+		if already {
+			return
+		}
+		running++
+		go m.execute(runCtx, r.ID)
+	}
+}
+
+func (m *Manager) poolAllCooling(ctx context.Context) bool {
+	all, err := m.models.ListFull(ctx)
+	if err != nil {
+		return false
+	}
+	ids := make([]int64, 0, len(all))
+	for _, c := range all {
+		if c.Enabled && !c.PoolExclude {
+			ids = append(ids, c.ID)
+		}
+	}
+	return m.health.AllOpen(ids)
+}
+
+func (m *Manager) coolingProfiles() []int64 {
+	var out []int64
+	for id, st := range m.health.Snapshot() {
+		if st.Open() {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// SchedulerInfo returns the current scheduler state for the metrics page.
+func (m *Manager) SchedulerInfo() metrics.SchedulerInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := metrics.SchedulerInfo{MaxConcurrent: m.effectiveMaxConcurrent(), Mode: m.settings.Current(context.Background()).Autoscale.Mode, Paused: m.paused, PausedReason: m.pausedReason}
+	for id := range m.active {
+		out.ActiveRunIDs = append(out.ActiveRunIDs, id)
+	}
+	out.Running = len(m.active)
+	if queued, err := m.store.ListRunsByStatus(context.Background(), store.RunStatusQueued, 100); err == nil {
+		out.Queued = len(queued)
+		for _, q := range queued {
+			out.QueueRunIDs = append(out.QueueRunIDs, q.ID)
+		}
+	}
+	return out
+}
+
+// Stop cancels an active run or removes a queued one.
 func (m *Manager) Stop(ctx context.Context, id string) error {
 	r, err := m.store.GetRun(ctx, id)
 	if err != nil {
 		return err
+	}
+	if r.Status == store.RunStatusQueued {
+		return m.store.FinishRun(ctx, id, store.RunStatusStopped, "cancelled", "", "用户手动停止（排队中取消）", r.Rounds, r.Restarts, r.TokensUsed)
 	}
 	m.mu.Lock()
 	ar, ok := m.active[id]
 	m.mu.Unlock()
 	if ok {
 		ar.cancel()
-		// Do NOT block waiting for doneCh with an external timeout here; run cleanup is async.
 		_ = m.store.UpdateRunProgress(ctx, id, r.Rounds, r.Restarts, r.TokensUsed)
 		return nil
 	}
@@ -207,6 +566,42 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
+// Extend extends a run's wall-clock budget by seconds (running runs get their
+// deadline timer pushed out immediately).
+func (m *Manager) Extend(ctx context.Context, id string, seconds int) (*store.Run, error) {
+	if seconds <= 0 || seconds > 24*3600 {
+		return nil, errors.New("seconds must be between 1 and 86400")
+	}
+	r, err := m.store.GetRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := m.store.UpdateRunDuration(ctx, id, r.MaxDurationSec+seconds)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	ar := m.active[id]
+	m.mu.Unlock()
+	if ar != nil {
+		if o := ar.orch.Load(); o != nil {
+			_, _ = o.ExtendDuration(time.Duration(seconds) * time.Second)
+		}
+	}
+	m.emitEvent(id, &store.Event{Kind: "status", Text: fmt.Sprintf("运行时长上限延长 %d 秒", seconds)})
+	return updated, nil
+}
+
+// UpdateProfiles replaces the run's fallback profile chain.
+func (m *Manager) UpdateProfiles(ctx context.Context, id string, ids []int64, rotate bool) (*store.Run, error) {
+	for _, pid := range ids {
+		if _, err := m.models.Resolve(ctx, pid); err != nil {
+			return nil, fmt.Errorf("model profile %d not found", pid)
+		}
+	}
+	return m.store.UpdateRunProfiles(ctx, id, ids, rotate)
+}
+
 // AddScope appends operator-supplied domains/CIDRs to a run and bumps its
 // policy_revision so subsequent commands carry an expanded network allowlist.
 func (m *Manager) AddScope(ctx context.Context, id string, domains, cidrs []string, allowPublic bool) (*store.Run, error) {
@@ -214,44 +609,79 @@ func (m *Manager) AddScope(ctx context.Context, id string, domains, cidrs []stri
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	if ar, ok := m.active[id]; ok {
-		ar.mu.Lock()
-		if ar.orch != nil {
-			ar.orch.UpdateScope(updated.ScopeDomains, updated.ScopeCIDRs, updated.AllowPublicEgress)
-		}
-		ar.mu.Unlock()
-	}
-	m.mu.Unlock()
+	m.applyPolicyToRun(updated)
 	m.publishNote(id, fmt.Sprintf("已追加授权范围（当前域名 %s，CIDR %s）", strings.Join(updated.ScopeDomains, ","), strings.Join(updated.ScopeCIDRs, ",")))
 	return updated, nil
 }
 
-func (m *Manager) execute(runID string) {
-	// Acquire a concurrency slot (or bail if process shuts down — runs stay running and get marked interrupted on restart).
-	m.sem <- struct{}{}
-	defer func() { <-m.sem }()
+// UpdateDenyRules replaces the run's network deny rules.
+func (m *Manager) UpdateDenyRules(ctx context.Context, id string, rules []store.EgressRule) (*store.Run, error) {
+	clean := make([]store.EgressRule, 0, len(rules))
+	for _, r := range rules {
+		k := strings.ToLower(strings.TrimSpace(r.Kind))
+		p := strings.TrimSpace(r.Pattern)
+		if k == "" || p == "" {
+			continue
+		}
+		if k != "domain" && k != "cidr" && k != "ip" {
+			return nil, fmt.Errorf("invalid deny rule kind %q", r.Kind)
+		}
+		clean = append(clean, store.EgressRule{Kind: k, Pattern: p})
+	}
+	if _, err := prodsandbox.ValidateDenyRules(toProdDeny(clean)); err != nil {
+		return nil, err
+	}
+	updated, err := m.store.UpdateRunDenyRules(ctx, id, clean)
+	if err != nil {
+		return nil, err
+	}
+	m.applyPolicyToRun(updated)
+	m.publishNote(id, fmt.Sprintf("已更新网络拒绝规则（%d 条）", len(clean)))
+	return updated, nil
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	ar := &activeRun{cancel: cancel, doneCh: make(chan struct{})}
+func toProdDeny(in []store.EgressRule) []prodsandbox.EgressDenyRule {
+	out := make([]prodsandbox.EgressDenyRule, 0, len(in))
+	for _, r := range in {
+		out = append(out, prodsandbox.EgressDenyRule{Kind: r.Kind, Pattern: r.Pattern})
+	}
+	return out
+}
+
+func (m *Manager) applyPolicyToRun(updated *store.Run) {
 	m.mu.Lock()
-	m.active[runID] = ar
+	ar := m.active[updated.ID]
 	m.mu.Unlock()
+	if ar == nil {
+		return
+	}
+	if o := ar.orch.Load(); o != nil {
+		o.UpdatePolicy(updated.ScopeDomains, updated.ScopeCIDRs, updated.AllowPublicEgress, toProdDeny(updated.DenyRules))
+	}
+}
+
+// execute runs one admitted run to completion.
+func (m *Manager) execute(runCtx context.Context, runID string) {
+	m.mu.Lock()
+	ar := m.active[runID]
+	m.mu.Unlock()
+	if ar == nil {
+		return
+	}
+	ctx := runCtx
 	defer func() {
-		cancel()
+		ar.cancel()
 		m.mu.Lock()
 		delete(m.active, runID)
 		m.mu.Unlock()
 		close(ar.doneCh)
+		m.signalScheduler()
 	}()
 
 	r, err := m.store.GetRun(context.Background(), runID)
 	if err != nil {
 		return
 	}
-	runCtx, runCancel := context.WithTimeout(ctx, time.Duration(r.MaxDurationSec)*time.Second)
-	defer runCancel()
-
 	leaf := fmt.Sprintf("i%d", r.RunSeq)
 	// Prepare host workspace directories for strict runner.
 	if m.cfg.WorkspaceRoot != "" && m.cfg.AuditRoot != "" {
@@ -264,39 +694,39 @@ func (m *Manager) execute(runID string) {
 			m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "技能库挂载警告：" + err.Error()})
 		}
 	}
-	_ = m.store.MarkRunning(context.Background(), r.ID)
+	// Start egress audit tailer for this run.
+	m.audit.Start(ctx, r.ID)
 
 	// Publish initial status.
 	m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "任务已启动（沙箱严格隔离 + 0 审批模式）", Data: map[string]any{"status": "running"}})
 
-	// Load model config.
+	// Resolve primary model config (for name / logging).
 	mc, err := m.models.Resolve(context.Background(), r.ModelConfigID)
 	if err != nil {
 		m.failRun(r, "model_resolve_failed: "+err.Error())
 		return
 	}
 
+	// Build the provider. Tests may inject one; production builds the failover chain.
 	var provider llm.Provider
-	var modelName string
+	modelName := mc.Model
+	modelMaxTokens := mc.MaxTokens
 	if m.cfg.InjectLLM != nil {
 		provider, modelName, err = m.cfg.InjectLLM(mc)
 	} else {
-		provider, err = llm.NewProvider(llm.ProviderConfig{
-			Format:  llm.Format(mc.Format),
-			BaseURL: mc.BaseURL,
-			APIKey:  mc.APIKey,
-			Model:   mc.Model,
-		})
-		modelName = mc.Model
+		st := m.settings.Current(context.Background())
+		rp := m.retryPolicy()
+		provider = llmcfg.BuildForRun(m.guard, llmcfg.ResolverAdapter{M: m.models}, m.usageSink, m.health,
+			st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(rp), r.ModelConfigID, r.ProfileIDs)
 	}
 	if err != nil {
 		m.failRun(r, "llm_init_failed: "+err.Error())
 		return
 	}
-	provider = llm.WithRetry(provider, llm.RetryPolicy())
+	provider = usage.NewRunTagger(provider, r.ID, func() int { return int(ar.round.Load()) })
 
 	// Scope + revision dynamic policy: scope stays FROZEN for fingerprint stability
-	// unless the user explicitly adds scope (policy_revision changes).
+	// unless the user explicitly adds scope or deny rules (policy_revision changes).
 	dynPolicy := func(c context.Context) (int64, []string, []string, bool, []prodsandbox.EgressDenyRule, error) {
 		fresh, err := m.store.GetRun(c, r.ID)
 		if err != nil {
@@ -309,12 +739,7 @@ func (m *Manager) execute(runID string) {
 		if rev <= 0 {
 			rev = 1
 		}
-		// Return fresh DB scope (frozen inside Backend until PolicyRevision changes;
-		// user-initiated scope additions bump policy_revision). Note: Backend
-		// freezes scope fingerprint on first fetch so parallel forks never race
-		// "cannot rotate an active worker policy"; explicit user scope changes
-		// take effect on subsequent runs or once current commands drain.
-		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, nil, nil
+		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, toProdDeny(fresh.DenyRules), nil
 	}
 
 	var backend *orch.Backend
@@ -330,6 +755,7 @@ func (m *Manager) execute(runID string) {
 			ScopeDomains:      r.ScopeDomains,
 			ScopeCIDRs:        r.ScopeCIDRs,
 			AllowPublicEgress: r.AllowPublicEgress,
+			DenyRules:         toProdDeny(r.DenyRules),
 			DynamicPolicy:     dynPolicy,
 			MaxTimeoutMS:      300_000,
 		})
@@ -349,21 +775,34 @@ func (m *Manager) execute(runID string) {
 		ScopeDomains:      r.ScopeDomains,
 		ScopeCIDRs:        r.ScopeCIDRs,
 		AllowPublicEgress: &r.AllowPublicEgress,
+		DenyRules:         toOrchDeny(r.DenyRules),
+	}
+
+	// Optional external-intelligence broker (file bridge inside the sandbox work dir).
+	var intelCfg func(*orch.Config)
+	if r.EnableIntel {
+		intelCfg = m.startIntelBroker(ctx, r)
 	}
 
 	// Track progress for periodic DB flush.
 	var curRounds, curRestarts int
 	orchCfg := orch.Config{
-		WorkDir:        workDir,
-		Provider:       provider,
-		Model:          modelName,
-		Backend:        backend,
-		MaxRounds:      r.MaxRounds,
-		MaxDuration:    time.Duration(r.MaxDurationSec) * time.Second,
-		MaxTotalTokens: r.MaxTokens,
+		WorkDir:         workDir,
+		Provider:        provider,
+		Model:           modelName,
+		Backend:         backend,
+		MaxRounds:       r.MaxRounds,
+		MaxDuration:     time.Duration(r.MaxDurationSec) * time.Second,
+		MaxTotalTokens:  r.MaxTokens,
+		ModelMaxTokens:  modelMaxTokens,
+		ReasoningEffort: mc.ReasoningEffort,
+		Temperature:     mc.Temperature,
+		ThinkingType:    mc.ThinkingType,
+		MaxTokensField:  mc.MaxTokensField,
 		OnEvent: func(ev orch.Event) {
 			switch ev.Kind {
 			case "round_start":
+				ar.round.Store(int64(ev.Round))
 				curRounds = ev.Round
 				m.emitEvent(r.ID, &store.Event{Kind: "status", Text: fmt.Sprintf("第 %d 轮开始", ev.Round), Data: map[string]any{"round": ev.Round}})
 				_ = m.store.UpdateRunRounds(context.Background(), r.ID, curRounds, curRestarts)
@@ -403,10 +842,10 @@ func (m *Manager) execute(runID string) {
 			})
 			if v.Status == orch.VerdictVerified {
 				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "确认战果：" + v.Plain, Data: map[string]any{"verdict": v.Status, "target": v.Target, "plain": v.Plain}})
+				m.notify.Emit(context.Background(), notify.Event{Kind: "loot_verified", RunID: r.ID, Title: "新确认战果：" + firstNonEmpty(v.VulnClass, kind), Summary: v.Plain})
 			}
 		},
 		OnToolActivity: func(agentLabel string, call llm.Block, res kernelTool.Result) {
-			// Stream bash command + compact output (redact long blobs).
 			cmdStr := extractCommandFromArgs(call)
 			header := fmt.Sprintf("[%s] $ %s", agentLabel, cmdStr)
 			outTxt := res.Content
@@ -421,6 +860,10 @@ func (m *Manager) execute(runID string) {
 		},
 	}
 
+	if intelCfg != nil {
+		intelCfg(&orchCfg)
+	}
+
 	// Reload latest row in case user edited scope before slot acquired.
 	if latest, lerr := m.store.GetRun(context.Background(), r.ID); lerr == nil {
 		r = latest
@@ -431,15 +874,9 @@ func (m *Manager) execute(runID string) {
 		m.failRun(r, "orch_init_failed: "+err.Error())
 		return
 	}
-	m.mu.Lock()
-	if cur, ok := m.active[runID]; ok {
-		cur.mu.Lock()
-		cur.orch = o
-		cur.mu.Unlock()
-	}
-	m.mu.Unlock()
+	ar.orch.Store(o)
 
-	rep, runErr := o.Run(runCtx)
+	rep, runErr := o.Run(ctx)
 
 	finalStatus := store.RunStatusDone
 	errMsg := ""
@@ -452,8 +889,6 @@ func (m *Manager) execute(runID string) {
 		finalStatus = store.RunStatusStopped
 		errMsg = "用户手动停止"
 	case stopReason == "timeout":
-		// Wall-clock budget expiry is not a successful completion: keep it
-		// distinct so operators see the run did not finish its work.
 		finalStatus = store.RunStatusStopped
 		errMsg = "运行超时（达到 MaxDuration 上限）"
 	case stopReason == "token_budget_exhausted":
@@ -471,11 +906,51 @@ func (m *Manager) execute(runID string) {
 		m.emitEvent(r.ID, &store.Event{Kind: "error", Text: "终态写库失败：" + ferr.Error(), Data: map[string]any{"status": finalStatus, "stop_reason": stopReason}})
 	}
 	m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "任务结束：" + summary, Data: map[string]any{"status": finalStatus, "summary": summary, "stop_reason": stopReason}})
+	m.notify.Emit(context.Background(), notify.Event{Kind: "run_done", RunID: r.ID, Title: "任务结束：" + r.Target, Summary: summary})
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+func toOrchDeny(in []store.EgressRule) []orch.DenyRule {
+	out := make([]orch.DenyRule, 0, len(in))
+	for _, r := range in {
+		out = append(out, orch.DenyRule{Kind: r.Kind, Pattern: r.Pattern})
+	}
+	return out
 }
 
 func (m *Manager) failRun(r *store.Run, msg string) {
 	_ = m.store.FinishRun(context.Background(), r.ID, store.RunStatusError, "error", "", msg, 0, 0, 0)
 	m.emitEvent(r.ID, &store.Event{Kind: "error", Text: "任务启动失败：" + msg})
+}
+
+// DeleteRun removes a finished run (row + work directory). Refuses active runs.
+func (m *Manager) DeleteRun(ctx context.Context, id string) error {
+	r, err := m.store.GetRun(ctx, id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	_, live := m.active[id]
+	m.mu.Unlock()
+	if live {
+		return errors.New("run is still active; stop it first")
+	}
+	if r.Status == store.RunStatusQueued || r.Status == store.RunStatusRunning {
+		return errors.New("run is still active; stop it first")
+	}
+	if err := m.store.DeleteRun(ctx, id); err != nil {
+		return err
+	}
+	if m.cfg.DataDir != "" {
+		_ = os.RemoveAll(filepath.Join(m.cfg.DataDir, "runs", id))
+	}
+	return nil
 }
 
 // Recover marks any orphaned 'running' rows (from a previous process) as interrupted.
@@ -490,6 +965,258 @@ func (m *Manager) Recover(ctx context.Context) error {
 	return nil
 }
 
+// PoolStatus describes the global failover chain and each profile's health.
+type PoolMember struct {
+	ProfileID    int64  `json:"profile_id"`
+	Name         string `json:"name"`
+	Model        string `json:"model"`
+	Format       string `json:"format"`
+	Priority     int    `json:"priority"`
+	Active       bool   `json:"active"`
+	Excluded     bool   `json:"excluded"`
+	Enabled      bool   `json:"enabled"`
+	State        string `json:"state"` // ok | degraded | tripped
+	Fails        int    `json:"fails"`
+	Trips        int    `json:"trips"`
+	CooldownSecs int    `json:"cooldown_secs"`
+	LastError    string `json:"last_error,omitempty"`
+	LastAt       string `json:"last_at,omitempty"`
+}
+
+// PoolStatusResult is the /api/llm/pool body.
+type PoolStatusResult struct {
+	Enabled      bool         `json:"enabled"`
+	BindFallback bool         `json:"bind_fallback"`
+	BreakerAfter int          `json:"breaker_after"`
+	CooldownSec  int          `json:"cooldown_sec"`
+	Chain        []PoolMember `json:"chain"`
+}
+
+// PoolStatus builds the current pool view.
+func (m *Manager) PoolStatus(ctx context.Context) (PoolStatusResult, error) {
+	s := m.settings.Current(ctx)
+	cfg := m.settings.Current(ctx)
+	out := PoolStatusResult{Enabled: s.LLMPool.Enabled, BindFallback: s.LLMPool.BindFallback, BreakerAfter: cfg.LLMPool.BreakerAfter, CooldownSec: cfg.LLMPool.CooldownSec}
+	all, err := m.models.ListFull(ctx)
+	if err != nil {
+		return out, err
+	}
+	// Sort: active first, then priority DESC, then id ASC.
+	for i := 0; i < len(all); i++ {
+		for j := i + 1; j < len(all); j++ {
+			a, b := all[i], all[j]
+			if (b.IsDefault && !a.IsDefault) ||
+				(b.IsDefault == a.IsDefault && (b.Priority > a.Priority || (b.Priority == a.Priority && b.ID < a.ID))) {
+				all[i], all[j] = b, a
+			}
+		}
+	}
+	for _, c := range all {
+		st := m.health.Get(c.ID)
+		pm := PoolMember{ProfileID: c.ID, Name: c.Name, Model: c.Model, Format: c.Format, Priority: c.Priority,
+			Active: c.IsDefault, Excluded: c.PoolExclude, Enabled: c.Enabled, Fails: st.Fails, Trips: st.Trips,
+			CooldownSecs: st.CooldownSecs(), LastError: st.LastError}
+		switch {
+		case st.Open():
+			pm.State = "tripped"
+		case st.Fails > 0:
+			pm.State = "degraded"
+		default:
+			pm.State = "ok"
+		}
+		if !st.LastAt.IsZero() {
+			pm.LastAt = st.LastAt.UTC().Format(time.RFC3339)
+		}
+		out.Chain = append(out.Chain, pm)
+	}
+	return out, nil
+}
+
+// ResetPool clears breaker state for one profile (or all when id == 0).
+func (m *Manager) ResetPool(id int64) {
+	m.health.Reset(id)
+	if id == 0 {
+		for pid := range m.health.Snapshot() {
+			_ = m.store.DeleteLLMHealth(context.Background(), pid)
+		}
+	} else {
+		_ = m.store.DeleteLLMHealth(context.Background(), id)
+	}
+	m.signalScheduler()
+}
+
+// retryPolicy returns the stored global retry policy (defaults when unset).
+func (m *Manager) retryPolicy() models.RetryPolicy {
+	s := m.settings.Current(context.Background())
+	var p models.RetryPolicy
+	if len(s.LLMRetry) > 0 {
+		_ = json.Unmarshal(s.LLMRetry, &p)
+	}
+	return p
+}
+
+// RetryPolicy returns the current global retry policy.
+func (m *Manager) RetryPolicy() models.RetryPolicy { return m.retryPolicy() }
+
+// SaveRetryPolicy validates and stores the global retry policy.
+func (m *Manager) SaveRetryPolicy(ctx context.Context, p models.RetryPolicy) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(p)
+	_, err := m.settings.Update(ctx, json.RawMessage(`{"llm_retry":`+string(b)+`}`))
+	if err == nil {
+		m.applyPoolPolicy()
+	}
+	return err
+}
+
+// --- intel helper + broker ---
+
+func (m *Manager) startIntelBroker(ctx context.Context, r *store.Run) func(*orch.Config) {
+	return func(cfg *orch.Config) {
+		cfg.ExtraHelpers = map[string]string{"orch-intel": orchIntelHelper}
+		cfg.ExtraPromptTail = intelPromptTail
+		if m.cfg.WorkspaceRoot == "" {
+			return
+		}
+		leaf := fmt.Sprintf("i%d", r.RunSeq)
+		// Host path of the sandbox work directory (mounted identically into the runner).
+		hostWork := filepath.Join(m.cfg.WorkspaceRoot, r.ID, leaf, "work")
+		_ = os.MkdirAll(filepath.Join(hostWork, ".intel", "req"), 0o777)
+		_ = os.MkdirAll(filepath.Join(hostWork, ".intel", "res"), 0o777)
+		go m.runIntelBroker(ctx, hostWork, 30*time.Second)
+	}
+}
+
+const intelPromptTail = `External intelligence helper (only if the host enabled it for this run):
+- ./.orch-bin/orch-intel web_search "<query>"        — web search results (JSON)
+- ./.orch-bin/orch-intel shodan search "<query>"     — Shodan host search
+- ./.orch-bin/orch-intel shodan host <ip>            — Shodan host details
+- ./.orch-bin/orch-intel fofa '<query>'              — FOFA asset search
+The helper is a plain Python script run via bash; it sends the query to the host (which holds the API keys) and prints JSON results. Use it for passive OSINT on the target; it does not consume the sandbox network scope.`
+
+func (m *Manager) runIntelBroker(ctx context.Context, workDir string, perRunTimeout time.Duration) {
+	reqDir := filepath.Join(workDir, ".intel", "req")
+	resDir := filepath.Join(workDir, ".intel", "res")
+	deadline := time.Now().Add(perRunTimeout * 60) // capped per-run window (30 min)
+	handled := 0
+	const maxPerRun = 20
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		entries, err := os.ReadDir(reqDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			reqPath := filepath.Join(reqDir, e.Name())
+			raw, rerr := os.ReadFile(reqPath)
+			if rerr != nil {
+				continue
+			}
+			_ = os.Remove(reqPath) // claim
+			var req struct {
+				ID  string `json:"id"`
+				Cmd string `json:"cmd"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			id := req.ID
+			if id == "" {
+				id = strings.TrimSuffix(e.Name(), ".json")
+			}
+			resp := map[string]any{"id": id, "ok": false}
+			if handled >= maxPerRun {
+				resp["error"] = "intel quota for this run exceeded (max 20 calls)"
+			} else {
+				cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+				out, xerr := m.intel.Execute(cctx, req.Cmd)
+				cancel()
+				if xerr != nil {
+					resp["error"] = xerr.Error()
+				} else {
+					resp["ok"] = true
+					resp["output"] = out
+				}
+				handled++
+			}
+			b, _ := json.Marshal(resp)
+			tmp := filepath.Join(resDir, id+".json.tmp")
+			_ = os.MkdirAll(resDir, 0o777)
+			if os.WriteFile(tmp, b, 0o666) == nil {
+				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+			}
+		}
+	}
+}
+
+const orchIntelHelper = `#!/usr/bin/env python3
+"""orch-intel: ask the host for external intelligence (web search / Shodan / FOFA).
+
+Usage:
+  orch-intel web_search "<query>"
+  orch-intel shodan search "<query>"
+  orch-intel shodan host <ip>
+  orch-intel shodan info
+  orch-intel fofa '<query>'
+
+The script writes a request file under .intel/req/, waits for the host to place
+the JSON answer under .intel/res/ (up to 45 seconds) and prints it.
+"""
+import json, os, sys, time, uuid
+
+BASE = '.intel'
+REQ = os.path.join(BASE, 'req')
+RES = os.path.join(BASE, 'res')
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ('-h', '--help'):
+        print(__doc__)
+        return 0
+    cmd = ' '.join(args).strip()
+    os.makedirs(REQ, exist_ok=True)
+    rid = uuid.uuid4().hex
+    req_path = os.path.join(REQ, rid + '.json')
+    tmp = req_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'id': rid, 'cmd': cmd}, f)
+    os.rename(tmp, req_path)
+    res_path = os.path.join(RES, rid + '.json')
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        if os.path.exists(res_path):
+            try:
+                data = json.load(open(res_path, encoding='utf-8'))
+            finally:
+                try:
+                    os.remove(res_path)
+                except OSError:
+                    pass
+            if data.get('ok'):
+                print(data.get('output', ''))
+                return 0
+            print('ERROR: ' + str(data.get('error', 'unknown error')))
+            return 1
+        time.sleep(0.25)
+    print('ERROR: host did not answer the intel request in time')
+    return 2
+
+if __name__ == '__main__':
+    sys.exit(main())
+`
+
 func newRunID() string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
@@ -497,7 +1224,6 @@ func newRunID() string {
 }
 
 func deriveDomains(target string) []string {
-	// Reuse orch's target derivation logic via a lightweight export? Implement small helper:
 	s := strings.TrimSpace(target)
 	for _, pre := range []string{"https://", "http://"} {
 		if idx := strings.Index(s, pre); idx >= 0 {
@@ -524,7 +1250,6 @@ func deriveDomains(target string) []string {
 	}) {
 		tok = strings.TrimPrefix(tok, "*.")
 		if strings.Contains(tok, ".") {
-			// Basic domain-like check
 			hasLetter := false
 			ok := true
 			for _, ch := range tok {
