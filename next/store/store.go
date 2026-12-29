@@ -641,6 +641,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("v2 store migrate: %w", err)
 		}
 	}
+	if err := s.migrateAssetsAndTraffic(ctx); err != nil {
+		return fmt.Errorf("v2 assets/traffic migrate: %w", err)
+	}
 	return nil
 }
 

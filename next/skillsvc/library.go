@@ -157,7 +157,26 @@ func (l *Library) Init() error {
 			}
 			_ = os.WriteFile(filepath.Join(dst, ".from-builtin"), []byte("1"), 0o644)
 		}
-		// Otherwise operator customized this skill locally: never overwrite.
+		// Otherwise operator customized this skill locally: never overwrite whole file,
+		// but refresh the sandbox runtime banner block so new bridged tools are advertised.
+		if mdBytes, err := os.ReadFile(filepath.Join(dst, "SKILL.md")); err == nil {
+			up := RefreshBanner(mdBytes)
+			if !bytes.Equal(up, mdBytes) {
+				_ = os.WriteFile(filepath.Join(dst, "SKILL.md"), up, 0o644)
+			}
+		}
+	}
+	// Also refresh banners for first-time imported builtin dirs.
+	for _, e := range entries {
+		if !e.IsDir() || !ValidSkillName(e.Name()) {
+			continue
+		}
+		p := filepath.Join(l.Dir, e.Name(), "SKILL.md")
+		if mdBytes, err := os.ReadFile(p); err == nil {
+			if up := RefreshBanner(mdBytes); !bytes.Equal(up, mdBytes) {
+				_ = os.WriteFile(p, up, 0o644)
+			}
+		}
 	}
 	// Record current builtin hashes for future upgrade comparison.
 	nb := manifest{}

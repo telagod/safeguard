@@ -26,7 +26,9 @@ import type {
   DefaultsSettings,
   EgressRule,
   EgressSettings,
+  AssetItem,
   FindingsPolicy,
+  HttpRecord,
   HealthResponse,
   IntelSettings,
   IntelTestResult,
@@ -247,6 +249,21 @@ export const api = {
   reclassifyFindings: () => post<{ ok: boolean; processed: number }>("/findings/reclassify", {}),
 
   // --- skills ---
+  assets: (
+    params: { type?: string; q?: string; min_score?: number; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ) => get<{ items: AssetItem[]; total: number; type_counts?: Record<string, number> }>(`/assets${qs(params)}`, signal),
+  createAssets: (assets: Array<Record<string, string | number | undefined>>) =>
+    post<{ items: AssetItem[]; count: number }>("/assets", { assets }),
+  patchAsset: (id: number, body: { notes?: string; triage_status?: string; tags?: string[] }) =>
+    patch<AssetItem>(`/assets/${id}`, body),
+  deleteAsset: (id: number) => del<{ ok: boolean }>(`/assets/${id}`),
+  traffic: (
+    params: { q?: string; host?: string; method?: string; run_id?: string; status?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ) => get<{ items: HttpRecord[] }>(`/traffic${qs(params)}`, signal),
+  trafficRecord: (id: number, signal?: AbortSignal) => get<HttpRecord>(`/traffic/${id}`, signal),
+
   skills: (signal?: AbortSignal) => get<{ items: SkillSummary[] }>("/skills", signal),
   createSkill: (body: { name: string; description: string; instructions?: string }) =>
     post<{ ok: boolean; name: string }>("/skills", body),

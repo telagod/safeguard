@@ -24,6 +24,7 @@ import (
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
 	"github.com/telagod/safeguard/next/findings"
+	"github.com/telagod/safeguard/next/platformtools"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/notify"
@@ -996,6 +997,14 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		DenyRules:         toOrchDeny(r.DenyRules),
 	}
 
+	// Always-on platform bridge: HTTP recording + asset ledger + traffic search inside sandbox.
+	bridgeWorkHost := filepath.Join(m.cfg.WorkspaceRoot, r.ID, leaf, "work")
+	if m.cfg.WorkspaceRoot != "" {
+		_ = os.MkdirAll(bridgeWorkHost, 0o777)
+		_ = os.Chmod(bridgeWorkHost, 0o777)
+		_ = m.startPlatformBridge(ctx, r, bridgeWorkHost)
+	}
+
 	// Optional external-intelligence broker (file bridge inside the sandbox work dir).
 	var intelCfg func(*orch.Config)
 	if r.EnableIntel {
@@ -1034,7 +1043,8 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	}
 	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
 	orchCfg := orch.Config{
-		ExtraPromptTail: polTail,
+		ExtraHelpers:       map[string]string{"orch-platform": orchPlatformHelper},
+		ExtraPromptTail:    polTail + "\n\n" + platformPromptTail,
 		WorkDir:            workDir,
 		Provider:           provider,
 		Model:              modelName,
@@ -1100,6 +1110,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				Occurrences:   v.Occurrences,
 			})
 			if v.Status == orch.VerdictVerified {
+				platformtools.New(m.store).RecordLootAsset(context.Background(), &store.Loot{RunID: r.ID, Target: v.Target, Plain: v.Plain, VulnClass: v.VulnClass, Category: cat})
 				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "确认战果：" + v.Plain, Data: map[string]any{"verdict": v.Status, "target": v.Target, "plain": v.Plain, "severity": sev, "category": cat}})
 				m.emitLifecycle(LifecycleEvent{Kind: "run_loot", RunID: r.ID, Target: v.Target, VulnType: firstNonEmpty(v.VulnClass, kind), Severity: sev, Summary: v.Plain, At: time.Now().UTC()})
 				m.notify.Emit(context.Background(), notify.Event{Kind: "loot_verified", RunID: r.ID, Title: "新确认战果：" + firstNonEmpty(v.VulnClass, kind), Summary: v.Plain})
@@ -1332,7 +1343,8 @@ func (m *Manager) SaveRetryPolicy(ctx context.Context, p models.RetryPolicy) err
 
 func (m *Manager) startIntelBroker(ctx context.Context, r *store.Run) func(*orch.Config) {
 	return func(cfg *orch.Config) {
-		cfg.ExtraHelpers = map[string]string{"orch-intel": orchIntelHelper}
+		if cfg.ExtraHelpers == nil { cfg.ExtraHelpers = map[string]string{} }
+		cfg.ExtraHelpers["orch-intel"] = orchIntelHelper
 		cfg.ExtraPromptTail = strings.TrimSpace(cfg.ExtraPromptTail + "\n\n" + intelPromptTail)
 		if m.cfg.WorkspaceRoot == "" {
 			return
@@ -1389,9 +1401,9 @@ func (m *Manager) runIntelBroker(ctx context.Context, workDir string, perRunTime
 				Cmd string `json:"cmd"`
 			}
 			_ = json.Unmarshal(raw, &req)
-			id := req.ID
-			if id == "" {
-				id = strings.TrimSuffix(e.Name(), ".json")
+			id := strings.TrimSuffix(e.Name(), ".json")
+			if !isSafeBridgeID(id) {
+				continue
 			}
 			resp := map[string]any{"id": id, "ok": false}
 			if handled >= maxPerRun {

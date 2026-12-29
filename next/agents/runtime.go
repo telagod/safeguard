@@ -904,6 +904,10 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 	if err := registerAll(reg, readTools); err != nil {
 		return nil, err
 	}
+	// Asset Inventory + HTTP Traffic recording tools (available to all Bots).
+	if err := registerAll(reg, rt.svc.buildPlatformTools()); err != nil {
+		return nil, err
+	}
 	// Additional bot-aware read tools: list bots.
 	readExtra := []*kernelTool.Tool{
 		{

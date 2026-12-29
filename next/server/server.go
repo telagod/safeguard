@@ -175,6 +175,15 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("POST /api/skills/{name}/dirs", s.handleMkdirSkillDir)
 	mux.HandleFunc("DELETE /api/skills/{name}/file", s.handleDeleteSkillPath)
 
+	// Asset Inventory & HTTP Traffic ledger
+	mux.HandleFunc("GET /api/assets", s.handleListAssets)
+	mux.HandleFunc("POST /api/assets", s.handleCreateAssets)
+	mux.HandleFunc("PATCH /api/assets/{id}", s.handlePatchAsset)
+	mux.HandleFunc("DELETE /api/assets/{id}", s.handleDeleteAsset)
+	mux.HandleFunc("GET /api/traffic", s.handleListTraffic)
+	mux.HandleFunc("GET /api/traffic/{id}", s.handleGetTraffic)
+	mux.HandleFunc("POST /api/traffic/send", s.handleSendHttp)
+
 	// Usage analytics
 	mux.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)
 	mux.HandleFunc("GET /api/usage/by-profile", s.handleUsageByProfile)

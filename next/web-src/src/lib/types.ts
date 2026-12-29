@@ -946,3 +946,52 @@ export interface SkillSummary {
   size_bytes: number;
   file_count: number;
 }
+
+
+export interface AssetItem {
+  id: number;
+  type: string;
+  domain?: string;
+  root_domain?: string;
+  ip?: string;
+  port?: number;
+  url?: string;
+  service_name?: string;
+  service_type?: string;
+  app_name?: string;
+  method?: string;
+  status_code?: number;
+  content_length?: number;
+  page_title?: string;
+  icp?: string;
+  technologies?: string[];
+  triage_category?: string;
+  triage_score: number;
+  triage_reason?: string;
+  triage_status?: string;
+  notes?: string;
+  tags?: string[];
+  run_id?: string;
+  source: string;
+  last_seen: string;
+}
+
+export interface HttpRecord {
+  id: number;
+  run_id?: string;
+  ts: string;
+  method: string;
+  url: string;
+  host: string;
+  status_code: number;
+  req_headers?: string;
+  req_body?: string;
+  resp_headers?: string;
+  resp_body?: string;
+  resp_body_truncated?: boolean;
+  content_type?: string;
+  bytes_out: number;
+  bytes_in: number;
+  duration_ms: number;
+  source: string;
+}

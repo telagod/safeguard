@@ -8,6 +8,8 @@ import {
   type LucideIcon,
   MessageSquare,
   Settings2,
+  Network,
+  Server,
   ShieldAlert,
 } from "lucide-react";
 
@@ -34,6 +36,8 @@ export const workspaceGroup: NavGroup = {
     { id: "overview", title: t("作战态势"), url: "/", icon: Bot, keywords: [t("Home"), t("Dashboard"), "态势"] },
     { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare, keywords: [t("Bots"), t("Agent Chat")] },
     { id: "findings", title: t("Findings"), url: "/findings", icon: ShieldAlert, keywords: ["漏洞", "发现", "战果"] },
+    { id: "assets", title: "资产库", url: "/assets", icon: Server, keywords: ["Assets", "域名", "IP"] },
+    { id: "traffic", title: "流量库", url: "/traffic", icon: Network, keywords: ["Traffic", "HTTP", "抓包"] },
     {
       id: "runs",
       title: t("Runs"),
@@ -71,8 +75,8 @@ export const sidebarItems: NavItem[] = navGroups.flatMap((g) => g.items);
 export const mobilePrimaryItems: NavItem[] = [
   workspaceGroup.items[0],
   workspaceGroup.items[1],
-  workspaceGroup.items[2],
   workspaceGroup.items[3],
+  workspaceGroup.items[2],
 ];
 
 export const commandNavItems: (NavItem & { group: string })[] = navGroups.flatMap((g) =>
@@ -83,6 +87,8 @@ export const sectionLabels: Record<string, string> = {
   "/": t("作战态势"),
   "/chat": t("Chat"),
   "/findings": t("Findings"),
+  "/assets": "资产库",
+  "/traffic": "流量库",
   "/runs": t("Runs"),
   "/runs/detail": t("Run details"),
   "/skills": "Skills",
