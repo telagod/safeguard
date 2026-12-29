@@ -189,6 +189,22 @@ func (s *Service) postBotMessage(botID, chatID, text string) {
 		return
 	}
 	s.publishChatEvent(chatID, map[string]any{"type": "chat_message", "message": msg, "bot_id": botID})
+	// Every Bot utterance is observable in the activity feed (summarized; full text in chat).
+	if title := s.botTitle(botID); title != "" {
+		s.RecordActivity(context.Background(), botID, "chat_reply", fmt.Sprintf("%s 回复：%s", title, truncRunes(text, 200)), "", "", map[string]any{
+			"chat_id": chatID, "text": truncRunes(text, 2000),
+		})
+	}
+}
+
+func (s *Service) botTitle(botID string) string {
+	if botID == "" {
+		return ""
+	}
+	if b, err := s.st.GetBot(context.Background(), botID); err == nil {
+		return b.Title
+	}
+	return ""
 }
 
 // ResolveChatBot determines which bot should answer a message sent to chatID,

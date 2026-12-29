@@ -5019,5 +5019,11 @@
   "Full auto lets Bots create Bots and launch runs immediately; every action is streamed to the activity feed.": "全自动模式下 Bot 可直接创建 Bot、启动任务，每一步动作实时推送到活动流。",
   "Full auto": "全自动",
   "Supervised": "监督模式",
-  "Autonomous actions and decisions are streamed here in real time.": "Bot 的自主动作与决策实时流式显示在这里。"
+  "Autonomous actions and decisions are streamed here in real time.": "Bot 的自主动作与决策实时流式显示在这里。",
+  "Autonomy": "自治模式",
+  "{count} bots": "{count} 个 Bot",
+  "{count} thinking": "{count} 个正在思考",
+  "{count} active runs": "{count} 个活跃任务",
+  "Bots act immediately; every action streams to the activity feed below.": "Bot 立即自主执行，每一步动作实时推送到下方活动流。",
+  "Over-threshold actions wait for your approval.": "超阈值动作会等待你审批。"
 }

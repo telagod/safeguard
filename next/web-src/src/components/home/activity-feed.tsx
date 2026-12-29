@@ -30,6 +30,12 @@ const KIND_ICON: Record<string, React.ReactNode> = {
   run_stopped: <SquareIcon className="size-4" />,
   decision: <ActivityIcon className="size-4" />,
   circuit_breaker: <ShieldAlertIcon className="size-4" />,
+  model_error: <ShieldAlertIcon className="size-4" />,
+  budget_exhausted: <ShieldAlertIcon className="size-4" />,
+  run_steer: <PlayCircleIcon className="size-4" />,
+  run_scope: <PlayCircleIcon className="size-4" />,
+  handoff: <BotIcon className="size-4" />,
+  chat_reply: <BotIcon className="size-4" />,
 };
 
 export function ActivityFeed() {
@@ -54,7 +60,9 @@ export function ActivityFeed() {
       if (!me.data) return;
       try {
         const payload = JSON.parse(String(me.data));
-        if (payload.type === "activity" && payload.activity) {
+        if (payload.type === "snapshot" && Array.isArray(payload.items)) {
+          setItems((payload.items as ActivityItem[]).slice(0, 200));
+        } else if (payload.type === "activity" && payload.activity) {
           const a = payload.activity as ActivityItem;
           setItems((prev) => {
             if (prev.some((p) => p.id === a.id)) return prev;

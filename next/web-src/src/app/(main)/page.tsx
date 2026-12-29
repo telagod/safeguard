@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 
 import { ActivityFeed } from "@/components/home/activity-feed";
+import { AutonomyStatus } from "@/components/home/autonomy-status";
 import { RunLaunchCard } from "@/components/home/run-launch-card";
 import { PageHeader } from "@/components/shell/app-shell";
 import { StatusBadge } from "@/components/status-badge";
@@ -184,7 +185,8 @@ export default function HomePage() {
         </Card>
       </div>
 
-      {/* Real-time autonomous activity feed */}
+      {/* Autonomy mode status + real-time activity feed */}
+      <AutonomyStatus />
       <ActivityFeed />
 
       {/* Active & Recent runs */}
