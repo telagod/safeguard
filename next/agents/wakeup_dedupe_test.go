@@ -275,3 +275,59 @@ func (p *errProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[llm
 		yield(llm.StreamEvent{}, p.err)
 	}
 }
+
+func TestDrainOnceTransientErrorRecoversAfterRetry(t *testing.T) {
+	var calls atomic.Int32
+	svc, _, st := testSetup(t, func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+		return &failThenSucceedProvider{failTimes: 2, calls: &calls}, "m", nil
+	})
+	ctx := context.Background()
+	b := &store.Bot{Name: "recovbot", Title: "Recovery Bot", Enabled: true}
+	if err := st.CreateBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + b.ID, Kind: "run_finished", DedupeKey: "run_finished:recov-run-1"})
+	rt := svc.Runtime(b.ID)
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		rt.drainOnce(ctx)
+		var stStr string
+		var att int
+		if err := st.Pool().QueryRow(ctx, `SELECT status, attempts FROM v2_wakeups WHERE agent=$1 AND dedupe_key='run_finished:recov-run-1'`, "bot:"+b.ID).Scan(&stStr, &att); err != nil || stStr != "pending" || att != attempt {
+			t.Fatalf("attempt %d: want pending attempts=%d, got %s/%d err=%v", attempt, attempt, stStr, att, err)
+		}
+		_, _ = st.Pool().Exec(ctx, `UPDATE v2_wakeups SET run_at=now() WHERE agent=$1`, "bot:"+b.ID)
+	}
+	// 3rd call succeeds -> wakeup marked done, attempts=2, bot last_error cleared.
+	rt.drainOnce(ctx)
+	var finalSt string
+	var finalAtt int
+	if err := st.Pool().QueryRow(ctx, `SELECT status, attempts FROM v2_wakeups WHERE agent=$1 AND dedupe_key='run_finished:recov-run-1'`, "bot:"+b.ID).Scan(&finalSt, &finalAtt); err != nil || finalSt != "done" || finalAtt != 2 {
+		t.Fatalf("want done attempts=2 after recovery, got %s/%d err=%v", finalSt, finalAtt, err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected exactly 3 model calls (2 fail + 1 success), got %d", calls.Load())
+	}
+	finalBot, _ := st.GetBot(ctx, b.ID)
+	if finalBot.LastError != "" {
+		t.Fatalf("expected last_error cleared after successful retry, got %q", finalBot.LastError)
+	}
+}
+
+type failThenSucceedProvider struct {
+	failTimes int
+	calls     *atomic.Int32
+}
+
+func (p *failThenSucceedProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		n := int(p.calls.Add(1))
+		if n <= p.failTimes {
+			yield(llm.StreamEvent{}, errors.New("gateway timeout 504"))
+			return
+		}
+		msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{llm.TextBlock("已恢复并处理完成")}}
+		yield(llm.StreamEvent{Kind: llm.EventTextDelta, Text: "已恢复并处理完成"}, nil)
+		yield(llm.StreamEvent{Kind: llm.EventStop, StopReason: llm.StopEndTurn, Message: msg}, nil)
+	}
+}

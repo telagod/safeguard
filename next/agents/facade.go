@@ -88,8 +88,12 @@ func (f *Facade) CreateRun(ctx context.Context, actor string, in manager.CreateI
 	if f.svc != nil {
 		if chief, cerr := f.svc.EnsureChiefBot(ctx); cerr == nil {
 			payload, _ := json.Marshal(map[string]any{"run_id": run.ID, "target": run.Target, "actor": actor})
-			_, _ = f.st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + chief.ID, Kind: "operator_manual_run", Payload: payload})
-			f.svc.wakeBotIfEnabled(chief.ID)
+			created, werr := f.st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + chief.ID, Kind: "operator_manual_run", Payload: payload})
+			if werr != nil {
+				f.audit(ctx, "system", "wakeup.enqueue_failed", run.ID, werr.Error())
+			} else if created {
+				f.svc.wakeBotIfEnabled(chief.ID)
+			}
 		}
 	}
 	return run, nil
