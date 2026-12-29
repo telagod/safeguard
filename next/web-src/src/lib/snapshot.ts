@@ -38,18 +38,26 @@ export function snapshotReader<T>(
     if (disposed) return Promise.resolve();
     if (active && !invalidate) return active.done;
     active?.controller.abort();
+    const hadValue = state.value !== undefined;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = setTimeout(() => controller.abort(new Error("Timeout")), timeoutMs);
     const cancelled = new Promise<never>((_, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
+    // Only surface the "refreshing" spinner on the very first load; a background
+    // poll that returns identical data must not re-render the whole page.
+    if (!hadValue) publish({ ...state, refreshing: true });
     const done = Promise.race([cancelled, Promise.resolve().then(() => read(signal))])
       .then((value) => {
         if (disposed || active?.controller !== controller) return;
         // Keep unchanged snapshots stable across clock updates without JSON.stringify churn.
         const same = state.value !== undefined && deepEqual(state.value, value);
-        state = { value: same ? state.value : value, updatedAt: Date.now(), refreshing: false };
+        state = {
+          value: same ? state.value : value,
+          updatedAt: same ? state.updatedAt : Date.now(),
+          refreshing: false,
+        };
       })
       .catch((error) => {
         if (disposed || active?.controller !== controller) return;
@@ -62,7 +70,7 @@ export function snapshotReader<T>(
         publish(state);
       });
     active = { controller, done };
-    publish({ ...state, refreshing: true });
+    if (hadValue) publish({ ...state, refreshing: true });
     return done;
   };
   return {

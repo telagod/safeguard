@@ -4,28 +4,15 @@ import { ActivityIcon, BotIcon, PlayCircleIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import type { BotInfo } from "@/lib/types";
 
-/** Compact status strip: current autonomy mode, live Bots and active sandbox runs. */
-export function AutonomyStatus() {
-  const snap = useSnapshot(
-    "home:autonomy",
-    async (signal) => {
-      const [act, bots] = await Promise.all([
-        api.activity({ limit: 1 }, signal).catch(() => undefined),
-        api.bots(signal).catch(() => undefined),
-      ]);
-      return { mode: act?.autonomy_mode ?? "full_auto", bots: bots?.items ?? [] };
-    },
-    5_000,
-  );
-
-  const mode = snap.value?.mode ?? "full_auto";
-  const bots = snap.value?.bots ?? [];
+/** Compact status strip: current autonomy mode, live Bots and active sandbox runs.
+ *  Data is supplied by the page so the home screen keeps a single poller. */
+export function AutonomyStatus({ mode: modeProp, bots }: { mode?: string; bots: BotInfo[] }) {
+  const mode = modeProp ?? "full_auto";
   const thinking = bots.filter((b) => b.state === "thinking").length;
-  const active = bots.reduce((sum, b) => sum + (b.active_runs ?? 0), 0);
+  const active = bots.reduce((sum, b) => sum + b.active_runs, 0);
   const fullAuto = mode === "full_auto";
 
   return (

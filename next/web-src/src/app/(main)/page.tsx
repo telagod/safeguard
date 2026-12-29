@@ -45,15 +45,18 @@ export default function HomePage() {
   const metaSnap = useSnapshot(
     "home:meta",
     async (signal) => {
-      const [health, profilesRes, settingsRes] = await Promise.all([
+      const [health, profilesRes, settingsRes, botsRes] = await Promise.all([
         api.health(signal).catch(() => undefined),
         api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
         api.settings(signal).catch(() => undefined),
+        api.bots(signal).catch(() => undefined),
       ]);
       return {
         health,
         profiles: profilesRes.profiles ?? profilesRes.items ?? [],
         defaults: settingsRes?.settings.defaults,
+        autonomyMode: settingsRes?.settings.agents?.autonomy_mode ?? "full_auto",
+        bots: botsRes?.items ?? [],
       };
     },
     10_000,
@@ -186,7 +189,7 @@ export default function HomePage() {
       </div>
 
       {/* Autonomy mode status + real-time activity feed */}
-      <AutonomyStatus />
+      <AutonomyStatus mode={metaSnap.value?.autonomyMode} bots={metaSnap.value?.bots ?? []} />
       <ActivityFeed />
 
       {/* Active & Recent runs */}

@@ -13,11 +13,28 @@ import { type Snapshot, snapshotReader } from "@/lib/snapshot";
 export function useSnapshot<T>(scope: string | null, read: (signal: AbortSignal) => Promise<T>, interval = 5000) {
   const [result, setResult] = useState<{ scope: string; snapshot: Snapshot<T> }>();
   const reader = useRef<ReturnType<typeof snapshotReader<T>> | null>(null);
+  const lastRef = useRef<{ scope: string; snapshot: Snapshot<T> } | null>(null);
   const refresh = useCallback((invalidate = false) => reader.current?.refresh(invalidate) ?? Promise.resolve(), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: scope captures all inputs to read.
   useEffect(() => {
     if (scope === null) return;
-    const current = snapshotReader(read, (snapshot) => setResult({ scope, snapshot }));
+    const current = snapshotReader(read, (snapshot) => {
+      // Keep the previous object when nothing changed so an idle poll does not
+      // re-render the whole page every interval tick.
+      const prev = lastRef.current;
+      if (
+        prev &&
+        prev.scope === scope &&
+        prev.snapshot.value === snapshot.value &&
+        prev.snapshot.refreshing === snapshot.refreshing &&
+        prev.snapshot.error === snapshot.error
+      ) {
+        return;
+      }
+      const next = { scope, snapshot };
+      lastRef.current = next;
+      setResult(next);
+    });
     reader.current = current;
     const poll = () => current.refresh();
     void poll();
@@ -30,7 +47,7 @@ export function useSnapshot<T>(scope: string | null, read: (signal: AbortSignal)
       window.removeEventListener("focus", poll);
     };
   }, [scope, interval]);
-  const snapshot: Snapshot<T> = result?.scope === scope ? result.snapshot : { refreshing: scope !== null };
+  const snapshot: Snapshot<T> = result && result.scope === scope ? result.snapshot : { refreshing: scope !== null };
   return { ...snapshot, refresh };
 }
 
