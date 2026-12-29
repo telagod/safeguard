@@ -45,9 +45,10 @@ export function snapshotReader<T>(
     const cancelled = new Promise<never>((_, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
-    // Only surface the "refreshing" spinner on the very first load; a background
-    // poll that returns identical data must not re-render the whole page.
-    if (!hadValue) publish({ ...state, refreshing: true });
+    // Only surface the "refreshing" spinner on the first load (or an explicit
+    // invalidate); a background poll returning identical data must not re-render
+    // the whole page, so nothing is published before the read completes.
+    if (!hadValue || invalidate) publish({ ...state, refreshing: true });
     const done = Promise.race([cancelled, Promise.resolve().then(() => read(signal))])
       .then((value) => {
         if (disposed || active?.controller !== controller) return;
@@ -70,7 +71,6 @@ export function snapshotReader<T>(
         publish(state);
       });
     active = { controller, done };
-    if (hadValue) publish({ ...state, refreshing: true });
     return done;
   };
   return {
