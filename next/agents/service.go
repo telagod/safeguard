@@ -136,7 +136,7 @@ func (s *Service) Start(ctx context.Context) error {
 		w := &store.Wakeup{
 			Agent: "bot:" + botID, Kind: ev.Kind, DedupeKey: dedupe, Payload: payload,
 		}
-		if err := s.st.EnqueueWakeup(context.Background(), w); err == nil {
+		if created, err := s.st.EnqueueWakeup(context.Background(), w); err == nil && created {
 			s.Runtime(botID).notifySignal()
 		}
 	})
@@ -306,7 +306,7 @@ func (s *Service) enqueueBotHeartbeats(ctx context.Context) {
 		if !dup {
 			payload, _ := json.Marshal(map[string]any{"note": "定时检查你名下的进行中目标 Item 与关联 run 进展；卡住的可 steer、补充或交接，无事可做则简短记录不必打扰主人。"})
 			w := &store.Wakeup{Agent: agentKey, Kind: "schedule_tick", DedupeKey: fmt.Sprintf("hb:%s:%d", b.ID, bucket), Payload: payload}
-			if err := s.st.EnqueueWakeup(ctx, w); err == nil {
+			if created, err := s.st.EnqueueWakeup(ctx, w); err == nil && created {
 				s.Runtime(b.ID).notifySignal()
 			}
 		}
@@ -465,10 +465,15 @@ func (s *Service) InstructBot(ctx context.Context, botID, actor, text string, ru
 	}
 	payload, _ := json.Marshal(map[string]any{"actor": OperatorActor(actor), "text": text, "run_ids": runIDs, "origin": "instruct"})
 	w := &store.Wakeup{Agent: "bot:" + b.ID, Kind: "operator_instruction", Payload: payload}
-	if err := s.st.EnqueueWakeup(ctx, w); err != nil {
+	if _, err := s.st.EnqueueWakeup(ctx, w); err != nil {
 		return nil, err
 	}
 	s.auditAgent(ctx, OperatorActor(actor), "bot.instruct", b.ID, text)
 	s.wakeBotIfEnabled(b.ID)
 	return w, nil
+}
+
+// NotifyBotEnabled kicks a bot's wakeup loop (used when a bot is re-enabled via HTTP).
+func (s *Service) NotifyBotEnabled(botID string) {
+	s.Runtime(botID).notifySignal()
 }

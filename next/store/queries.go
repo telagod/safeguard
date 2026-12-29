@@ -238,6 +238,27 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]*Run, error) {
 }
 
 // ListRunsByStatus returns all runs with the given status in FIFO order.
+// ListRunsByBot lists runs owned by a specific bot (no global 100-run truncation).
+func (s *Store) ListRunsByBot(ctx context.Context, botID string, limit int) ([]*Run, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+runCols+` FROM v2_runs WHERE bot_id=$1 ORDER BY created_at DESC LIMIT $2`, botID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListRunsByStatus(ctx context.Context, status string, limit int) ([]*Run, error) {
 	if limit <= 0 {
 		limit = 100

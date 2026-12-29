@@ -602,6 +602,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS handoff_count INT NOT NULL DEFAULT 0`,
 		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_bot_status_idx ON v2_runs(bot_id, status)`,
+		`CREATE INDEX IF NOT EXISTS v2_runs_bot_created_idx ON v2_runs(bot_id, created_at DESC)`,
+		`UPDATE v2_wakeups SET status='done', done_at=now(), dedupe_key='' WHERE dedupe_key <> '' AND id NOT IN (SELECT max(id) FROM v2_wakeups WHERE dedupe_key <> '' GROUP BY agent, dedupe_key)`,
+		`DO $mig$ BEGIN CREATE UNIQUE INDEX v2_wakeups_dedupe_uniq ON v2_wakeups(agent, dedupe_key) WHERE dedupe_key <> ''; EXCEPTION WHEN duplicate_table THEN NULL; END $mig$`,
+		`ALTER TABLE v2_wakeups ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {
@@ -610,3 +614,6 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Pool exposes the underlying pgxpool for read-only test assertions and diagnostics.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }

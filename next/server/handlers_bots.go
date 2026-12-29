@@ -55,12 +55,9 @@ func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
 	mems, _ := s.Store.ListMemories(r.Context(), "bot:"+b.ID, 100)
 	items, _ := s.Store.ListItemsByBot(r.Context(), b.ID, 50)
 	chats, _ := s.Store.ListChatsByBot(r.Context(), b.ID)
-	runs, _ := s.Store.ListRuns(r.Context(), 100)
-	myRuns := []*store.Run{}
-	for _, r0 := range runs {
-		if r0.BotID == b.ID {
-			myRuns = append(myRuns, r0)
-		}
+	myRuns, _ := s.Store.ListRunsByBot(r.Context(), b.ID, 100)
+	if myRuns == nil {
+		myRuns = []*store.Run{}
 	}
 	writeJSON(w, 200, map[string]any{
 		"bot": s.Agents.BotInfo(r.Context(), b), "memories": mems, "items": items,
@@ -85,6 +82,9 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, status, err.Error())
 		return
+	}
+	if in.Enabled != nil && *in.Enabled {
+		s.Agents.NotifyBotEnabled(b.ID)
 	}
 	writeJSON(w, 200, s.Agents.BotInfo(r.Context(), b))
 }

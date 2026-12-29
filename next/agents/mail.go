@@ -87,12 +87,12 @@ func (rt *BotRuntime) sendBotMail(ctx context.Context, from *store.Bot, toBotID,
 	if requiresAction {
 		payload, _ := json.Marshal(map[string]any{"mail_id": m.ID, "from_bot": from.ID})
 		w := &store.Wakeup{
-			Agent:    "bot:" + ob.ID,
-			Kind:     "bot_mail",
+			Agent:     "bot:" + ob.ID,
+			Kind:      "bot_mail",
 			DedupeKey: "",
-			Payload:  payload,
+			Payload:   payload,
 		}
-		if err := rt.svc.st.EnqueueWakeup(ctx, w); err == nil {
+		if created, err := rt.svc.st.EnqueueWakeup(ctx, w); err == nil && created {
 			rt.svc.wakeBotIfEnabled(ob.ID)
 		}
 	} else {
@@ -155,15 +155,15 @@ func (rt *BotRuntime) handleHandoff(ctx context.Context, from *store.Bot, args j
 // --- Deterministic Bot creation ---
 
 type createBotPayload struct {
-	Name       string `json:"name"`
-	Title      string `json:"title"`
-	Template   string `json:"role_template"`
-	Soul       string `json:"soul"`
-	ProfileID  int64  `json:"model_profile_id"`
-	MaxConc    int    `json:"max_concurrent_runs"`
-	DailyTok   int64  `json:"daily_token_budget"`
-	LaunchTok  int64  `json:"launch_token_cap"`
-	Reason     string `json:"reason"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Template    string `json:"role_template"`
+	Soul        string `json:"soul"`
+	ProfileID   int64  `json:"model_profile_id"`
+	MaxConc     int    `json:"max_concurrent_runs"`
+	DailyTok    int64  `json:"daily_token_budget"`
+	LaunchTok   int64  `json:"launch_token_cap"`
+	Reason      string `json:"reason"`
 	OriginBotID string `json:"origin_bot_id,omitempty"`
 }
 
@@ -332,6 +332,9 @@ func (s *Service) UpdateBot(ctx context.Context, ref string, in UpdateBotInput, 
 		s.wakeBotIfEnabled(b.ID)
 	}
 	s.auditAgent(ctx, actor, "bot.update", b.ID, fmt.Sprintf("enabled=%v max_conc=%d", b.Enabled, b.MaxConcurrentRuns))
+	if in.Enabled != nil && *in.Enabled {
+		s.Runtime(b.ID).notifySignal()
+	}
 	return b, nil
 }
 

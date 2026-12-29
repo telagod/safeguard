@@ -71,7 +71,7 @@ func (f *Facade) CreateRun(ctx context.Context, actor string, in manager.CreateI
 		if f.svc.mgr.Settings().Current(ctx).Agents.StrictSupervisorDispatch {
 			payload, _ := json.Marshal(map[string]any{"actor": actor, "input": in})
 			w := &store.Wakeup{Agent: "bot:" + chief.ID, Kind: "operator_run_request", Payload: payload}
-			if err := f.st.EnqueueWakeup(ctx, w); err != nil {
+			if _, err := f.st.EnqueueWakeup(ctx, w); err != nil {
 				return nil, err
 			}
 			f.svc.wakeBotIfEnabled(chief.ID)
@@ -88,7 +88,7 @@ func (f *Facade) CreateRun(ctx context.Context, actor string, in manager.CreateI
 	if f.svc != nil {
 		if chief, cerr := f.svc.EnsureChiefBot(ctx); cerr == nil {
 			payload, _ := json.Marshal(map[string]any{"run_id": run.ID, "target": run.Target, "actor": actor})
-			_ = f.st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + chief.ID, Kind: "operator_manual_run", Payload: payload})
+			_, _ = f.st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + chief.ID, Kind: "operator_manual_run", Payload: payload})
 			f.svc.wakeBotIfEnabled(chief.ID)
 		}
 	}

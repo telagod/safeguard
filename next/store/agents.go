@@ -268,9 +268,9 @@ type Item struct {
 	Question       ItemQuestion `json:"question"`
 	Links          []string     `json:"links"`
 	Origin         string       `json:"origin"`
-	BotID          string       `json:"bot_id,omitempty"`       // owning bot responsible for this item
-	OriginBot      string       `json:"origin_bot,omitempty"`   // bot that proposed/handed off this item
-	HandoffCount   int          `json:"handoff_count"`          // anti-loop handoff counter
+	BotID          string       `json:"bot_id,omitempty"`     // owning bot responsible for this item
+	OriginBot      string       `json:"origin_bot,omitempty"` // bot that proposed/handed off this item
+	HandoffCount   int          `json:"handoff_count"`        // anti-loop handoff counter
 	Note           string       `json:"note,omitempty"`
 	Version        int          `json:"version"`
 	LastActivityAt time.Time    `json:"last_activity_at"`
@@ -579,9 +579,15 @@ type Wakeup struct {
 	ClaimedAt *time.Time      `json:"claimed_at,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	DoneAt    *time.Time      `json:"done_at,omitempty"`
+	Attempts  int             `json:"attempts"`
 }
 
-func (s *Store) EnqueueWakeup(ctx context.Context, w *Wakeup) error {
+// EnqueueWakeup inserts a wakeup. When DedupeKey is non-empty, the partial unique
+// index (agent, dedupe_key) guarantees at-most-one wakeup per key across concurrent
+// producers and restarts: if the key already exists (pending, claimed, done or
+// failed), no duplicate row is created and created=false is returned. An existing
+// still-pending row additionally merges payload without resetting run_at.
+func (s *Store) EnqueueWakeup(ctx context.Context, w *Wakeup) (bool, error) {
 	if w.Agent == "" {
 		w.Agent = "supervisor"
 	}
@@ -591,9 +597,28 @@ func (s *Store) EnqueueWakeup(ctx context.Context, w *Wakeup) error {
 	if len(w.Payload) == 0 {
 		w.Payload = json.RawMessage("{}")
 	}
-	return s.pool.QueryRow(ctx, `INSERT INTO v2_wakeups (agent, kind, dedupe_key, payload, status, run_at)
-        VALUES ($1,$2,$3,$4,$5,COALESCE($6::timestamptz, now())) RETURNING id, run_at, created_at`,
-		w.Agent, w.Kind, w.DedupeKey, w.Payload, w.Status, w.RunAt).Scan(&w.ID, &w.RunAt, &w.CreatedAt)
+	if w.DedupeKey == "" {
+		err := s.pool.QueryRow(ctx, `INSERT INTO v2_wakeups (agent, kind, dedupe_key, payload, status, run_at)
+            VALUES ($1,$2,$3,$4,$5,COALESCE($6::timestamptz, now())) RETURNING id, run_at, created_at`,
+			w.Agent, w.Kind, w.DedupeKey, w.Payload, w.Status, w.RunAt).Scan(&w.ID, &w.RunAt, &w.CreatedAt)
+		return err == nil, err
+	}
+	// Pure DO NOTHING in a CTE: never updates existing rows (so claimed/done rows
+	// are never disturbed), and falls back to selecting the winning existing row
+	// so RETURNING semantics are preserved without xid binary scanning.
+	var created bool
+	err := s.pool.QueryRow(ctx, `WITH ins AS (
+            INSERT INTO v2_wakeups (agent, kind, dedupe_key, payload, status, run_at)
+            VALUES ($1,$2,$3,$4,$5,COALESCE($6::timestamptz, now()))
+            ON CONFLICT (agent, dedupe_key) WHERE dedupe_key <> '' DO NOTHING
+            RETURNING id, run_at, created_at
+        )
+        SELECT id, run_at, created_at, true FROM ins
+        UNION ALL
+        SELECT id, run_at, created_at, false FROM v2_wakeups WHERE agent=$1 AND dedupe_key=$3
+        LIMIT 1`,
+		w.Agent, w.Kind, w.DedupeKey, w.Payload, w.Status, w.RunAt).Scan(&w.ID, &w.RunAt, &w.CreatedAt, &created)
+	return err == nil && created, err
 }
 
 // ClaimDueWakeups atomically claims up to limit pending rows whose run_at <= now.
@@ -603,7 +628,7 @@ func (s *Store) ClaimDueWakeups(ctx context.Context, agent string, limit int) ([
 	}
 	rows, err := s.pool.Query(ctx, `UPDATE v2_wakeups SET status='claimed', claimed_at=now()
         WHERE id IN (SELECT id FROM v2_wakeups WHERE agent=$1 AND status='pending' AND run_at <= now() ORDER BY run_at, id LIMIT $2 FOR UPDATE SKIP LOCKED)
-        RETURNING id, agent, kind, dedupe_key, payload, status, run_at, claimed_at, created_at, done_at`, agent, limit)
+        RETURNING id, agent, kind, dedupe_key, payload, status, run_at, claimed_at, created_at, done_at, attempts`, agent, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -611,7 +636,7 @@ func (s *Store) ClaimDueWakeups(ctx context.Context, agent string, limit int) ([
 	out := []Wakeup{}
 	for rows.Next() {
 		var w Wakeup
-		if err := rows.Scan(&w.ID, &w.Agent, &w.Kind, &w.DedupeKey, &w.Payload, &w.Status, &w.RunAt, &w.ClaimedAt, &w.CreatedAt, &w.DoneAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Agent, &w.Kind, &w.DedupeKey, &w.Payload, &w.Status, &w.RunAt, &w.ClaimedAt, &w.CreatedAt, &w.DoneAt, &w.Attempts); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -626,6 +651,69 @@ func (s *Store) CompleteWakeup(ctx context.Context, id int64, failed bool) error
 	}
 	_, err := s.pool.Exec(ctx, `UPDATE v2_wakeups SET status=$2, done_at=now() WHERE id=$1`, id, st)
 	return err
+}
+
+// RequeueWakeupIDs immediately releases specific claimed rows back to pending
+// (e.g. bot disabled mid-drain) without waiting for stale-claim timeout.
+func (s *Store) RequeueWakeupIDs(ctx context.Context, ids []int64) (int64, error) {
+	return s.RequeueWakeupIDsAfter(ctx, ids, 0)
+}
+
+// RequeueWakeupIDsAfter releases specific claimed rows back to pending scheduled
+// at now()+delay, without incrementing attempts (used for budget pauses where
+// deferred events must survive until the user raises budget or UTC day rolls over).
+func (s *Store) RequeueWakeupIDsAfter(ctx context.Context, ids []int64, delay time.Duration) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE v2_wakeups SET status='pending', claimed_at=NULL,
+        run_at = now() + ($2::bigint * interval '1 second')
+        WHERE status='claimed' AND id = ANY($1::bigint[])`, ids, int64(delay.Seconds()))
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// RetryWakeupIDs requeues claimed wakeup rows after a transient error with
+// exponential-free fixed backoff (run_at = now()+delay) and increments attempts.
+// Rows that have already reached maxAttempts are marked failed and returned as
+// exhaustedIDs so callers can record bot.last_error and audit trail.
+func (s *Store) RetryWakeupIDs(ctx context.Context, ids []int64, delay time.Duration, maxAttempts int) (exhaustedIDs []int64, err error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = 3
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM v2_wakeups WHERE status='claimed' AND id = ANY($1::bigint[]) AND attempts >= $2 FOR UPDATE`, ids, maxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	exhaustedIDs = []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		exhaustedIDs = append(exhaustedIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(exhaustedIDs) > 0 {
+		if _, err := s.pool.Exec(ctx, `UPDATE v2_wakeups SET status='failed', done_at=now(), claimed_at=NULL WHERE id = ANY($1::bigint[])`, exhaustedIDs); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE v2_wakeups SET status='pending', claimed_at=NULL, attempts=attempts+1,
+        run_at = now() + ($2::bigint * interval '1 second')
+        WHERE status='claimed' AND id = ANY($1::bigint[])`, ids, int64(delay.Seconds())); err != nil {
+		return nil, err
+	}
+	return exhaustedIDs, nil
 }
 
 // RequeueStaleWakeups returns rows claimed for longer than maxAge back to pending (crash recovery).
@@ -647,7 +735,7 @@ func (s *Store) ListRecentWakeups(ctx context.Context, limit int) ([]Wakeup, err
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, agent, kind, dedupe_key, payload, status, run_at, claimed_at, created_at, done_at FROM v2_wakeups ORDER BY id DESC LIMIT $1`, limit)
+	rows, err := s.pool.Query(ctx, `SELECT id, agent, kind, dedupe_key, payload, status, run_at, claimed_at, created_at, done_at, attempts FROM v2_wakeups ORDER BY id DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +743,7 @@ func (s *Store) ListRecentWakeups(ctx context.Context, limit int) ([]Wakeup, err
 	out := []Wakeup{}
 	for rows.Next() {
 		var w Wakeup
-		if err := rows.Scan(&w.ID, &w.Agent, &w.Kind, &w.DedupeKey, &w.Payload, &w.Status, &w.RunAt, &w.ClaimedAt, &w.CreatedAt, &w.DoneAt); err != nil {
+		if err := rows.Scan(&w.ID, &w.Agent, &w.Kind, &w.DedupeKey, &w.Payload, &w.Status, &w.RunAt, &w.ClaimedAt, &w.CreatedAt, &w.DoneAt, &w.Attempts); err != nil {
 			return nil, err
 		}
 		out = append(out, w)

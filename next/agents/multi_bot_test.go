@@ -126,7 +126,9 @@ func testSetup(t *testing.T, provFn func(ctx context.Context, b *store.Bot) (llm
 	t.Cleanup(mgr.Close)
 
 	if provFn == nil {
-		provFn = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) { return &scriptedLLM{}, mc.Model, nil }
+		provFn = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+			return &scriptedLLM{}, mc.Model, nil
+		}
 	}
 	svc := NewService(Config{DataDir: t.TempDir(), DisableBackgroundLoops: true, InjectProvider: provFn}, st, mgr)
 	if err := svc.Start(ctx); err != nil {
@@ -157,7 +159,9 @@ func TestChiefBotProposesCreateBotAndOperatorApproves(t *testing.T) {
 		toolOnce("create_bot", `{"name":"recon1","title":"侦察一号","role_template":"recon","reason":"需要专门侦察"}`),
 		textReply("已向主人提交创建侦察一号 Bot 的审批申请。"),
 	}}
-	svc, _, st := testSetup(t, func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) { return script, "fake-model", nil })
+	svc, _, st := testSetup(t, func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+		return script, "fake-model", nil
+	})
 	ctx := context.Background()
 	chief, err := svc.EnsureChiefBot(ctx)
 	if err != nil {
@@ -251,7 +255,9 @@ func TestBotLaunchBudgetGateAndDeterministicApproval(t *testing.T) {
 		toolOnce("launch_run", `{"target":"https://app.example.com","objective":"测试登录口越权","max_tokens":500000,"reason":"验证 BOLA"}`),
 		textReply("该任务超出我当前的 Token 预算上限，已提交主人审批。"),
 	}}
-	svc.cfg.InjectProvider = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) { return script, "fake-model", nil }
+	svc.cfg.InjectProvider = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+		return script, "fake-model", nil
+	}
 	expert, _ = st.GetBot(ctx, expert.ID)
 	rt := svc.Runtime(expert.ID)
 	_, _, err = rt.executeTurn(ctx, expert, expert.HomeChatID, svc.botSessionPath(expert, expert.HomeChatID), "测一下 app.example.com", "", "bot:test", "turn-vuln-1", false)
@@ -349,14 +355,15 @@ func TestBotLifecycleWakeupRoutedToOwningBot(t *testing.T) {
 	}
 	// Simulate manager lifecycle hook by enqueueing directly the way AddOnLifecycle does.
 	payload, _ := json.Marshal(map[string]any{"run_id": r.ID, "status": "done", "summary": "完成探测"})
-	_ = st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + expert.ID, Kind: "run_finished", DedupeKey: "run_finished:" + r.ID, Payload: payload})
+	_, _ = st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + expert.ID, Kind: "run_finished", DedupeKey: "run_finished:" + r.ID, Payload: payload})
 
 	// Start lifecycle hooking via a tiny script provider that checks tool results.
 	script := &scriptedLLM{steps: []func(llm.Request) (string, string, string){
-		textReply("收到 run 结束通知：探测已完成，结果已确认。",
-		),
+		textReply("收到 run 结束通知：探测已完成，结果已确认。"),
 	}}
-	svc.cfg.InjectProvider = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) { return script, "fake-model", nil }
+	svc.cfg.InjectProvider = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+		return script, "fake-model", nil
+	}
 
 	// Manually call the lifecycle handler logic via svc's registered callback:
 	// We trigger svc.Runtime(expert.ID).drainOnce directly to consume the wakeup.
