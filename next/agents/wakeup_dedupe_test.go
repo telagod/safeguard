@@ -331,3 +331,18 @@ func (p *failThenSucceedProvider) Stream(ctx context.Context, req llm.Request) i
 		yield(llm.StreamEvent{Kind: llm.EventStop, StopReason: llm.StopEndTurn, Message: msg}, nil)
 	}
 }
+
+func TestLooksLikeNoopReportFiltersIdleChatterButKeepsRealResults(t *testing.T) {
+	if !looksLikeNoopReport("NO_REPLY") || !looksLikeNoopReport("本轮不打扰主人，无需进一步动作；等你分配下一个目标。") {
+		t.Fatal("idle reports with explicit no-disturb phrases must be suppressed")
+	}
+	for _, keep := range []string{
+		"审批卡 #2 已通过：已按你的批准创建 Bot osint_expert",
+		"无需主人介入，但我刚发现了一个高危 SQL 注入新战果",
+		"https://example.com 探测成功，标题为 Example Domain",
+	} {
+		if looksLikeNoopReport(keep) {
+			t.Fatalf("must NOT suppress substantive report: %s", keep)
+		}
+	}
+}

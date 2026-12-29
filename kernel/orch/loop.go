@@ -275,10 +275,9 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 	prompt := o.initialPrompt() + "\n\n" + o.initPassPrompt()
 	modelRetries := 0
 	for turns := 0; turns < o.cfg.InitPassBudget; turns++ {
-		if ctx.Err() != nil || (o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens) {
+		if ctx.Err() != nil || (o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens) || (o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds) {
 			return
 		}
-		turnStartSeqInit := lastEventSeq(sess)
 		rn := res.Rounds + 1
 		_, _ = o.journal.Append(JRoundStart, roundStartData{Round: rn, SessionPath: sess.ID()})
 		o.emit("round_start", rn, "初始化测绘")
@@ -288,12 +287,11 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 		res.ToolCalls += stats.ToolCalls
 		_, _ = o.journal.Append(JRoundEnd, map[string]any{"round": rn, "tool_calls": stats.ToolCalls, "err": errString(stats.Err)})
 		o.emit("round_end", rn, promptLine(stats.Text))
-		turnCalls := countAssistantUsageEvents(sess, turnStartSeqInit)
-		if turnCalls <= 0 {
-			turnCalls = 1
+		res.Rounds = int(o.roundsUsedSnapshot())
+		if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
+			return
 		}
-		res.Rounds += turnCalls
-		if turns+turnCalls > o.cfg.InitPassBudget {
+		if turns > o.cfg.InitPassBudget {
 			return
 		}
 
@@ -359,6 +357,9 @@ func (o *Orch) runDiscoveryExpansionPass(ctx context.Context, workdir string, re
 	}
 	p := o.initialPrompt() + "\n\n这是一轮【新角度开拓】。账本里已有方向都已打过：\n" + clipRunesStr(deadText.String(), 3500) +
 		"\n请用 bash 换完全不同的思路探测（新端口/隐藏路径/JS 接口/参数差异），最多 5 轮工具调用；若找到未被排除的新方向，用 `HYPOTHESIS: {\"title\":\"...\",\"target\":\"...\",\"kind\":\"...\",\"location\":\"...\",\"note\":\"...\"}` 输出，最后写一行 `VERDICT: refuted 本轮未找到更多可打假设`。"
+	if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
+		return
+	}
 	res.Rounds++
 	stats := runOnePrompt(ctx, ag, p)
 	o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
@@ -387,7 +388,6 @@ func (o *Orch) runAttackSegment(
 	localCompactions := &atomic.Int32{}
 	modelCallsInSeg := 0
 	maxSteps := 20
-	turnStartSeq := lastEventSeq(sess)
 
 	baseCompactions := int(localCompactions.Load())
 	_ = baseCompactions
@@ -438,7 +438,8 @@ func (o *Orch) runAttackSegment(
 			out.Kind = "budget_exhausted"
 			return out
 		}
-		if res.Rounds >= o.cfg.MaxRounds {
+		res.Rounds = int(o.roundsUsedSnapshot())
+		if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
 			out.Kind = "stalled" // budget-limited stop, treated by scheduler
 			return out
 		}
@@ -531,11 +532,7 @@ func (o *Orch) runAttackSegment(
 			modelRetries = 0
 		}
 
-		// Account res.Rounds by actual model calls in this turn (1 per model request, not per user prompt)
-		if turnModelCalls := countAssistantUsageEvents(sess, turnStartSeq); turnModelCalls > 0 {
-			res.Rounds += turnModelCalls - 1 // we already added 1 above
-		}
-		turnStartSeq = lastEventSeq(sess)
+		res.Rounds = int(o.roundsUsedSnapshot())
 
 		// Soft step-budget slice pause
 
@@ -642,6 +639,22 @@ func (o *Orch) addUsage(u llm.Usage) {
 	}
 }
 
+// stepBudgetAllow atomically enforces global MaxRounds / MaxTotalTokens at every
+// model step boundary (including inside a single multi-tool Prompt turn).
+// Returns false (reject step) when either budget is exhausted.
+func (o *Orch) stepBudgetAllow() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cfg.MaxTotalTokens > 0 && o.tokensUsed >= o.cfg.MaxTotalTokens {
+		return false
+	}
+	if o.cfg.MaxRounds > 0 && o.roundsUsed >= int64(o.cfg.MaxRounds) {
+		return false
+	}
+	o.roundsUsed++
+	return true
+}
+
 func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, label string, compactions *atomic.Int32, liveInput *atomic.Int64, preStepStop func() bool) *kagent.Agent {
 	reg, _ := buildSessionTools(o.backend, sess.CWD(), 300*time.Second, 16000)
 	compact := BuildSecurityCompactorWithUsage(o.cfg.Provider, o.cfg.Model, o.cfg.ContextTokenBudget, o.addUsage)
@@ -662,6 +675,12 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 		Compact:               compact,
 		PreStep: func(c context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
 			if preStepStop != nil && preStepStop() {
+				return kagent.PreStepDecision{Reject: true}
+			}
+			// Hard per-step budget enforcement: a single Prompt can make many tool
+			// steps without returning to the outer loop, so MaxRounds and
+			// MaxTotalTokens must also be enforced here (never only between Prompts).
+			if !o.stepBudgetAllow() {
 				return kagent.PreStepDecision{Reject: true}
 			}
 			if notes := o.drainSteer(); len(notes) > 0 {
@@ -707,6 +726,9 @@ func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, co
 		PreStep: func(c context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
 			stepCounter++
 			if preStepStop != nil && preStepStop() {
+				return kagent.PreStepDecision{Reject: true}
+			}
+			if !o.stepBudgetAllow() {
 				return kagent.PreStepDecision{Reject: true}
 			}
 			notes := o.drainSteer()
@@ -1240,6 +1262,12 @@ func (o *Orch) addTokens(in, out int64) {
 	o.mu.Lock()
 	o.tokensUsed += in + out
 	o.mu.Unlock()
+}
+
+func (o *Orch) roundsUsedSnapshot() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.roundsUsed
 }
 
 func (o *Orch) totalTokensUsed() int64 {

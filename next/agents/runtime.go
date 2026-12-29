@@ -26,7 +26,9 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 不要声称已经启动了某个 run，除非 launch_run 工具明确返回了 status=queued/running 和 run_id（返回 approval_required 表示还在等主人审批，必须如实说明）。
 - 绝不记录或复述完整 API 密钥、密码或 token；引用模型渠道只使用名称与 hint。
 - 专家 Bot 不能创建其它 Bot（只有总管 Bot 有 create_bot 工具，且创建需主人审批）。
-- handoff/reply 时不要互相发送纯确认、纯感谢邮件（reply 默认 requires_action=false，不会唤醒对方）。`
+- handoff/reply 时不要互相发送纯确认、纯感谢邮件（reply 默认 requires_action=false，不会唤醒对方）。
+- 事实与汇报纪律：所有结论、指标（轮数、Token、耗时、金额、战果数、文件路径）必须严格引用工具返回的真实值，严禁编造或凭印象估算。无事可做、状态无变化且不需要主人介入时，只回复 NO_REPLY（系统会保持静默，不刷进聊天流）。
+`
 
 // BotRuntime is one Bot instance (chat + autonomous supervisor in one).
 type BotRuntime struct {
@@ -460,11 +462,24 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 
 func looksLikeNoopReport(t string) bool {
 	t = strings.TrimSpace(t)
-	if len([]rune(t)) > 80 {
-		return false
+	if t == "" || t == "NO_REPLY" {
+		return true
 	}
-	for _, kw := range []string{"无需操作", "无事可做", "暂不打扰", "NO_REPLY", "no action needed"} {
-		if strings.Contains(t, kw) {
+	// Never suppress reports mentioning concrete results, approvals, or new findings.
+	for _, important := range []string{"审批", "needs_you", "新战果", "已确认战果", "verif", "高危", "严重漏洞"} {
+		if strings.Contains(strings.ToLower(t), strings.ToLower(important)) {
+			return false
+		}
+	}
+	noopPhrases := []string{
+		"无需主人介入", "无需主人操作", "不需要主人操作", "不打扰主人", "本轮不打扰", "无需要主人介入",
+		"无事可做", "无需进一步动作", "无需操作", "暂不打扰", "静默待命", "no action needed",
+	}
+	runes := []rune(t)
+	// Short pure idle acks or slightly longer status summaries that explicitly state no action needed.
+	limit := 600
+	for _, kw := range noopPhrases {
+		if strings.Contains(t, kw) && len(runes) <= limit {
 			return true
 		}
 	}

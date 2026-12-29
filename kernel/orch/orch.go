@@ -176,6 +176,7 @@ type Orch struct {
 	recentSigs []string
 	closeOnce  sync.Once
 	tokensUsed int64
+	roundsUsed int64 // model steps executed across main/init/expansion sessions
 
 	deadlineMu     sync.Mutex
 	deadlineTimer  *time.Timer
@@ -319,6 +320,7 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 		}
 	}
 	o.resumeRound = maxRound
+	o.roundsUsed = int64(maxRound)
 	// A hypothesis left "active" by a crashed session would otherwise never be
 	// selected by NextOpen (which only picks "open"); put it back in the queue.
 	o.ledger.ReopenActive()
