@@ -44,6 +44,8 @@ func WireFormat(f string) string {
 	switch f {
 	case FormatAnthropic:
 		return FormatAnthropic
+	case FormatOpenAIResponses:
+		return FormatOpenAIResponses
 	default:
 		return FormatOpenAI
 	}

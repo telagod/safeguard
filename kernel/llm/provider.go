@@ -1,14 +1,10 @@
 package llm
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"iter"
 	"net/http"
 	"strings"
 	"time"
@@ -18,8 +14,9 @@ import (
 type Format string
 
 const (
-	FormatOpenAI    Format = "openai"
-	FormatAnthropic Format = "anthropic"
+	FormatOpenAI          Format = "openai"
+	FormatAnthropic       Format = "anthropic"
+	FormatOpenAIResponses Format = "openai-responses"
 )
 
 // ProviderConfig configures an OpenAI-compatible or Anthropic Messages provider.
@@ -45,31 +42,9 @@ type ProviderConfig struct {
 	IdleTimeoutSec float64 // alternative to IdleTimeout for external config
 }
 
-// NewProvider builds a streaming Provider for cfg.Format.
+// NewProvider builds a streaming Provider for cfg.Format, backed by the
+// official OpenAI (openai-go) and Anthropic (anthropic-sdk-go) SDKs.
 func NewProvider(cfg ProviderConfig) (Provider, error) {
-	switch cfg.Format {
-	case FormatOpenAI, FormatAnthropic:
-	default:
-		return nil, fmt.Errorf("unsupported llm format %q", cfg.Format)
-	}
-	if strings.TrimSpace(cfg.Model) == "" {
-		return nil, errors.New("llm model is required")
-	}
-	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	switch cfg.Format {
-	case FormatOpenAI:
-		// Tolerate callers passing the full .../chat/completions URL.
-		base = strings.TrimSuffix(base, "/chat/completions")
-		if base == "" {
-			base = "https://api.openai.com/v1"
-		}
-	case FormatAnthropic:
-		base = strings.TrimSuffix(base, "/v1/messages")
-		if base == "" {
-			base = "https://api.anthropic.com"
-		}
-	}
-	cfg.BaseURL = base
 	if cfg.IdleTimeout <= 0 {
 		if cfg.IdleTimeoutSec > 0 {
 			cfg.IdleTimeout = time.Duration(cfg.IdleTimeoutSec * float64(time.Second))
@@ -77,206 +52,38 @@ func NewProvider(cfg ProviderConfig) (Provider, error) {
 			cfg.IdleTimeout = 120 * time.Second
 		}
 	}
-	hc := HTTPClient(cfg.HTTPClient)
-	return &provider{cfg: cfg, hc: hc}, nil
-}
-
-type provider struct {
-	cfg ProviderConfig
-	hc  *http.Client
-}
-
-func (p *provider) Stream(ctx context.Context, req Request) iter.Seq2[StreamEvent, error] {
-	return func(yield func(StreamEvent, error) bool) {
-		if req.Model == "" {
-			req.Model = p.cfg.Model
+	switch cfg.Format {
+	case FormatOpenAI, FormatOpenAIResponses:
+		if strings.TrimSpace(cfg.Model) == "" {
+			return nil, errors.New("llm model is required")
 		}
-		if req.MaxTokens == 0 {
-			req.MaxTokens = p.cfg.MaxTokens
+		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+		// Tolerate callers passing the full .../chat/completions URL.
+		base = strings.TrimSuffix(base, "/chat/completions")
+		base = strings.TrimSuffix(base, "/responses")
+		if base == "" {
+			base = "https://api.openai.com/v1"
 		}
-		if req.MaxTokens == 0 {
-			req.MaxTokens = 8192
+		cfg.BaseURL = base
+		cfg.HTTPClient = HTTPClient(cfg.HTTPClient)
+		if cfg.Format == FormatOpenAIResponses {
+			return newOpenAIResponsesProvider(cfg)
 		}
-		if req.Temperature == nil {
-			req.Temperature = p.cfg.Temperature
+		return newOpenAIProvider(cfg)
+	case FormatAnthropic:
+		if strings.TrimSpace(cfg.Model) == "" {
+			return nil, errors.New("llm model is required")
 		}
-		if req.ReasoningEffort == "" {
-			req.ReasoningEffort = p.cfg.ReasoningEffort
+		base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+		base = strings.TrimSuffix(base, "/v1/messages")
+		if base == "" {
+			base = "https://api.anthropic.com"
 		}
-		if req.ThinkingType == "" {
-			req.ThinkingType = p.cfg.ThinkingType
-		}
-		if req.ThinkingBudget == 0 {
-			req.ThinkingBudget = p.cfg.ThinkingBudget
-		}
-		if req.MaxTokensField == "" {
-			req.MaxTokensField = p.cfg.MaxTokensField
-		}
-		var (
-			body []byte
-			u    string
-			err  error
-		)
-		switch p.cfg.Format {
-		case FormatOpenAI:
-			body, err = buildOpenAIRequest(req)
-			u = p.cfg.BaseURL + "/chat/completions"
-		default:
-			body, err = buildAnthropicRequest(req)
-			u = p.cfg.BaseURL + "/v1/messages"
-		}
-		if err != nil {
-			yield(StreamEvent{}, &Error{Message: "encode request: " + err.Error(), Err: err})
-			return
-		}
-		p.doStream(ctx, u, body, yield)
-	}
-}
-
-func (p *provider) doStream(ctx context.Context, u string, body []byte, yield func(StreamEvent, error) bool) {
-	// Idle timeout watcher: cancel the HTTP request if no bytes arrive for IdleTimeout.
-	streamCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	var idleTimer *time.Timer
-	if p.cfg.IdleTimeout > 0 {
-		idleTimer = time.AfterFunc(p.cfg.IdleTimeout, func() { cancel() })
-		defer idleTimer.Stop()
-	}
-	touch := func() {
-		if idleTimer != nil {
-			idleTimer.Reset(p.cfg.IdleTimeout)
-		}
-	}
-
-	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		yield(StreamEvent{}, &Error{Message: err.Error(), Err: err, Retryable: false})
-		return
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if p.cfg.Format == FormatOpenAI {
-		if p.cfg.APIKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
-		}
-	} else {
-		if p.cfg.APIKey != "" {
-			httpReq.Header.Set("x-api-key", p.cfg.APIKey)
-		}
-		httpReq.Header.Set("anthropic-version", "2023-06-01")
-	}
-	for k, v := range p.cfg.Headers {
-		httpReq.Header.Set(k, v)
-	}
-
-	resp, err := p.hc.Do(httpReq)
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		} else if streamCtx.Err() != nil {
-			err = fmt.Errorf("stream idle timeout after %s", p.cfg.IdleTimeout)
-		}
-		yield(StreamEvent{}, &Error{Message: err.Error(), Err: err, Retryable: isRetryableTransport(err)})
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		yield(StreamEvent{}, parseHTTPError(resp.StatusCode, raw, resp.Header.Get("Retry-After")))
-		return
-	}
-
-	var state streamAccumulator
-	state.start(p.cfg.Format)
-	reader := bufio.NewReaderSize(resp.Body, 64*1024)
-	var dataLines []string
-	var sawDone bool
-	flush := func() (bool, error) {
-		if len(dataLines) == 0 {
-			return true, nil
-		}
-		data := strings.Join(dataLines, "\n")
-		dataLines = dataLines[:0]
-		touch()
-		if data == "[DONE]" {
-			sawDone = true
-			return false, nil
-		}
-		events, _, err := state.feed([]byte(data))
-		if err != nil {
-			return false, err
-		}
-		for _, ev := range events {
-			if !yield(ev, nil) {
-				return false, context.Canceled
-			}
-		}
-		// Do NOT stop on finish_reason: OpenAI-compatible servers send the usage
-		// chunk AFTER the finish_reason chunk. Stop only on [DONE] or stream EOF.
-		return true, nil
-	}
-	emitFinal := func() bool {
-		evs, ferr := state.finalize(sawDone)
-		if ferr != nil {
-			yield(StreamEvent{}, ferr)
-			return false
-		}
-		for _, ev := range evs {
-			if !yield(ev, nil) {
-				return false
-			}
-		}
-		return true
-	}
-	for {
-		line, rerr := reader.ReadString('\n')
-		if rerr != nil {
-			if rerr != io.EOF {
-				if ctx.Err() != nil {
-					yield(StreamEvent{}, ctx.Err())
-					return
-				}
-				if streamCtx.Err() != nil {
-					yield(StreamEvent{}, &Error{Message: fmt.Sprintf("stream idle timeout after %s", p.cfg.IdleTimeout), Retryable: true})
-					return
-				}
-				yield(StreamEvent{}, &Error{Message: rerr.Error(), Err: rerr, Retryable: isRetryableTransport(rerr)})
-				return
-			}
-			// EOF: flush trailing partial line and pending event block.
-			if s := strings.TrimRight(line, "\r\n"); strings.HasPrefix(s, "data:") {
-				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(s, "data:")))
-			}
-			if _, err := flush(); err != nil {
-				yield(StreamEvent{}, err)
-				return
-			}
-			// Stream closed: finalize validates an explicit stop marker was seen.
-			emitFinal()
-			return
-		}
-		touch()
-		trimmed := strings.TrimRight(line, "\r\n")
-		if trimmed == "" {
-			cont, err := flush()
-			if err != nil {
-				yield(StreamEvent{}, err)
-				return
-			}
-			if !cont {
-				emitFinal()
-				return
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, ":") {
-			continue // SSE comment / keep-alive ping
-		}
-		if s, ok := strings.CutPrefix(trimmed, "data:"); ok {
-			dataLines = append(dataLines, strings.TrimSpace(s))
-		}
+		cfg.BaseURL = base
+		cfg.HTTPClient = HTTPClient(cfg.HTTPClient)
+		return newAnthropicProvider(cfg)
+	default:
+		return nil, fmt.Errorf("unsupported llm format %q", cfg.Format)
 	}
 }
 

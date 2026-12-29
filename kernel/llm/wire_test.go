@@ -113,7 +113,22 @@ func TestAnthropicStreamingToolUse(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["system"] != "sys" {
+		// The Anthropic API accepts system as a string or a block array; the
+		// official SDK sends the block-array form (enables cache_control).
+		sysText := ""
+		switch s := body["system"].(type) {
+		case string:
+			sysText = s
+		case []any:
+			for _, b := range s {
+				if m, ok := b.(map[string]any); ok {
+					if txt, ok := m["text"].(string); ok {
+						sysText += txt
+					}
+				}
+			}
+		}
+		if sysText != "sys" {
 			t.Errorf("system not mapped: %v", body["system"])
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -126,7 +141,7 @@ func TestAnthropicStreamingToolUse(t *testing.T) {
 			`{"type":"message_stop"}`,
 		}
 		for _, e := range events {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+			writeSSEEvent(w, e)
 		}
 	}))
 	defer srv.Close()
@@ -208,7 +223,7 @@ func TestAnthropicMultipleThinkingBlocksPreserveSignatures(t *testing.T) {
 			`{"type":"message_stop"}`,
 		}
 		for _, e := range evs {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+			writeSSEEvent(w, e)
 		}
 	}))
 	defer srv.Close()

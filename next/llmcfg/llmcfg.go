@@ -82,7 +82,9 @@ func HTTPClientFor(g *netguard.Guard, c *models.Config) (*http.Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("profile proxy: %w", err)
 		}
-		return g.HTTPClientViaProxy(120*time.Second, pu), nil
+		// Streaming LLM calls may legitimately run for minutes; the total
+		// timeout stays off and the provider's idle watchdog bounds stalls.
+		return g.HTTPClientViaProxy(0, pu), nil
 	}
 	return g.HTTPClient(0), nil
 }

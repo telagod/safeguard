@@ -218,10 +218,12 @@ func (g *Guard) DialContext(ctx context.Context, network, addr string) (net.Conn
 }
 
 // HTTPClient returns a client whose transport dials through the guard and whose
-// redirect handling re-validates every hop (at most 5).
+// redirect handling re-validates every hop (at most 5). A non-positive timeout
+// means no total request timeout (used for streaming LLM calls, where the
+// caller enforces an idle watchdog instead).
 func (g *Guard) HTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	if timeout < 0 {
+		timeout = 0
 	}
 	tr := &http.Transport{
 		Proxy:                 nil, // proxy routing is explicit per call, never ambient

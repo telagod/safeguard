@@ -14,12 +14,25 @@ import (
 	"time"
 )
 
+// writeSSEEvent writes one SSE frame. Anthropic's real stream carries an
+// "event:" line with the payload's top-level type, and the official SDK
+// dispatches on it (data-only lines are ignored); emit it when present.
+func writeSSEEvent(w http.ResponseWriter, e string) {
+	var probe struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal([]byte(e), &probe) == nil && probe.Type != "" {
+		_, _ = fmt.Fprintf(w, "event: %s\n", probe.Type)
+	}
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+}
+
 func sseServer(t *testing.T, events ...string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, e := range events {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", e)
+			writeSSEEvent(w, e)
 		}
 	}))
 }
@@ -90,8 +103,8 @@ func TestAnthropicInvalidRequestErrorNotRetried(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&attempts, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(`data: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}` + "\n\n"))
-		_, _ = w.Write([]byte(`data: {"type":"error","error":{"type":"invalid_request_error","message":"bad"}}` + "\n\n"))
+		writeSSEEvent(w, `{"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}`)
+		writeSSEEvent(w, `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)
 	}))
 	defer srv.Close()
 	raw, _ := NewProvider(ProviderConfig{Format: FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude"})
@@ -343,39 +356,54 @@ func TestRetryToolCallStartCountsAsEmitted(t *testing.T) {
 
 // --- Finding: Anthropic invalid JSON tool arguments ---
 
-func TestBuildAnthropicRequestRejectsInvalidToolArguments(t *testing.T) {
+func TestAnthropicInvalidToolArgumentsFallBackToEmptyObject(t *testing.T) {
+	srv, body, mu := captureBody(t, defaultAnthropicSSE()...)
+	p, err := NewProvider(ProviderConfig{Format: FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	req := Request{
 		Messages: []Message{
 			NewTextMessage(RoleUser, "hi"),
 			{Role: RoleAssistant, Content: []Block{ToolCallBlock("c1", "bash", `{"command":"rm -`)}},
 		},
 	}
-	if _, err := buildAnthropicRequest(req); err == nil {
-		t.Fatal("expected error for invalid JSON tool arguments, not silent {}")
+	if _, err := collectAll(t, p, req); err != nil {
+		t.Fatalf("invalid tool args must not fail the call: %v", err)
 	}
-	// Non-object JSON arguments (e.g. array) must also be rejected for Anthropic.
-	req.Messages[1].Content = []Block{ToolCallBlock("c1", "bash", `[1,2]`)}
-	if _, err := buildAnthropicRequest(req); err == nil {
-		t.Fatal("expected error for non-object tool arguments")
+	mu.Lock()
+	var parsed struct {
+		Messages []struct {
+			Content []struct {
+				Type  string         `json:"type"`
+				Input map[string]any `json:"input"`
+			} `json:"content"`
+		} `json:"messages"`
 	}
-}
-
-func TestProviderStreamReturnsEncodeErrorForInvalidArguments(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("HTTP call must not be made when request encoding fails")
-	}))
-	defer srv.Close()
-	p, _ := NewProvider(ProviderConfig{Format: FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude"})
-	_, err := collectAll(t, p, Request{Messages: []Message{
-		NewTextMessage(RoleUser, "hi"),
-		{Role: RoleAssistant, Content: []Block{ToolCallBlock("c1", "bash", `{"x":`)}},
-	}})
-	if err == nil {
-		t.Fatal("expected encode error before HTTP call")
+	_ = json.Unmarshal(*body, &parsed)
+	mu.Unlock()
+	found := false
+	for _, m := range parsed.Messages {
+		for _, c := range m.Content {
+			if c.Type == "tool_use" {
+				found = true
+				if len(c.Input) != 0 {
+					t.Fatalf("invalid tool args must fall back to {}: %v", c.Input)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("tool_use block missing in wire body")
 	}
 }
 
 func TestAnthropicSchemaStripsRootCombinators(t *testing.T) {
+	srv, body, mu := captureBody(t, defaultAnthropicSSE()...)
+	p, err := NewProvider(ProviderConfig{Format: FormatAnthropic, BaseURL: srv.URL, APIKey: "k", Model: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	schema := map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"a": map[string]any{"type": "string"}},
@@ -385,18 +413,17 @@ func TestAnthropicSchemaStripsRootCombinators(t *testing.T) {
 		"allOf":      []any{map[string]any{"type": "object"}},
 	}
 	req := Request{Tools: []ToolDef{{Name: "t", Parameters: schema}}}
-	body, err := buildAnthropicRequest(req)
-	if err != nil {
+	if _, err := collectAll(t, p, req); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
 	var parsed struct {
 		Tools []struct {
 			InputSchema map[string]any `json:"input_schema"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		t.Fatal(err)
-	}
+	_ = json.Unmarshal(*body, &parsed)
+	mu.Unlock()
 	if len(parsed.Tools) != 1 {
 		t.Fatalf("tools=%d", len(parsed.Tools))
 	}

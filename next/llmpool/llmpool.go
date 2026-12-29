@@ -321,11 +321,18 @@ func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[l
 			if retries < 0 {
 				retries = 0
 			}
+			// Each member serves with its own configured model: gaining via
+			// failover must not resend the caller's model name (e.g. the default
+			// profile's) to a provider that hosts a differently named model.
+			memberReq := req
+			if m.Model != "" {
+				memberReq.Model = m.Model
+			}
 			var failed error
 			for attempt := 0; ; attempt++ {
 				emitted, retry := false, false
 				failed = nil
-				for ev, err := range m.Prov.Stream(ctx, req) {
+				for ev, err := range m.Prov.Stream(ctx, memberReq) {
 					if err != nil && !emitted {
 						if d := decide(rules, err); d.found {
 							switch d.action {
