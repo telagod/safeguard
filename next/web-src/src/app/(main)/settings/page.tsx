@@ -38,7 +38,7 @@ export default function SettingsPage() {
 
   const navItems: { id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: "overview", label: t("Overview"), icon: LayoutDashboardIcon },
-    { id: "agents", label: t("Supervisor & Chat"), icon: BotIcon },
+    { id: "agents", label: t("Bots & Scheduling"), icon: BotIcon },
     { id: "network", label: t("Network & egress"), icon: GlobeIcon },
     { id: "traffic", label: t("Traffic & forensics"), icon: ActivityIcon },
     { id: "intel", label: t("External intelligence"), icon: RadarIcon },

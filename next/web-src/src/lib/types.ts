@@ -174,7 +174,8 @@ export interface Run {
   run_seq: number;
   target: string;
   objective?: string;
-  origin?: "operator" | "supervisor" | string;
+  origin?: "operator" | "bot" | "supervisor" | string;
+  bot_id?: string;
   item_id?: string;
   scope_domains?: string[];
   scope_cidrs?: string[];
@@ -707,12 +708,100 @@ export interface AuthMe {
   expires_at?: string;
 }
 
-// --- chat, items, supervisor ---
+// --- bots, chat, items, supervisor ---
+
+export interface BotInfo {
+  id: string;
+  name: string;
+  title: string;
+  role_template: "chief" | "recon" | "vuln" | "intel" | "report" | "custom" | string;
+  soul: string;
+  model_profile_id: number;
+  is_chief: boolean;
+  enabled: boolean;
+  autonomy: "bounded" | "supervised" | string;
+  max_concurrent_runs: number;
+  daily_token_budget: number;
+  launch_token_cap: number;
+  public_launch_requires_approval: boolean;
+  state: "idle" | "thinking" | string;
+  last_summary?: string;
+  last_error?: string;
+  turns_total: number;
+  home_chat_id?: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+  pending_wakeups: number;
+  active_runs: number;
+  needs_you_items: number;
+}
+
+export interface BotTemplate {
+  role_template: string;
+  title: string;
+  description: string;
+  soul: string;
+  max_concurrent_runs: number;
+  daily_token_budget: number;
+  launch_token_cap: number;
+  public_launch_requires_approval: boolean;
+  autonomy: string;
+}
+
+export interface CreateBotInput {
+  name: string;
+  title: string;
+  role_template: string;
+  soul?: string;
+  model_profile_id?: number;
+  max_concurrent_runs?: number;
+  daily_token_budget?: number;
+  launch_token_cap?: number;
+  public_launch_requires_approval?: boolean;
+  autonomy?: string;
+}
+
+export type UpdateBotPatch = Partial<{
+  title: string;
+  soul: string;
+  model_profile_id: number;
+  enabled: boolean;
+  autonomy: string;
+  max_concurrent_runs: number;
+  daily_token_budget: number;
+  launch_token_cap: number;
+  public_launch_requires_approval: boolean;
+}>;
+
+export interface BotMail {
+  id: number;
+  from_bot: string;
+  to_bot: string;
+  kind: string; // handoff | question | reply | report
+  item_id?: string;
+  body: string;
+  refs: string[];
+  hops: number;
+  requires_action: boolean;
+  status: string;
+  created_at: string;
+  done_at?: string;
+}
+
+export interface AgentMemory {
+  id: number;
+  agent: string;
+  fact: string;
+  source?: string;
+  created_at: string;
+}
 
 export interface ChatInfo {
   id: string;
   kind: "home" | "chat" | string;
   title: string;
+  bot_id?: string;
   parent_id?: string;
   closed_at?: string;
   last_activity_at: string;
@@ -728,8 +817,9 @@ export interface ChatMessage {
   id: number;
   chat_id: string;
   turn_id?: string;
+  bot_id?: string;
   role: "user" | "assistant" | string;
-  author: "operator" | "chat" | "supervisor" | string;
+  author: "operator" | "bot" | "chat" | "supervisor" | string;
   text: string;
   tool_calls?: ChatToolCall[] | unknown;
   refs?: unknown;
@@ -742,7 +832,7 @@ export interface ItemQuestion {
   recommended?: number; // 1-based
   answer?: string;
   answered_by?: string;
-  action?: string; // e.g. "launch_run"
+  action?: string; // e.g. "launch_run" | "create_bot"
 }
 
 export type AgentItemStatus = "planned" | "in_progress" | "waiting" | "needs_you" | "done" | "canceled";
@@ -751,6 +841,9 @@ export interface AgentItem {
   id: string;
   number: number;
   chat_id?: string;
+  bot_id?: string;
+  origin_bot?: string;
+  handoff_count?: number;
   title: string;
   done_means?: string;
   status: AgentItemStatus;

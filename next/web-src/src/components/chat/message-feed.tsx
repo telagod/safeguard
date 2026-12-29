@@ -6,16 +6,15 @@ import Link from "next/link";
 
 import {
   AlertCircleIcon,
-  BotIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ExternalLinkIcon,
   Loader2Icon,
   MessageSquareIcon,
-  ShieldCheckIcon,
   WrenchIcon,
 } from "lucide-react";
 
+import { botRoleBadgeClass, botRoleIcon, botRoleIconColorClass } from "@/components/chat/bot-meta";
 import type { LiveToolStep, OptimisticMessage, StreamingDraft } from "@/components/chat/use-chat-stream";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
@@ -26,7 +25,7 @@ import { Message, MessageContent, MessageFooter, MessageHeader } from "@/compone
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { formatShortDateTime } from "@/lib/format";
-import type { ChatMessage, ChatToolCall } from "@/lib/types";
+import type { BotInfo, ChatMessage, ChatToolCall } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function parseToolCalls(raw: unknown): ChatToolCall[] {
@@ -129,19 +128,56 @@ function LiveToolsDisclosure({ tools }: { tools: LiveToolStep[] }) {
   );
 }
 
+function resolveSenderBot(
+  botId: string | undefined,
+  author: string,
+  botLookup: Map<string, BotInfo>,
+  activeBot: BotInfo | null,
+  chiefBot: BotInfo | null,
+): { title: string; handle?: string; roleTemplate: string } {
+  if (botId) {
+    const found = botLookup.get(botId);
+    if (found) {
+      return { title: found.title, handle: found.name, roleTemplate: found.role_template };
+    }
+  }
+  if (author === "supervisor" && chiefBot) {
+    return { title: chiefBot.title, handle: chiefBot.name, roleTemplate: chiefBot.role_template };
+  }
+  if (activeBot) {
+    return { title: activeBot.title, handle: activeBot.name, roleTemplate: activeBot.role_template };
+  }
+  return { title: t("Bot"), roleTemplate: "custom" };
+}
+
 export function MessageFeed({
   messages,
   optimistic,
   drafts,
   loading,
+  bots,
+  activeBot,
 }: {
   messages: ChatMessage[];
   optimistic: OptimisticMessage[];
   drafts: StreamingDraft[];
   loading: boolean;
+  bots: BotInfo[];
+  activeBot: BotInfo | null;
 }) {
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
   const tailKey = `${messages.length}:${optimistic.length}:${drafts.map((d) => `${d.turnId}:${d.text.length}:${d.tools.length}`).join(",")}`;
+
+  const botLookup = React.useMemo(() => {
+    const map = new Map<string, BotInfo>();
+    for (const b of bots) {
+      map.set(b.id, b);
+      map.set(b.name, b);
+    }
+    return map;
+  }, [bots]);
+
+  const chiefBot = React.useMemo(() => bots.find((b) => b.is_chief) ?? null, [bots]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll smoothly when new messages or deltas arrive
   React.useEffect(() => {
@@ -166,11 +202,9 @@ export function MessageFeed({
             <EmptyMedia variant="icon">
               <MessageSquareIcon />
             </EmptyMedia>
-            <EmptyTitle>{t("Start a conversation")}</EmptyTitle>
+            <EmptyTitle>{activeBot ? activeBot.title : t("Start a conversation")}</EmptyTitle>
             <EmptyDescription>
-              {t(
-                "Ask the Main Agent about active runs and findings, or describe a security goal to hand off to the Supervisor.",
-              )}
+              {t("Send a goal, inspect findings, or mention @botname to route a task to another Bot.")}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -196,57 +230,46 @@ export function MessageFeed({
           );
         }
 
-        if (msg.author === "supervisor") {
-          const runIds = extractRunIds(msg.text);
-          return (
-            <Message key={msg.id} align="start">
-              <MessageContent>
-                <MessageHeader className="gap-1.5">
-                  <ShieldCheckIcon className="text-primary size-3.5" aria-hidden="true" />
-                  <span className="text-foreground font-semibold">{t("Supervisor")}</span>
-                  <Badge variant="outline" className="border-primary/30 bg-primary/10 text-primary text-[10px]">
-                    {t("Supervisor report")}
-                  </Badge>
-                </MessageHeader>
-                <div className="border-primary bg-primary/5 max-w-[92%] min-w-0 rounded-xl border border-l-4 px-3.5 py-2.5 sm:max-w-[85%]">
-                  <Markdown text={msg.text} />
-                  {runIds.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2">
-                      {runIds.map((rid) => (
-                        <Link
-                          key={rid}
-                          prefetch={false}
-                          href={`/runs/detail?id=${encodeURIComponent(rid)}`}
-                          className="bg-background hover:bg-muted inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors"
-                        >
-                          <span>{rid.slice(0, 16)}</span>
-                          <ExternalLinkIcon className="size-3" aria-hidden="true" />
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <MessageFooter className="font-mono text-[11px]">
-                  {formatShortDateTime(msg.created_at, { seconds: false })}
-                </MessageFooter>
-              </MessageContent>
-            </Message>
-          );
-        }
-
+        const sender = resolveSenderBot(msg.bot_id, msg.author, botLookup, activeBot, chiefBot);
+        const RoleIcon = botRoleIcon(sender.roleTemplate);
         const calls = parseToolCalls(msg.tool_calls);
+        const runIds = extractRunIds(msg.text);
+
         return (
           <Message key={msg.id} align="start">
             <MessageContent>
               <MessageHeader className="gap-1.5">
-                <BotIcon className="size-3.5" aria-hidden="true" />
-                <span>{t("Main Agent")}</span>
+                <RoleIcon className={cn("size-3.5 shrink-0", botRoleIconColorClass(sender.roleTemplate))} />
+                <span className="text-foreground font-semibold">{sender.title}</span>
+                {sender.handle && (
+                  <Badge
+                    variant="outline"
+                    className={cn("font-mono text-[10px]", botRoleBadgeClass(sender.roleTemplate))}
+                  >
+                    @{sender.handle}
+                  </Badge>
+                )}
               </MessageHeader>
               <div className="max-w-[92%] min-w-0 sm:max-w-[85%]">
                 <ToolCallsDisclosure calls={calls} />
                 <Bubble variant="muted" align="start" className="max-w-full">
                   <BubbleContent>
                     <Markdown text={msg.text} />
+                    {runIds.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2">
+                        {runIds.map((rid) => (
+                          <Link
+                            key={rid}
+                            prefetch={false}
+                            href={`/runs/detail?id=${encodeURIComponent(rid)}`}
+                            className="bg-background hover:bg-muted inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors"
+                          >
+                            <span>{rid.slice(0, 18)}</span>
+                            <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                          </Link>
+                        ))}
+                      </div>
+                    )}
                   </BubbleContent>
                 </Bubble>
               </div>
@@ -271,31 +294,45 @@ export function MessageFeed({
       ))}
 
       {/* Active streaming assistant drafts */}
-      {drafts.map((draft) => (
-        <Message key={draft.turnId} align="start">
-          <MessageContent>
-            <MessageHeader className="gap-1.5">
-              <BotIcon className="text-primary size-3.5 animate-pulse" aria-hidden="true" />
-              <span>{t("Main Agent")}</span>
-            </MessageHeader>
-            <div className="max-w-[92%] min-w-0 sm:max-w-[85%]">
-              <LiveToolsDisclosure tools={draft.tools} />
-              <Bubble variant="muted" align="start" className="max-w-full">
-                <BubbleContent>
-                  {draft.text ? (
-                    <Markdown text={draft.text} />
-                  ) : (
-                    <span className="text-muted-foreground inline-flex items-center gap-2 text-xs">
-                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                      <span className="animate-pulse">{t("Thinking…")}</span>
-                    </span>
-                  )}
-                </BubbleContent>
-              </Bubble>
-            </div>
-          </MessageContent>
-        </Message>
-      ))}
+      {drafts.map((draft) => {
+        const sender = resolveSenderBot(draft.botId, "bot", botLookup, activeBot, chiefBot);
+        const RoleIcon = botRoleIcon(sender.roleTemplate);
+        return (
+          <Message key={draft.turnId} align="start">
+            <MessageContent>
+              <MessageHeader className="gap-1.5">
+                <RoleIcon
+                  className={cn("size-3.5 shrink-0 animate-pulse", botRoleIconColorClass(sender.roleTemplate))}
+                />
+                <span className="text-foreground font-semibold">{sender.title}</span>
+                {sender.handle && (
+                  <Badge
+                    variant="outline"
+                    className={cn("font-mono text-[10px]", botRoleBadgeClass(sender.roleTemplate))}
+                  >
+                    @{sender.handle}
+                  </Badge>
+                )}
+              </MessageHeader>
+              <div className="max-w-[92%] min-w-0 sm:max-w-[85%]">
+                <LiveToolsDisclosure tools={draft.tools} />
+                <Bubble variant="muted" align="start" className="max-w-full">
+                  <BubbleContent>
+                    {draft.text ? (
+                      <Markdown text={draft.text} />
+                    ) : (
+                      <span className="text-muted-foreground inline-flex items-center gap-2 text-xs">
+                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                        <span className="animate-pulse">{t("Thinking…")}</span>
+                      </span>
+                    )}
+                  </BubbleContent>
+                </Bubble>
+              </div>
+            </MessageContent>
+          </Message>
+        );
+      })}
 
       <div ref={bottomRef} />
     </div>

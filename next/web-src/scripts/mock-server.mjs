@@ -165,7 +165,8 @@ let runs = [
     run_seq: 12,
     target: "app.acme-demo.example",
     objective: "Verify authentication bypass candidates on the staging portal and collect evidence.",
-    origin: "supervisor",
+    origin: "bot",
+    bot_id: "bot_chief",
     item_id: "item_1",
     scope_domains: ["app.acme-demo.example", "api.acme-demo.example"],
     scope_cidrs: ["203.0.113.0/24"],
@@ -571,11 +572,14 @@ const usageRows = [];
     for (let i = 0; i < calls; i++) {
       const isErr = (d + i) % 13 === 0;
       const prof = i % 4 === 0 ? profiles[1] : profiles[0];
+      let purpose = "main";
+      if (i % 5 === 0) purpose = "compaction";
+      else if (i % 7 === 0) purpose = "handoff";
       usageRows.push({
         id: id++,
         run_id: d < 2 ? runs[0].id : runs[1 + (d % 2)].id,
         round: 1 + i,
-        purpose: i % 5 === 0 ? "compaction" : i % 7 === 0 ? "handoff" : "main",
+        purpose,
         profile_id: prof.id,
         profile_name: prof.name,
         model: prof.model,
@@ -646,20 +650,225 @@ const settings = {
   },
 };
 
-// --- chat, items, supervisor fixtures ---
+// --- bots, chat, items, supervisor fixtures ---
+const CHIEF_BOT_ID = "bot_chief";
+const RECON_BOT_ID = "bot_recon1";
 const HOME_CHAT_ID = "chat_home";
-let chatSeq = 2;
-let chatMsgSeq = 10;
-let itemSeq = 3;
+const RECON_HOME_CHAT_ID = "chat_recon1_home";
+
+let botSeq = 3;
+let chatSeq = 3;
+let chatMsgSeq = 20;
+let itemSeq = 4;
 let wakeupSeq = 4;
+let mailSeq = 3;
+let memorySeq = 5;
+
+const BOT_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
+const SECRET_LIKE_RE =
+  /(sk-[a-zA-Z0-9_-]{12,}|ghp_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,})/i;
+
+const botTemplates = [
+  {
+    role_template: "chief",
+    title: "总管 Bot",
+    description: "全局协调者：理解主人目标、拆解成 Item、审批内自主调度、必要时申请创建专家 Bot，统一向主人汇报。",
+    soul: "你是【总管 Bot】，平台的总协调者与主对话窗口负责人，直接和主人交流。拆解目标、分派给专家 Bot，并把审批与进展汇总给主人。",
+    max_concurrent_runs: 0,
+    daily_token_budget: 20000000,
+    launch_token_cap: 10000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+  {
+    role_template: "recon",
+    title: "侦察 Bot",
+    description: "负责子域/端口/指纹/攻击面测绘与信息收集，产出结构化线索并交接给漏洞验证 Bot。",
+    soul: "你是【侦察 Bot】，专注目标攻击面测绘与信息收集。产出结构化线索后交接给漏洞验证 Bot。",
+    max_concurrent_runs: 2,
+    daily_token_budget: 5000000,
+    launch_token_cap: 5000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+  {
+    role_template: "vuln",
+    title: "漏洞验证 Bot",
+    description: "对目标/线索做 PoC 与基线验证、推进假设闭环，产出经验证的战果与证据。",
+    soul: "你是【漏洞验证 Bot】，专注对可疑攻击面进行 PoC 与基线验证，输出经验证战果与完整复现证据。",
+    max_concurrent_runs: 2,
+    daily_token_budget: 8000000,
+    launch_token_cap: 5000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+  {
+    role_template: "intel",
+    title: "情报与凭据 Bot",
+    description: "负责外部情报（Shodan/FOFA/Web Search）与凭据线索整理，默认不自动外呼验证凭据。",
+    soul: "你是【情报与凭据 Bot】，负责外部情报检索与脱敏凭据线索整理。",
+    max_concurrent_runs: 1,
+    daily_token_budget: 3000000,
+    launch_token_cap: 3000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+  {
+    role_template: "report",
+    title: "报告与复盘 Bot",
+    description: "汇总已确认战果与证据，生成结构化中文报告、误报复盘并沉淀经验。",
+    soul: "你是【报告与复盘 Bot】，汇总已验证战果与证据，输出结构化中文报告并沉淀复盘经验。",
+    max_concurrent_runs: 1,
+    daily_token_budget: 3000000,
+    launch_token_cap: 2000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+  {
+    role_template: "custom",
+    title: "自定义 Bot",
+    description: "自定义角色与职责，可按需配置模型、并发与预算。",
+    soul: "你是一个专业的工作 Bot，负责推进分配给你的目标 Item，并严格遵守平台审批与安全规则。",
+    max_concurrent_runs: 1,
+    daily_token_budget: 5000000,
+    launch_token_cap: 5000000,
+    public_launch_requires_approval: true,
+    autonomy: "bounded",
+  },
+];
+
+let bots = [
+  {
+    id: CHIEF_BOT_ID,
+    name: "chief",
+    title: "总管 Bot",
+    role_template: "chief",
+    soul: botTemplates[0].soul,
+    model_profile_id: 0,
+    is_chief: true,
+    enabled: true,
+    autonomy: "bounded",
+    max_concurrent_runs: 0,
+    daily_token_budget: 20000000,
+    launch_token_cap: 10000000,
+    public_launch_requires_approval: true,
+    state: "idle",
+    last_summary: "正在跟进 app.acme-demo.example 认证评估，已提交 1 项新建 Bot 审批。",
+    last_error: "",
+    turns_total: 7,
+    home_chat_id: HOME_CHAT_ID,
+    created_by: "system",
+    created_at: daysAgo(5),
+    updated_at: minutesAgo(4),
+    pending_wakeups: 0,
+  },
+  {
+    id: RECON_BOT_ID,
+    name: "recon1",
+    title: "侦察 Bot",
+    role_template: "recon",
+    soul: botTemplates[1].soul,
+    model_profile_id: 1,
+    is_chief: false,
+    enabled: true,
+    autonomy: "bounded",
+    max_concurrent_runs: 2,
+    daily_token_budget: 5000000,
+    launch_token_cap: 5000000,
+    public_launch_requires_approval: true,
+    state: "idle",
+    last_summary: "已完成 app.acme-demo.example 子域测绘，等待 portal.acme-demo.example 公网出站审批。",
+    last_error: "",
+    turns_total: 3,
+    home_chat_id: RECON_HOME_CHAT_ID,
+    created_by: "operator",
+    created_at: daysAgo(2),
+    updated_at: minutesAgo(6),
+    pending_wakeups: 0,
+  },
+];
+
+const agentMemories = {
+  [CHIEF_BOT_ID]: [
+    {
+      id: 1,
+      agent: `bot:${CHIEF_BOT_ID}`,
+      fact: "acme-demo.example 生产计费域 billing.acme-demo.example 禁止扫描。",
+      source: "operator",
+      created_at: daysAgo(2),
+    },
+  ],
+  [RECON_BOT_ID]: [
+    {
+      id: 2,
+      agent: `bot:${RECON_BOT_ID}`,
+      fact: "app.acme-demo.example 前置 Nginx 反向代理，/admin/ 路径存在调试参数。",
+      source: "bot",
+      created_at: hoursAgo(3),
+    },
+  ],
+};
+
+const botMails = [
+  {
+    id: 1,
+    from_bot: CHIEF_BOT_ID,
+    to_bot: RECON_BOT_ID,
+    kind: "handoff",
+    item_id: "item_1",
+    body: "请对 app.acme-demo.example 与 api.acme-demo.example 执行子域与端点指纹测绘，产出入口清单后回报。",
+    refs: [`run:${runs[0].id}`],
+    hops: 1,
+    requires_action: false,
+    status: "processed",
+    created_at: minutesAgo(41),
+  },
+  {
+    id: 2,
+    from_bot: RECON_BOT_ID,
+    to_bot: CHIEF_BOT_ID,
+    kind: "report",
+    item_id: "item_1",
+    body: "测绘完成：发现 /admin/login 与 api.acme-demo.example/.env，建议申请漏洞验证 Bot 进行深度验证。",
+    refs: [`run:${runs[0].id}`],
+    hops: 1,
+    requires_action: false,
+    status: "processed",
+    created_at: minutesAgo(10),
+  },
+];
+
+function findBotByRef(ref) {
+  return bots.find((b) => b.id === ref || b.name === ref || b.title === ref);
+}
+
+function botInfoView(b) {
+  const activeRuns = runs.filter((r) => r.bot_id === b.id && (r.status === "running" || r.status === "queued")).length;
+  const needsYouItems = agentItems.filter((it) => it.bot_id === b.id && it.status === "needs_you").length;
+  return {
+    ...b,
+    pending_wakeups: b.pending_wakeups || 0,
+    active_runs: activeRuns,
+    needs_you_items: needsYouItems,
+  };
+}
 
 const chats = [
   {
     id: HOME_CHAT_ID,
     kind: "home",
-    title: "Home Chat",
+    bot_id: CHIEF_BOT_ID,
+    title: "总管 Bot 的对话",
     last_activity_at: minutesAgo(4),
     created_at: daysAgo(3),
+  },
+  {
+    id: RECON_HOME_CHAT_ID,
+    kind: "home",
+    bot_id: RECON_BOT_ID,
+    title: "侦察 Bot 的对话",
+    last_activity_at: minutesAgo(6),
+    created_at: daysAgo(2),
   },
 ];
 
@@ -676,21 +885,32 @@ const chatMessages = {
     {
       id: 2,
       chat_id: HOME_CHAT_ID,
+      bot_id: CHIEF_BOT_ID,
       role: "assistant",
-      author: "chat",
-      text: "I have registered the goal and handed the instruction to the Supervisor Agent. The supervisor will coordinate the run and report progress here.",
-      tool_calls: [
-        { name: "delegate_to_supervisor", arguments: '{"instruction":"Assess app.acme-demo.example auth bypass"}' },
-      ],
+      author: "bot",
+      text: "已登记目标并启动 run `r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33`（#12），同时已同步交接侦察任务给 `@recon1`。",
+      tool_calls: [{ name: "handoff_to_bot", arguments: '{"to_bot":"recon1","item_id":"item_1"}' }],
       created_at: minutesAgo(42),
     },
     {
       id: 3,
       chat_id: HOME_CHAT_ID,
+      bot_id: CHIEF_BOT_ID,
       role: "assistant",
-      author: "supervisor",
-      text: "Supervisor started run `r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33` (#12) targeting `app.acme-demo.example`. Currently 2 verified findings have been recorded; also awaiting your approval on Item #2 to launch a public-egress scan on `portal.acme-demo.example`.",
-      created_at: minutesAgo(5),
+      author: "bot",
+      text: "【总管 Bot】阶段汇报：run `r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33` 已记录 2 条已确认战果。我已发起 Item #3 申请创建专门的「漏洞验证 Bot (@vuln_mock)」继续深度验证，请在上方审批卡确认。",
+      created_at: minutesAgo(4),
+    },
+  ],
+  [RECON_HOME_CHAT_ID]: [
+    {
+      id: 4,
+      chat_id: RECON_HOME_CHAT_ID,
+      bot_id: RECON_BOT_ID,
+      role: "assistant",
+      author: "bot",
+      text: "【侦察 Bot】已接收来自总管 Bot 的测绘任务，发现 `portal.acme-demo.example` 入口需开启公网出站扫描（已提交 Item #2 等待审批）。",
+      created_at: minutesAgo(6),
     },
   ],
 };
@@ -700,6 +920,9 @@ const agentItems = [
     id: "item_1",
     number: 1,
     chat_id: HOME_CHAT_ID,
+    bot_id: CHIEF_BOT_ID,
+    origin_bot: CHIEF_BOT_ID,
+    handoff_count: 1,
     title: "Verify authentication bypasses on app.acme-demo.example",
     done_means: "All staging auth entrypoints verified and PoC evidence collected.",
     status: "in_progress",
@@ -715,13 +938,16 @@ const agentItems = [
   {
     id: "item_2",
     number: 2,
-    chat_id: HOME_CHAT_ID,
+    chat_id: RECON_HOME_CHAT_ID,
+    bot_id: RECON_BOT_ID,
+    origin_bot: RECON_BOT_ID,
+    handoff_count: 0,
     title: "Approve launch_run for portal.acme-demo.example (public egress)",
     done_means: "Owner approves or rejects launching a new run with public egress enabled.",
     status: "needs_you",
     kind: "decision",
     question: {
-      text: "Supervisor requests approval to launch a run targeting portal.acme-demo.example with public egress enabled (exceeds auto-launch policy).",
+      text: "侦察 Bot 请求批准启动公网出站任务，目标 portal.acme-demo.example（超出免审批公网策略）。",
       options: ["批准启动", "拒绝"],
       recommended: 1,
       action: "launch_run",
@@ -732,7 +958,41 @@ const agentItems = [
       allow_public_egress: true,
     },
     links: [],
-    origin: "supervisor",
+    origin: "bot",
+    note: "",
+    version: 1,
+    last_activity_at: minutesAgo(5),
+    created_at: minutesAgo(5),
+  },
+  {
+    id: "item_3",
+    number: 3,
+    chat_id: HOME_CHAT_ID,
+    bot_id: CHIEF_BOT_ID,
+    origin_bot: CHIEF_BOT_ID,
+    handoff_count: 0,
+    title: "申请创建专家 Bot：漏洞验证 Bot (@vuln_mock)",
+    done_means: "主人批准后创建 @vuln_mock 专家 Bot 并接管漏洞 PoC 验证。",
+    status: "needs_you",
+    kind: "decision",
+    question: {
+      text: "总管 Bot 申请创建专家 Bot：\n- 标识：@vuln_mock\n- 名称：漏洞验证 Bot\n- 模板：vuln\n- 配额：最大并发 2 / 单任务上限 5,000,000 tokens\n- 原因：侦察阶段发现高危登录绕过线索，需专门的漏洞验证 Bot 推进 PoC 验证闭环。",
+      options: ["批准创建 Bot", "拒绝"],
+      recommended: 1,
+      action: "create_bot",
+    },
+    action_payload: {
+      name: "vuln_mock",
+      title: "漏洞验证 Bot",
+      role_template: "vuln",
+      max_concurrent_runs: 2,
+      daily_token_budget: 8000000,
+      launch_token_cap: 5000000,
+      public_launch_requires_approval: true,
+      autonomy: "bounded",
+    },
+    links: [],
+    origin: "bot",
     note: "",
     version: 1,
     last_activity_at: minutesAgo(4),
@@ -743,14 +1003,23 @@ const agentItems = [
 const itemEvents = {
   item_1: [
     { id: 1, kind: "created", actor: "operator", body: "Goal registered via Home Chat", created_at: minutesAgo(42) },
-    { id: 2, kind: "linked_run", actor: "supervisor", body: `Launched run ${runs[0].id}`, created_at: minutesAgo(41) },
+    { id: 2, kind: "linked_run", actor: "chief", body: `Launched run ${runs[0].id}`, created_at: minutesAgo(41) },
   ],
   item_2: [
     {
       id: 3,
       kind: "needs_you",
-      actor: "supervisor",
+      actor: "recon1",
       body: "Requested owner approval for launch_run",
+      created_at: minutesAgo(5),
+    },
+  ],
+  item_3: [
+    {
+      id: 4,
+      kind: "needs_you",
+      actor: "chief",
+      body: "Requested owner approval to create expert bot @vuln_mock",
       created_at: minutesAgo(4),
     },
   ],
@@ -805,18 +1074,236 @@ function publishChatEvent(chatId, event) {
   }
 }
 
+function createMockBot(input, createdBy = "operator") {
+  const name = String(input.name || "").trim();
+  if (!BOT_NAME_RE.test(name)) {
+    throw new Error("bot name must be 1-32 letters/digits/_/- starting with a letter");
+  }
+  if (bots.some((b) => b.name === name)) {
+    throw new Error(`bot @${name} already exists`);
+  }
+  const tplKey = String(input.role_template || "custom").trim();
+  if (tplKey === "chief") {
+    throw new Error("cannot create another chief bot");
+  }
+  const tpl = botTemplates.find((t) => t.role_template === tplKey) || botTemplates[botTemplates.length - 1];
+  const id = `bot_${botSeq++}_${name}`;
+  const homeChatId = `home_${id}`;
+  const title = String(input.title || "").trim() || tpl.title;
+  const bot = {
+    id,
+    name,
+    title,
+    role_template: tplKey || "custom",
+    soul: String(input.soul || "").trim() || tpl.soul,
+    model_profile_id: Number(input.model_profile_id || 0),
+    is_chief: false,
+    enabled: true,
+    autonomy: String(input.autonomy || tpl.autonomy || "bounded"),
+    max_concurrent_runs:
+      input.max_concurrent_runs !== undefined ? Number(input.max_concurrent_runs) : tpl.max_concurrent_runs,
+    daily_token_budget:
+      input.daily_token_budget !== undefined ? Number(input.daily_token_budget) : tpl.daily_token_budget,
+    launch_token_cap: input.launch_token_cap !== undefined ? Number(input.launch_token_cap) : tpl.launch_token_cap,
+    public_launch_requires_approval:
+      input.public_launch_requires_approval !== undefined
+        ? Boolean(input.public_launch_requires_approval)
+        : tpl.public_launch_requires_approval,
+    state: "idle",
+    last_summary: "",
+    last_error: "",
+    turns_total: 0,
+    home_chat_id: homeChatId,
+    created_by: createdBy,
+    created_at: now(),
+    updated_at: now(),
+    pending_wakeups: 0,
+  };
+  bots.push(bot);
+  agentMemories[bot.id] = [];
+  const hc = {
+    id: homeChatId,
+    kind: "home",
+    bot_id: bot.id,
+    title: `${bot.title} 的对话`,
+    last_activity_at: now(),
+    created_at: now(),
+  };
+  chats.push(hc);
+  chatMessages[homeChatId] = [];
+  return bot;
+}
+
+function dispatchBotMessage(initialChatId, initialBotId, text) {
+  let chat = chats.find((c) => c.id === initialChatId);
+  let targetBot =
+    (initialBotId ? findBotByRef(initialBotId) : null) ||
+    (chat?.bot_id ? findBotByRef(chat.bot_id) : null) ||
+    bots.find((b) => b.is_chief) ||
+    bots[0];
+
+  // Check @mention routing to another Bot
+  const mentionMatches = [...text.matchAll(/(?:^|\s)@([a-zA-Z][a-zA-Z0-9_-]{0,31})/g)];
+  for (const mm of mentionMatches) {
+    const mentioned = bots.find((b) => b.name.toLowerCase() === mm[1].toLowerCase());
+    if (mentioned && mentioned.id !== targetBot.id) {
+      targetBot = mentioned;
+      const targetHome = chats.find((c) => c.id === mentioned.home_chat_id);
+      if (targetHome) chat = targetHome;
+      break;
+    }
+  }
+
+  if (!chat) {
+    chat = chats.find((c) => c.id === targetBot.home_chat_id) || chats[0];
+  }
+  if (chat.closed_at) {
+    throw new Error("chat is closed; start a new conversation");
+  }
+
+  const chatId = chat.id;
+  const routed = chatId !== initialChatId;
+  const turnId = `ct-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+  const userMsg = {
+    id: chatMsgSeq++,
+    chat_id: chatId,
+    turn_id: turnId,
+    role: "user",
+    author: "operator",
+    text,
+    created_at: now(),
+  };
+  if (!chatMessages[chatId]) chatMessages[chatId] = [];
+  chatMessages[chatId].push(userMsg);
+  chat.last_activity_at = now();
+  publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, bot_id: targetBot.id, message: userMsg });
+
+  const hostMatch = text.match(/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/);
+  const targetHost = hostMatch ? hostMatch[1] : "staging.acme-demo.example";
+  const startDelay = routed ? 350 : 200;
+
+  setTimeout(() => {
+    targetBot.state = "thinking";
+    publishChatEvent(chatId, { type: "turn_start", turn_id: turnId, bot_id: targetBot.id });
+    publishChatEvent(chatId, {
+      type: "chat_tool",
+      turn_id: turnId,
+      bot_id: targetBot.id,
+      phase: "call",
+      name: "plan_objective",
+      arguments: JSON.stringify({ bot: targetBot.name, target: targetHost }),
+    });
+    setTimeout(() => {
+      publishChatEvent(chatId, {
+        type: "chat_tool",
+        turn_id: turnId,
+        bot_id: targetBot.id,
+        phase: "result",
+        name: "plan_objective",
+        is_error: false,
+        preview: JSON.stringify({ status: "planned", bot: targetBot.name }),
+      });
+      const chunks = [
+        `【${targetBot.title}】已收到你的目标，`,
+        `正在拆解针对 \`${targetHost}\` 的执行步骤，`,
+        "马上为你调度沙箱任务并汇报进展。",
+      ];
+      chunks.forEach((delta, idx) => {
+        setTimeout(() => {
+          publishChatEvent(chatId, { type: "chat_delta", turn_id: turnId, bot_id: targetBot.id, delta });
+        }, idx * 70);
+      });
+      setTimeout(
+        () => {
+          const replyMsg = {
+            id: chatMsgSeq++,
+            chat_id: chatId,
+            turn_id: turnId,
+            bot_id: targetBot.id,
+            role: "assistant",
+            author: "bot",
+            text: chunks.join(""),
+            tool_calls: [
+              { name: "plan_objective", arguments: JSON.stringify({ bot: targetBot.name, target: targetHost }) },
+            ],
+            created_at: now(),
+          };
+          chatMessages[chatId].push(replyMsg);
+          chat.last_activity_at = now();
+          targetBot.state = "idle";
+          targetBot.turns_total++;
+          targetBot.updated_at = now();
+          publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, bot_id: targetBot.id, message: replyMsg });
+        },
+        chunks.length * 70 + 50,
+      );
+    }, 100);
+  }, startDelay);
+
+  // Autonomous progression ~1.5s later: create a run and post a follow-up report (plus optional handoff)
+  setTimeout(() => {
+    const newRun = createMockRun({ target: targetHost, objective: text }, "bot", "", targetBot.id);
+    const reportMsg = {
+      id: chatMsgSeq++,
+      chat_id: chatId,
+      bot_id: targetBot.id,
+      role: "assistant",
+      author: "bot",
+      text: `【${targetBot.title}】自主推进汇报：已创建并排入 run \`${newRun.id}\`（#${newRun.run_seq}，目标 \`${newRun.target}\`）。可在右侧「关联运行」或任务列表中查看实时进度。`,
+      created_at: now(),
+    };
+    chatMessages[chatId].push(reportMsg);
+    chat.last_activity_at = now();
+    targetBot.turns_total++;
+    targetBot.last_summary = `Launched run #${newRun.run_seq} for ${newRun.target}`;
+    targetBot.updated_at = now();
+    publishChatEvent(chatId, { type: "chat_message", bot_id: targetBot.id, message: reportMsg });
+
+    if (text.includes("交接") || /handoff/i.test(text)) {
+      const peer = bots.find((b) => b.id !== targetBot.id) || bots[0];
+      if (peer && peer.id !== targetBot.id) {
+        const mail = {
+          id: mailSeq++,
+          from_bot: targetBot.id,
+          to_bot: peer.id,
+          kind: "handoff",
+          item_id: "item_1",
+          body: `${targetBot.title} 将目标 ${targetHost}（run ${newRun.id}）交接给 ${peer.title} 继续推进。`,
+          refs: [`run:${newRun.id}`],
+          hops: 1,
+          requires_action: true,
+          status: "pending",
+          created_at: now(),
+        };
+        botMails.unshift(mail);
+        publishChatEvent(chatId, {
+          type: "bot_handoff",
+          from_bot: targetBot.id,
+          from_title: targetBot.title,
+          to_bot: peer.id,
+          to_title: peer.title,
+          item_id: "item_1",
+        });
+      }
+    }
+  }, 1500);
+
+  return { turn_id: turnId, chat_id: chatId, status: "accepted" };
+}
+
 function findItemByRef(ref) {
   const n = Number(ref);
   return agentItems.find((it) => it.id === ref || (Number.isFinite(n) && it.number === n));
 }
 
-function createMockRun(input, origin = "operator", itemId = "") {
+function createMockRun(input, origin = "operator", itemId = "", botId = "") {
   const r = {
     id: `r_${Math.random().toString(16).slice(2)}-${Date.now().toString(16)}`,
     run_seq: nextRunSeq++,
     target: input.target,
     objective: input.objective || "",
     origin,
+    ...(botId ? { bot_id: botId } : {}),
     ...(itemId ? { item_id: itemId } : {}),
     scope_domains: input.scope_domains || [input.target],
     scope_cidrs: input.scope_cidrs || [],
@@ -1431,7 +1918,8 @@ async function handleApi(req, res, url) {
   if (p === "/runs" && method === "POST") {
     const b = await readBody(req);
     if (!b.target) return json(res, 400, { error: "target is required" });
-    if (settings.agents.strict_supervisor_dispatch) {
+    const strictDispatch = Boolean(settings.agents.strict_supervisor_dispatch);
+    if (strictDispatch) {
       const wid = wakeupSeq++;
       supervisorWakeups.unshift({
         id: wid,
@@ -1778,9 +2266,12 @@ async function handleApi(req, res, url) {
       if (b.intel.web_search) mergeSub(settings.intel.web_search, b.intel.web_search);
       if (b.intel.shodan) mergeSub(settings.intel.shodan, b.intel.shodan);
       if (b.intel.fofa) mergeSub(settings.intel.fofa, b.intel.fofa);
-      if (settings.intel.shodan.enabled && !settings.intel.shodan.api_key_set)
+      const shodanEnabled = settings.intel.shodan.enabled === true;
+      const fofaEnabled = settings.intel.fofa.enabled === true;
+      const fofaEmail = String(settings.intel.fofa.email);
+      if (shodanEnabled && !settings.intel.shodan.api_key_set)
         return json(res, 400, { error: "shodan requires an API key" });
-      if (settings.intel.fofa.enabled && (!settings.intel.fofa.email || !settings.intel.fofa.api_key_set))
+      if (fofaEnabled && (!fofaEmail || !settings.intel.fofa.api_key_set))
         return json(res, 400, { error: "fofa requires an email and API key" });
       if (settings.intel.web_search.provider === "brave-free" && !settings.intel.web_search.brave_key_set)
         return json(res, 400, { error: "brave-free provider requires a Brave API key" });
@@ -1789,7 +2280,7 @@ async function handleApi(req, res, url) {
     }
     if (b.autoscale) {
       const a = settings.autoscale;
-      if (a.mode && !["off", "queue_only", "pressure_aware"].includes(a.mode))
+      if (String(a.mode) && !["off", "queue_only", "pressure_aware"].includes(a.mode))
         return json(res, 400, { error: "autoscale.mode must be off, queue_only or pressure_aware" });
       if (a.max_concurrent_runs < 1 || a.max_concurrent_runs > 64)
         return json(res, 400, { error: "autoscale.max_concurrent_runs must be between 1 and 64" });
@@ -1985,16 +2476,181 @@ async function handleApi(req, res, url) {
   if (p === "/audit") return json(res, 200, { items: auditLog.slice(0, Number(q.get("limit") || 200)) });
   if (p === "/egress-events" && method === "DELETE") return json(res, 200, { deleted: 42 });
 
+  // --- bots ---
+  if (p === "/bots" && method === "GET") {
+    return json(res, 200, { items: bots.map(botInfoView), chief_id: CHIEF_BOT_ID });
+  }
+  if (p === "/bots/templates" && method === "GET") {
+    return json(res, 200, { items: botTemplates });
+  }
+  if (p === "/bots" && method === "POST") {
+    const b = await readBody(req);
+    try {
+      const created = createMockBot(b, "operator");
+      return json(res, 201, botInfoView(created));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return json(res, 400, { error: msg });
+    }
+  }
+  {
+    const m = p.match(/^\/bots\/([^/]+)(?:\/(chats|messages|instruct|mails|memories)(?:\/(\d+))?)?$/);
+    if (m) {
+      const ref = decodeURIComponent(m[1]);
+      const sub = m[2] || "";
+      const subId = m[3] ? Number(m[3]) : null;
+      const bot = findBotByRef(ref);
+      if (!bot) return json(res, 404, { error: "bot not found" });
+
+      if (!sub && method === "GET") {
+        const botRuns = runs.filter((r) => r.bot_id === bot.id);
+        const myChats = chats.filter((c) => c.bot_id === bot.id);
+        const myItems = agentItems.filter((it) => it.bot_id === bot.id);
+        return json(res, 200, {
+          bot: botInfoView(bot),
+          memories: agentMemories[bot.id] || [],
+          items: myItems,
+          chats: myChats,
+          runs: botRuns,
+        });
+      }
+
+      if (!sub && method === "PATCH") {
+        const b = await readBody(req);
+        if (b.title !== undefined) bot.title = String(b.title).trim() || bot.title;
+        if (b.soul !== undefined) bot.soul = String(b.soul);
+        if (b.model_profile_id !== undefined) bot.model_profile_id = Number(b.model_profile_id) || 0;
+        if (typeof b.enabled === "boolean") bot.enabled = b.enabled;
+        if (b.autonomy !== undefined) bot.autonomy = String(b.autonomy);
+        if (b.max_concurrent_runs !== undefined) bot.max_concurrent_runs = Number(b.max_concurrent_runs) || 0;
+        if (b.daily_token_budget !== undefined) bot.daily_token_budget = Number(b.daily_token_budget) || 0;
+        if (b.launch_token_cap !== undefined) bot.launch_token_cap = Number(b.launch_token_cap) || 0;
+        if (typeof b.public_launch_requires_approval === "boolean") {
+          bot.public_launch_requires_approval = b.public_launch_requires_approval;
+        }
+        bot.updated_at = now();
+        return json(res, 200, botInfoView(bot));
+      }
+
+      if (!sub && method === "DELETE") {
+        if (bot.is_chief) return json(res, 400, { error: "cannot delete chief bot" });
+        const active = runs.filter((r) => r.bot_id === bot.id && (r.status === "running" || r.status === "queued"));
+        if (active.length > 0) {
+          return json(res, 400, { error: `bot @${bot.name} still has ${active.length} active run(s)` });
+        }
+        bots = bots.filter((x) => x.id !== bot.id);
+        delete agentMemories[bot.id];
+        return json(res, 200, { ok: true });
+      }
+
+      if (sub === "chats" && method === "GET") {
+        const myChats = chats.filter((c) => c.bot_id === bot.id);
+        return json(res, 200, { items: myChats, home_chat_id: bot.home_chat_id || "" });
+      }
+
+      if (sub === "messages" && method === "POST") {
+        const b = await readBody(req);
+        const text = String(b.text || "").trim();
+        if (!text) return json(res, 400, { error: "message text is required" });
+        const chatId = String(b.chat_id || "").trim() || bot.home_chat_id || HOME_CHAT_ID;
+        try {
+          const result = dispatchBotMessage(chatId, bot.id, text);
+          return json(res, 202, result);
+        } catch (err) {
+          return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+
+      if (sub === "instruct" && method === "POST") {
+        const b = await readBody(req);
+        const text = String(b.text || "").trim();
+        if (!text) return json(res, 400, { error: "text is required" });
+        const wid = wakeupSeq++;
+        bot.state = "thinking";
+        bot.pending_wakeups = (bot.pending_wakeups || 0) + 1;
+        setTimeout(() => {
+          bot.state = "idle";
+          bot.pending_wakeups = Math.max(0, (bot.pending_wakeups || 1) - 1);
+          bot.turns_total++;
+          bot.last_summary = `Processed direct instruction: ${text.slice(0, 80)}`;
+          bot.updated_at = now();
+          const cid = bot.home_chat_id || HOME_CHAT_ID;
+          const msg = {
+            id: chatMsgSeq++,
+            chat_id: cid,
+            bot_id: bot.id,
+            role: "assistant",
+            author: "bot",
+            text: `【${bot.title}】已收到直接指令（wakeup #${wid}）：${text}`,
+            created_at: now(),
+          };
+          if (!chatMessages[cid]) chatMessages[cid] = [];
+          chatMessages[cid].push(msg);
+          publishChatEvent(cid, { type: "chat_message", bot_id: bot.id, message: msg });
+        }, 450);
+        return json(res, 202, { wakeup_id: wid, status: "queued" });
+      }
+
+      if (sub === "mails" && method === "GET") {
+        const limit = Number(q.get("limit") || 50);
+        const list = botMails.filter((ml) => ml.from_bot === bot.id || ml.to_bot === bot.id).slice(0, limit);
+        return json(res, 200, { items: list });
+      }
+
+      if (sub === "memories" && !subId && method === "GET") {
+        return json(res, 200, { items: agentMemories[bot.id] || [] });
+      }
+
+      if (sub === "memories" && !subId && method === "POST") {
+        const b = await readBody(req);
+        const fact = String(b.fact || "")
+          .replace(/\n/g, " ")
+          .trim();
+        if (!fact || fact.length > 300) {
+          return json(res, 400, { error: "fact must be 1..300 chars" });
+        }
+        if (SECRET_LIKE_RE.test(fact)) {
+          return json(res, 400, { error: "refusing to store secret-like material in memory" });
+        }
+        if (!agentMemories[bot.id]) agentMemories[bot.id] = [];
+        agentMemories[bot.id].unshift({
+          id: memorySeq++,
+          agent: `bot:${bot.id}`,
+          fact,
+          source: "operator",
+          created_at: now(),
+        });
+        return json(res, 201, { ok: true });
+      }
+
+      if (sub === "memories" && subId && method === "DELETE") {
+        agentMemories[bot.id] = (agentMemories[bot.id] || []).filter((mem) => mem.id !== subId);
+        return json(res, 200, { ok: true });
+      }
+    }
+  }
+
   // --- chats / items / supervisor ---
   if (p === "/chats" && method === "GET") {
-    return json(res, 200, { items: chats, home_chat_id: HOME_CHAT_ID });
+    const botId = String(q.get("bot_id") || "").trim();
+    const list = botId ? chats.filter((c) => c.bot_id === botId) : chats;
+    return json(res, 200, { items: list, home_chat_id: HOME_CHAT_ID });
   }
   if (p === "/chats" && method === "POST") {
     const b = await readBody(req);
     const title = String(b.title || "").trim() || "New chat";
+    let botId = String(b.bot_id || "").trim();
+    if (botId) {
+      const found = findBotByRef(botId);
+      if (!found) return json(res, 404, { error: "bot not found" });
+      botId = found.id;
+    } else {
+      botId = CHIEF_BOT_ID;
+    }
     const c = {
       id: `chat_${chatSeq++}`,
       kind: "chat",
+      bot_id: botId,
       title,
       last_activity_at: now(),
       created_at: now(),
@@ -2046,6 +2702,7 @@ async function handleApi(req, res, url) {
         const nc = {
           id: `chat_${chatSeq++}`,
           kind: "chat",
+          bot_id: chat.bot_id || CHIEF_BOT_ID,
           title: chat.title,
           parent_id: chat.id,
           last_activity_at: now(),
@@ -2056,9 +2713,10 @@ async function handleApi(req, res, url) {
           {
             id: chatMsgSeq++,
             chat_id: nc.id,
+            bot_id: nc.bot_id,
             role: "assistant",
-            author: "chat",
-            text: `Started a fresh segment continuing from ${chat.title}. Previous context has been summarized.`,
+            author: "bot",
+            text: `已开启新的对话分段，承接自「${chat.title}」。历史上下文已压缩摘要。`,
             created_at: now(),
           },
         ];
@@ -2069,107 +2727,27 @@ async function handleApi(req, res, url) {
         const b = await readBody(req);
         const text = String(b.text || "").trim();
         if (!text) return json(res, 400, { error: "message text is required" });
-        if (chat.closed_at) return json(res, 400, { error: "chat is closed; start a new conversation" });
-
-        const turnId = `ct-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-        const userMsg = {
-          id: chatMsgSeq++,
-          chat_id: chatId,
-          turn_id: turnId,
-          role: "user",
-          author: "operator",
-          text,
-          created_at: now(),
-        };
-        if (!chatMessages[chatId]) chatMessages[chatId] = [];
-        chatMessages[chatId].push(userMsg);
-        chat.last_activity_at = now();
-        publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, message: userMsg });
-
-        // Extract domain-like target from user message or fallback to example.com.
-        const hostMatch = text.match(/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)/);
-        const targetHost = hostMatch ? hostMatch[1] : "example.com";
-
-        setTimeout(() => {
-          publishChatEvent(chatId, { type: "turn_start", turn_id: turnId });
-          publishChatEvent(chatId, {
-            type: "chat_tool",
-            turn_id: turnId,
-            phase: "call",
-            name: "delegate_to_supervisor",
-            arguments: JSON.stringify({ instruction: text }),
-          });
-          setTimeout(() => {
-            publishChatEvent(chatId, {
-              type: "chat_tool",
-              turn_id: turnId,
-              phase: "result",
-              name: "delegate_to_supervisor",
-              is_error: false,
-              preview: '{"status":"queued_for_supervisor"}',
-            });
-            const chunks = [
-              "已理解你的需求，",
-              `正在将针对 \`${targetHost}\` 的测试任务`,
-              "转交主管 Agent 评估并调度执行，请稍候查看主管汇报。",
-            ];
-            chunks.forEach((delta, idx) => {
-              setTimeout(() => {
-                publishChatEvent(chatId, { type: "chat_delta", turn_id: turnId, delta });
-              }, idx * 80);
-            });
-            setTimeout(
-              () => {
-                const replyMsg = {
-                  id: chatMsgSeq++,
-                  chat_id: chatId,
-                  turn_id: turnId,
-                  role: "assistant",
-                  author: "chat",
-                  text: chunks.join(""),
-                  tool_calls: [{ name: "delegate_to_supervisor", arguments: JSON.stringify({ instruction: text }) }],
-                  created_at: now(),
-                };
-                chatMessages[chatId].push(replyMsg);
-                chat.last_activity_at = now();
-                publishChatEvent(chatId, { type: "chat_message", turn_id: turnId, message: replyMsg });
-              },
-              chunks.length * 80 + 60,
-            );
-          }, 120);
-        }, 250);
-
-        setTimeout(() => {
-          const newRun = createMockRun({ target: targetHost, objective: text }, "supervisor");
-          const supMsg = {
-            id: chatMsgSeq++,
-            chat_id: chatId,
-            role: "assistant",
-            author: "supervisor",
-            text: `主管已接管：为你创建了 run \`${newRun.id}\`（#${newRun.run_seq}，目标 \`${newRun.target}\`），正在队列中准备执行。`,
-            created_at: now(),
-          };
-          chatMessages[chatId].push(supMsg);
-          chat.last_activity_at = now();
-          supervisorState.turns_total++;
-          supervisorState.last_turn_at = now();
-          supervisorState.last_summary = `Launched run #${newRun.run_seq} for ${newRun.target}`;
-          supervisorState.recent_decisions.unshift(`Launched run #${newRun.run_seq} for ${newRun.target}`);
-          publishChatEvent(chatId, { type: "chat_message", message: supMsg });
-        }, 1100);
-
-        return json(res, 202, { turn_id: turnId, chat_id: chatId, status: "accepted" });
+        try {
+          const result = dispatchBotMessage(chatId, String(b.bot_id || "").trim(), text);
+          return json(res, 202, result);
+        } catch (err) {
+          return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        }
       }
     }
   }
 
   if (p === "/items" && method === "GET") {
     const st = q.get("status") || "";
+    const botId = String(q.get("bot_id") || "").trim();
     let list = agentItems;
     if (st === "open") {
-      list = agentItems.filter((it) => !["done", "canceled"].includes(it.status));
+      list = list.filter((it) => !["done", "canceled"].includes(it.status));
     } else if (st && st !== "all") {
-      list = agentItems.filter((it) => it.status === st);
+      list = list.filter((it) => it.status === st);
+    }
+    if (botId) {
+      list = list.filter((it) => it.bot_id === botId);
     }
     return json(res, 200, { items: list });
   }
@@ -2177,14 +2755,18 @@ async function handleApi(req, res, url) {
     const b = await readBody(req);
     const title = String(b.title || "").trim();
     if (!title) return json(res, 400, { error: "title is required" });
+    const owner = (b.bot_id ? findBotByRef(String(b.bot_id)) : null) || bots.find((x) => x.is_chief) || bots[0];
     const num = itemSeq++;
     const it = {
       id: `item_${num}`,
       number: num,
-      chat_id: b.chat_id || HOME_CHAT_ID,
+      chat_id: b.chat_id || owner?.home_chat_id || HOME_CHAT_ID,
+      bot_id: owner?.id || CHIEF_BOT_ID,
+      origin_bot: owner?.id || CHIEF_BOT_ID,
+      handoff_count: 0,
       title,
       done_means: b.done_means || "",
-      status: "planned",
+      status: "in_progress",
       kind: "goal",
       question: { text: "" },
       links: [],
@@ -2223,19 +2805,28 @@ async function handleApi(req, res, url) {
         it.last_activity_at = now();
         it.closed_at = now();
 
-        let supText = "";
-        if (approve && it.question.action === "launch_run") {
+        const ownerBot = findBotByRef(it.bot_id || CHIEF_BOT_ID) || bots[0];
+        let botText = "";
+        if (approve && it.question.action === "create_bot") {
+          const payload = it.action_payload || { name: "vuln_mock", title: "漏洞验证 Bot", role_template: "vuln" };
+          let createdBot = bots.find((x) => x.name === payload.name);
+          if (!createdBot) {
+            createdBot = createMockBot(payload, "chief");
+          }
+          it.status = "done";
+          botText = `【${ownerBot.title}】已收到审批（Item #${it.number}：${answerText}），已创建专家 Bot **${createdBot.title}**（\`@${createdBot.name}\`），现在可以在左侧 Bots 列表查看或通过 \`@${createdBot.name}\` 直接对话。`;
+        } else if (approve && it.question.action === "launch_run") {
           const payload = it.action_payload || { target: "approved-target.example", objective: it.title };
-          const nr = createMockRun(payload, "supervisor", it.id);
+          const nr = createMockRun(payload, "bot", it.id, ownerBot.id);
           it.links = [...new Set([...(it.links || []), `run:${nr.id}`])];
           it.status = "done";
-          supText = `已收到审批（Item #${it.number}：${answerText}），主管已启动 run \`${nr.id}\`（#${nr.run_seq}，目标 \`${nr.target}\`）。`;
+          botText = `【${ownerBot.title}】已收到审批（Item #${it.number}：${answerText}），已启动 run \`${nr.id}\`（#${nr.run_seq}，目标 \`${nr.target}\`）。`;
         } else if (approve) {
           it.status = "done";
-          supText = `已收到决策回复（Item #${it.number}：${answerText}），主管将继续推进。`;
+          botText = `【${ownerBot.title}】已收到决策回复（Item #${it.number}：${answerText}），将继续推进。`;
         } else {
           it.status = "canceled";
-          supText = `审批已拒绝（Item #${it.number}：${answerText}），主管已取消该待办动作。`;
+          botText = `【${ownerBot.title}】审批已拒绝（Item #${it.number}：${answerText}），已取消该待办动作。`;
         }
 
         if (!itemEvents[it.id]) itemEvents[it.id] = [];
@@ -2247,19 +2838,20 @@ async function handleApi(req, res, url) {
           created_at: now(),
         });
 
-        const cid = it.chat_id || HOME_CHAT_ID;
-        const supMsg = {
+        const cid = it.chat_id || ownerBot.home_chat_id || HOME_CHAT_ID;
+        const botMsg = {
           id: chatMsgSeq++,
           chat_id: cid,
+          bot_id: ownerBot.id,
           role: "assistant",
-          author: "supervisor",
-          text: supText,
+          author: "bot",
+          text: botText,
           created_at: now(),
         };
         if (!chatMessages[cid]) chatMessages[cid] = [];
-        chatMessages[cid].push(supMsg);
+        chatMessages[cid].push(botMsg);
         publishChatEvent(cid, { type: "item_updated", item: it });
-        publishChatEvent(cid, { type: "chat_message", message: supMsg });
+        publishChatEvent(cid, { type: "chat_message", bot_id: ownerBot.id, message: botMsg });
         return json(res, 200, it);
       }
 
@@ -2267,7 +2859,7 @@ async function handleApi(req, res, url) {
         const b = await readBody(req);
         const st = String(b.status || "").trim();
         if (!st) return json(res, 400, { error: "status is required" });
-        if (st === "needs_you") return json(res, 400, { error: "status needs_you can only be set by supervisor" });
+        if (st === "needs_you") return json(res, 400, { error: "status needs_you can only be set by bots" });
         it.status = st;
         if (b.note !== undefined) it.note = String(b.note);
         it.version++;

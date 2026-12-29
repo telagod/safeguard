@@ -103,7 +103,7 @@ export function AgentsSection({
           soul_overrides: soulOverrides,
         },
       });
-      toast.success(t("Supervisor & Chat settings saved"));
+      toast.success(t("Bot & scheduling settings saved"));
       await onSaved();
     } catch (err) {
       const msg = (err as Error).message;
@@ -120,10 +120,10 @@ export function AgentsSection({
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <BotIcon className="text-primary size-4" aria-hidden="true" />
-            {t("Supervisor & Chat")}
+            {t("Bots & Scheduling")}
           </CardTitle>
           <CardDescription>
-            {t("Configure model bindings, autonomous dispatch thresholds, and supervisor behavior preferences.")}
+            {t("Configure default Bot model profiles, autonomous scheduling thresholds, and global Bot preferences.")}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -138,7 +138,7 @@ export function AgentsSection({
             {/* Model channel bindings */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
-                <Label htmlFor="agents-chat-profile">{t("Chat agent model profile")}</Label>
+                <Label htmlFor="agents-chat-profile">{t("Default chat Bot model profile")}</Label>
                 <Select value={chatProfileId} disabled={saving} onValueChange={setChatProfileId}>
                   <SelectTrigger id="agents-chat-profile" className="w-full">
                     <SelectValue />
@@ -155,7 +155,7 @@ export function AgentsSection({
               </div>
 
               <div className="grid gap-1.5">
-                <Label htmlFor="agents-supervisor-profile">{t("Supervisor agent model profile")}</Label>
+                <Label htmlFor="agents-supervisor-profile">{t("Chief Bot model profile (when unset)")}</Label>
                 <Select value={supervisorProfileId} disabled={saving} onValueChange={setSupervisorProfileId}>
                   <SelectTrigger id="agents-supervisor-profile" className="w-full">
                     <SelectValue />
@@ -180,7 +180,7 @@ export function AgentsSection({
                     {t("Allow autonomous run launch")}
                   </Label>
                   <p className="text-muted-foreground text-xs">
-                    {t("Permit the Supervisor to launch runs automatically within concurrency and token thresholds.")}
+                    {t("Permit Bots to launch runs automatically within concurrency and token thresholds.")}
                   </p>
                 </div>
                 <Switch
@@ -194,10 +194,12 @@ export function AgentsSection({
               <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <div className="grid gap-0.5">
                   <Label htmlFor="agents-strict-dispatch" className="cursor-pointer text-sm">
-                    {t("Strict supervisor dispatch")}
+                    {t("Strict Bot dispatch")}
                   </Label>
                   <p className="text-muted-foreground text-xs">
-                    {t("Route manual run launches from Home and Runs through Supervisor review before starting.")}
+                    {t(
+                      "Route manual run launches from Home and Runs through the Chief Bot for review before starting.",
+                    )}
                   </p>
                 </div>
                 <Switch
@@ -211,10 +213,10 @@ export function AgentsSection({
               <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <div className="grid gap-0.5">
                   <Label htmlFor="agents-auto-reply" className="cursor-pointer text-sm">
-                    {t("Supervisor chat reports")}
+                    {t("Bot chat reports")}
                   </Label>
                   <p className="text-muted-foreground text-xs">
-                    {t("Automatically post progress summaries and approval prompts into the chat thread.")}
+                    {t("Automatically post progress summaries and approval prompts into each Bot conversation.")}
                   </p>
                 </div>
                 <Switch id="agents-auto-reply" checked={autoReply} disabled={saving} onCheckedChange={setAutoReply} />

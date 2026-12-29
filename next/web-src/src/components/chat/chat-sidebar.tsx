@@ -4,12 +4,13 @@ import * as React from "react";
 
 import { AlertTriangleIcon, HomeIcon, ListChecksIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
 
+import { botRoleIcon, botRoleIconColorClass } from "@/components/chat/bot-meta";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { t } from "@/i18n";
 import { formatRelativeTime } from "@/lib/time";
-import type { AgentItem, ChatInfo } from "@/lib/types";
+import type { AgentItem, BotInfo, ChatInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function itemStatusClass(status: AgentItem["status"]): string {
@@ -28,43 +29,144 @@ function itemStatusClass(status: AgentItem["status"]): string {
 }
 
 export function ChatSidebarPanel({
+  bots,
+  selectedBotId,
+  busyBotIds,
+  onSelectBot,
+  onNewBot,
   chats,
-  homeChatId,
+  botHomeChatId,
   activeChatId,
-  items,
-  selectedItemId,
   onSelectChat,
   onNewChat,
+  botItems,
+  allApprovals,
+  selectedItemId,
   onSelectItem,
   itemTab,
   onItemTabChange,
 }: {
+  bots: BotInfo[];
+  selectedBotId: string | null;
+  busyBotIds: Set<string>;
+  onSelectBot: (bot: BotInfo) => void;
+  onNewBot: () => void;
   chats: ChatInfo[];
-  homeChatId: string;
+  botHomeChatId: string;
   activeChatId: string | null;
-  items: AgentItem[];
-  selectedItemId: string | null;
   onSelectChat: (chatId: string) => void;
   onNewChat: () => void;
+  botItems: AgentItem[];
+  allApprovals: AgentItem[];
+  selectedItemId: string | null;
   onSelectItem: (item: AgentItem) => void;
-  itemTab: "open" | "needs_you";
-  onItemTabChange: (tab: "open" | "needs_you") => void;
+  itemTab: "bot" | "approvals";
+  onItemTabChange: (tab: "bot" | "approvals") => void;
 }) {
   const orderedChats = React.useMemo(() => {
-    const home = chats.find((c) => c.id === homeChatId || c.kind === "home");
+    const home = chats.find((c) => c.id === botHomeChatId || c.kind === "home");
     const others = chats
       .filter((c) => c.id !== home?.id)
       .sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at));
     return home ? [home, ...others] : others;
-  }, [chats, homeChatId]);
+  }, [chats, botHomeChatId]);
 
-  const needsYouItems = React.useMemo(() => items.filter((it) => it.status === "needs_you"), [items]);
-  const visibleItems = itemTab === "needs_you" ? needsYouItems : items;
+  const visibleItems = itemTab === "approvals" ? allApprovals : botItems;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      {/* Conversations section */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+      {/* Section 1: Bots list */}
+      <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-1.5">
+        <span className="text-muted-foreground text-xs font-semibold tracking-wide uppercase">{t("Bots")}</span>
+        <Badge variant="secondary" className="font-mono text-[10px]">
+          {bots.length}
+        </Badge>
+      </div>
+
+      <div className="grid max-h-[34%] gap-1 overflow-y-auto px-2 pb-1.5">
+        {bots.map((bot) => {
+          const active = bot.id === selectedBotId;
+          const thinking = bot.enabled && (bot.state === "thinking" || busyBotIds.has(bot.id));
+          const RoleIcon = botRoleIcon(bot.role_template);
+
+          let statusDotClass = "bg-emerald-500";
+          let statusLabel = t("Idle");
+          if (!bot.enabled) {
+            statusDotClass = "bg-muted-foreground/40";
+            statusLabel = t("Paused");
+          } else if (thinking) {
+            statusDotClass = "animate-pulse bg-blue-500";
+            statusLabel = t("Bot thinking");
+          }
+
+          return (
+            <button
+              key={bot.id}
+              type="button"
+              data-bot-name={bot.name}
+              onClick={() => onSelectBot(bot)}
+              className={cn(
+                "focus-visible:outline-ring flex w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-2",
+                active
+                  ? "border-primary/40 bg-secondary text-secondary-foreground shadow-2xs"
+                  : "hover:bg-muted/60 text-foreground/90 border-transparent",
+                !bot.enabled && "opacity-70",
+              )}
+            >
+              <div className="bg-background relative flex size-7 shrink-0 items-center justify-center rounded-md border">
+                <RoleIcon className={cn("size-3.5", botRoleIconColorClass(bot.role_template))} aria-hidden="true" />
+                <span
+                  className={cn(
+                    "ring-background absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2",
+                    statusDotClass,
+                  )}
+                  title={statusLabel}
+                />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1">
+                  <span className="truncate text-xs font-semibold">{bot.title}</span>
+                  {!bot.enabled && (
+                    <Badge variant="outline" className="shrink-0 px-1 py-0 text-[9px]">
+                      {t("Paused")}
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-muted-foreground truncate font-mono text-[10px]">@{bot.name}</div>
+              </div>
+
+              <div className="flex shrink-0 flex-col items-end gap-0.5">
+                {bot.needs_you_items > 0 && (
+                  <span
+                    className="inline-flex min-w-4 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.25 font-mono text-[10px] font-semibold text-white"
+                    title={t("{count} pending approvals", { count: bot.needs_you_items })}
+                  >
+                    {bot.needs_you_items}
+                  </span>
+                )}
+                {bot.active_runs > 0 && (
+                  <span className="font-mono text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                    {t("{count} runs", { count: bot.active_runs })}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="px-2 pb-2">
+        <Button type="button" variant="outline" size="xs" className="w-full justify-center gap-1.5" onClick={onNewBot}>
+          <PlusIcon className="size-3.5" />
+          <span>{t("New Bot")}</span>
+        </Button>
+      </div>
+
+      <Separator />
+
+      {/* Section 2: Current Bot's Conversations */}
+      <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1.5">
         <span className="text-muted-foreground text-xs font-semibold tracking-wide uppercase">
           {t("Conversations")}
         </span>
@@ -73,9 +175,9 @@ export function ChatSidebarPanel({
         </Button>
       </div>
 
-      <div className="grid max-h-[38%] gap-0.5 overflow-y-auto px-2 pb-2">
+      <div className="grid max-h-[24%] gap-0.5 overflow-y-auto px-2 pb-2">
         {orderedChats.map((c) => {
-          const isHome = c.id === homeChatId || c.kind === "home";
+          const isHome = c.id === botHomeChatId || c.kind === "home";
           const active = c.id === activeChatId;
           return (
             <button
@@ -83,7 +185,7 @@ export function ChatSidebarPanel({
               type="button"
               onClick={() => onSelectChat(c.id)}
               className={cn(
-                "focus-visible:outline-ring flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors focus-visible:outline-2",
+                "focus-visible:outline-ring flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-2",
                 active
                   ? "bg-secondary text-secondary-foreground font-medium"
                   : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
@@ -107,19 +209,19 @@ export function ChatSidebarPanel({
 
       <Separator />
 
-      {/* Items section */}
-      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
+      {/* Section 3: Items */}
+      <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-1.5">
         <span className="text-muted-foreground flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase">
           <ListChecksIcon className="size-3.5" aria-hidden="true" />
           {t("Items")}
         </span>
-        {needsYouItems.length > 0 && (
+        {allApprovals.length > 0 && (
           <Badge
             variant="outline"
             className="border-amber-500/40 bg-amber-500/15 font-mono text-[10px] text-amber-800 dark:text-amber-300"
           >
             <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
-            {needsYouItems.length}
+            {allApprovals.length}
           </Badge>
         )}
       </div>
@@ -127,34 +229,34 @@ export function ChatSidebarPanel({
       <div className="grid grid-cols-2 gap-1 px-2 pb-2">
         <button
           type="button"
-          onClick={() => onItemTabChange("open")}
+          onClick={() => onItemTabChange("bot")}
           className={cn(
             "rounded-md px-2 py-1 text-xs font-medium transition-colors",
-            itemTab === "open"
+            itemTab === "bot"
               ? "bg-primary text-primary-foreground"
               : "bg-muted/50 text-muted-foreground hover:text-foreground",
           )}
         >
-          {t("Open")} ({items.length})
+          {t("Current Bot")} ({botItems.length})
         </button>
         <button
           type="button"
-          onClick={() => onItemTabChange("needs_you")}
+          onClick={() => onItemTabChange("approvals")}
           className={cn(
             "rounded-md px-2 py-1 text-xs font-medium transition-colors",
-            itemTab === "needs_you"
+            itemTab === "approvals"
               ? "bg-amber-600 text-white"
               : "bg-muted/50 text-muted-foreground hover:text-foreground",
           )}
         >
-          {t("Needs you")} ({needsYouItems.length})
+          {t("All approvals")} ({allApprovals.length})
         </button>
       </div>
 
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
         {visibleItems.length === 0 ? (
           <p className="text-muted-foreground px-2 py-4 text-center text-xs">
-            {itemTab === "needs_you" ? t("No pending approvals") : t("No open items")}
+            {itemTab === "approvals" ? t("No pending approvals") : t("No open items")}
           </p>
         ) : (
           visibleItems.map((it) => {

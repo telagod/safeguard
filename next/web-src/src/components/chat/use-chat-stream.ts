@@ -20,6 +20,7 @@ export interface LiveToolStep {
 
 export interface StreamingDraft {
   turnId: string;
+  botId?: string;
   text: string;
   tools: LiveToolStep[];
   startedAt: number;
@@ -32,6 +33,14 @@ export interface OptimisticMessage {
   createdAt: string;
 }
 
+export interface BotHandoffEvent {
+  from_bot: string;
+  from_title: string;
+  to_bot: string;
+  to_title: string;
+  item_id?: string;
+}
+
 export type ChatStreamState = "connecting" | "live" | "reconnecting";
 
 const CHAT_SSE_EVENTS = [
@@ -42,6 +51,7 @@ const CHAT_SSE_EVENTS = [
   "turn_start",
   "chat_error",
   "item_updated",
+  "bot_handoff",
   "message",
 ] as const;
 
@@ -55,7 +65,14 @@ function upsertMessage(list: ChatMessage[], incoming: ChatMessage): ChatMessage[
   return [...list, incoming].sort((a, b) => a.id - b.id);
 }
 
-export function useChatStream(chatId: string | null, onItemUpdated: (item: AgentItem) => void) {
+export function useChatStream(
+  chatId: string | null,
+  callbacks: {
+    onItemUpdated: (item: AgentItem) => void;
+    onBotHandoff?: (handoff: BotHandoffEvent) => void;
+    onBotMessage?: (msg: ChatMessage) => void;
+  },
+) {
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [optimistic, setOptimistic] = React.useState<OptimisticMessage[]>([]);
   const [drafts, setDrafts] = React.useState<Record<string, StreamingDraft>>({});
@@ -63,8 +80,8 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
   const [streamState, setStreamState] = React.useState<ChatStreamState>("connecting");
   const [streamError, setStreamError] = React.useState<string | null>(null);
 
-  const onItemUpdatedRef = React.useRef(onItemUpdated);
-  onItemUpdatedRef.current = onItemUpdated;
+  const callbacksRef = React.useRef(callbacks);
+  callbacksRef.current = callbacks;
 
   const toolSeqRef = React.useRef(1);
 
@@ -136,6 +153,7 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
 
       const evType = typeof parsed.type === "string" ? parsed.type : me.type;
       const turnId = typeof parsed.turn_id === "string" ? parsed.turn_id : "";
+      const botId = typeof parsed.bot_id === "string" ? parsed.bot_id : undefined;
 
       if (evType === "ready") {
         setStreamState("live");
@@ -147,7 +165,7 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
           if (prev[turnId]) return prev;
           return {
             ...prev,
-            [turnId]: { turnId, text: "", tools: [], startedAt: Date.now() },
+            [turnId]: { turnId, botId, text: "", tools: [], startedAt: Date.now() },
           };
         });
         return;
@@ -157,10 +175,10 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
         const delta = typeof parsed.delta === "string" ? parsed.delta : "";
         if (!delta) return;
         setDrafts((prev) => {
-          const cur = prev[turnId] ?? { turnId, text: "", tools: [], startedAt: Date.now() };
+          const cur = prev[turnId] ?? { turnId, botId, text: "", tools: [], startedAt: Date.now() };
           return {
             ...prev,
-            [turnId]: { ...cur, text: cur.text + delta },
+            [turnId]: { ...cur, botId: cur.botId ?? botId, text: cur.text + delta },
           };
         });
         return;
@@ -174,7 +192,7 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
         const isError = parsed.is_error === true;
 
         setDrafts((prev) => {
-          const cur = prev[turnId] ?? { turnId, text: "", tools: [], startedAt: Date.now() };
+          const cur = prev[turnId] ?? { turnId, botId, text: "", tools: [], startedAt: Date.now() };
           const tools = [...cur.tools];
           if (phase === "result") {
             let matched = false;
@@ -203,13 +221,14 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
               done: false,
             });
           }
-          return { ...prev, [turnId]: { ...cur, tools } };
+          return { ...prev, [turnId]: { ...cur, botId: cur.botId ?? botId, tools } };
         });
         return;
       }
 
       if (evType === "chat_message" && parsed.message && typeof parsed.message === "object") {
-        const msg = parsed.message as ChatMessage;
+        const rawMsg = parsed.message as ChatMessage;
+        const msg: ChatMessage = botId && !rawMsg.bot_id ? { ...rawMsg, bot_id: botId } : rawMsg;
         setMessages((prev) => upsertMessage(prev, msg));
         if (msg.author === "operator") {
           setOptimistic((prev) => {
@@ -221,8 +240,7 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
             if (idx >= 0) return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
             return prev;
           });
-        }
-        if (msg.author === "chat") {
+        } else {
           const clearId = turnId ? turnId : (msg.turn_id ?? "");
           if (clearId) {
             setDrafts((prev) => {
@@ -232,6 +250,7 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
               return next;
             });
           }
+          callbacksRef.current.onBotMessage?.(msg);
         }
         return;
       }
@@ -253,10 +272,23 @@ export function useChatStream(chatId: string | null, onItemUpdated: (item: Agent
 
       if (evType === "item_updated" && parsed.item && typeof parsed.item === "object") {
         const item = parsed.item as AgentItem;
-        onItemUpdatedRef.current(item);
+        callbacksRef.current.onItemUpdated(item);
         if (item.status === "needs_you") {
           toast.info(t("Approval needed: #{num} {title}", { num: item.number, title: item.title }));
         }
+        return;
+      }
+
+      if (evType === "bot_handoff") {
+        const handoff: BotHandoffEvent = {
+          from_bot: typeof parsed.from_bot === "string" ? parsed.from_bot : "",
+          from_title: typeof parsed.from_title === "string" ? parsed.from_title : t("Bot"),
+          to_bot: typeof parsed.to_bot === "string" ? parsed.to_bot : "",
+          to_title: typeof parsed.to_title === "string" ? parsed.to_title : t("Bot"),
+          item_id: typeof parsed.item_id === "string" ? parsed.item_id : undefined,
+        };
+        toast.info(t("{from} handed off a task to {to}", { from: handoff.from_title, to: handoff.to_title }));
+        callbacksRef.current.onBotHandoff?.(handoff);
       }
     };
 

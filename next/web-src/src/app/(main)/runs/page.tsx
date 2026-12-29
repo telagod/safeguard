@@ -46,7 +46,7 @@ import { api } from "@/lib/api";
 import { formatRunElapsed } from "@/lib/download";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
 import { formatRelativeTime } from "@/lib/time";
-import type { RunCard } from "@/lib/types";
+import type { BotInfo, RunCard } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const STATUS_FILTERS = ["all", "queued", "running", "done", "stopped", "interrupted", "error"] as const;
@@ -90,17 +90,36 @@ export default function RunsPage() {
   const metaSnap = useSnapshot(
     "runs:meta",
     async (signal) => {
-      const [profilesRes, settingsRes] = await Promise.all([
+      const [profilesRes, settingsRes, botsRes] = await Promise.all([
         api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
         api.settings(signal).catch(() => undefined),
+        api.bots(signal).catch(() => ({ items: [] as BotInfo[], chief_id: "" })),
       ]);
       return {
         profiles: profilesRes.profiles ?? profilesRes.items ?? [],
         defaults: settingsRes?.settings.defaults,
+        bots: botsRes.items ?? [],
       };
     },
     30_000,
   );
+
+  const botNameById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of metaSnap.value?.bots ?? []) {
+      map.set(b.id, b.name);
+    }
+    return map;
+  }, [metaSnap.value?.bots]);
+
+  function runOriginLabel(run: RunCard): string {
+    if (run.origin === "operator") return t("Owner created");
+    if (run.bot_id) {
+      const name = botNameById.get(run.bot_id);
+      if (name) return t("Bot: {name}", { name });
+    }
+    return t("Bot created");
+  }
 
   const allRuns = runsSnap.value?.items ?? [];
 
@@ -405,9 +424,9 @@ export default function RunsPage() {
                                 dot
                                 className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
                               />
-                              {run.origin && (
+                              {(run.origin || run.bot_id) && (
                                 <Badge variant="outline" className="text-[10px]">
-                                  {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                                  {runOriginLabel(run)}
                                 </Badge>
                               )}
                             </div>
@@ -492,9 +511,9 @@ export default function RunsPage() {
                           dot
                           className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
                         />
-                        {run.origin && (
+                        {(run.origin || run.bot_id) && (
                           <Badge variant="outline" className="text-[10px]">
-                            {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                            {runOriginLabel(run)}
                           </Badge>
                         )}
                         <span className="text-muted-foreground font-mono text-xs">#{run.run_seq}</span>

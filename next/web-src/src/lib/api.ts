@@ -8,13 +8,18 @@ import { auth, clearSession } from "@/lib/auth";
 import type {
   AgentItem,
   AgentItemEvent,
+  AgentMemory,
   AgentsSettings,
   AuditEntry,
   AuthMe,
   AuthStatus,
   AutoscaleSettings,
+  BotInfo,
+  BotMail,
+  BotTemplate,
   ChatInfo,
   ChatMessage,
+  CreateBotInput,
   CreateRunInput,
   CreateRunResult,
   DefaultsSettings,
@@ -54,6 +59,7 @@ import type {
   SettingsResponse,
   SupervisorStatus,
   SupervisorWakeup,
+  UpdateBotPatch,
   UsageSummary,
   UsageTotals,
 } from "@/lib/types";
@@ -259,20 +265,62 @@ export const api = {
   auditLog: (limit = 200, signal?: AbortSignal) => get<{ items: AuditEntry[] }>(`/audit${qs({ limit })}`, signal),
   purgeEgress: () => del<{ deleted: number }>("/egress-events"),
 
+  // --- bots ---
+  bots: (signal?: AbortSignal) => get<{ items: BotInfo[]; chief_id: string }>("/bots", signal),
+  botTemplates: (signal?: AbortSignal) => get<{ items: BotTemplate[] }>("/bots/templates", signal),
+  createBot: (input: CreateBotInput) => post<BotInfo>("/bots", input),
+  botDetail: (ref: string, signal?: AbortSignal) =>
+    get<{ bot: BotInfo; memories: AgentMemory[]; items: AgentItem[]; chats: ChatInfo[]; runs: Run[] }>(
+      `/bots/${encodeURIComponent(ref)}`,
+      signal,
+    ),
+  updateBot: (ref: string, patchBody: UpdateBotPatch) => patch<BotInfo>(`/bots/${encodeURIComponent(ref)}`, patchBody),
+  deleteBot: (ref: string) => del<{ ok: boolean }>(`/bots/${encodeURIComponent(ref)}`),
+  botChats: (ref: string, signal?: AbortSignal) =>
+    get<{ items: ChatInfo[]; home_chat_id: string }>(`/bots/${encodeURIComponent(ref)}/chats`, signal),
+  sendBotMessage: (botRef: string, text: string, chatId?: string) =>
+    post<{ turn_id: string; chat_id: string; status: string }>(`/bots/${encodeURIComponent(botRef)}/messages`, {
+      text,
+      ...(chatId ? { chat_id: chatId } : {}),
+    }),
+  instructBot: (botRef: string, text: string, runIds?: string[]) =>
+    post<{ wakeup_id: number; status: string }>(`/bots/${encodeURIComponent(botRef)}/instruct`, {
+      text,
+      ...(runIds?.length ? { run_ids: runIds } : {}),
+    }),
+  botMails: (botRef: string, signal?: AbortSignal) =>
+    get<{ items: BotMail[] }>(`/bots/${encodeURIComponent(botRef)}/mails`, signal),
+  botMemories: (botRef: string, signal?: AbortSignal) =>
+    get<{ items: AgentMemory[] }>(`/bots/${encodeURIComponent(botRef)}/memories`, signal),
+  addBotMemory: (botRef: string, fact: string) =>
+    post<{ ok: boolean }>(`/bots/${encodeURIComponent(botRef)}/memories`, { fact }),
+  deleteBotMemory: (botRef: string, id: number) =>
+    del<{ ok: boolean }>(`/bots/${encodeURIComponent(botRef)}/memories/${id}`),
+
   // --- chat / items / supervisor ---
   chats: (signal?: AbortSignal) => get<{ items: ChatInfo[]; home_chat_id: string }>("/chats", signal),
-  createChat: (title: string) => post<ChatInfo>("/chats", { title }),
+  createChat: (title: string, botId?: string) =>
+    post<ChatInfo>("/chats", { title, ...(botId ? { bot_id: botId } : {}) }),
   chat: (id: string, after = 0, limit = 100, signal?: AbortSignal) =>
     get<{ chat: ChatInfo; messages: ChatMessage[] }>(
       `/chats/${encodeURIComponent(id)}${qs({ after: after > 0 ? after : undefined, limit })}`,
       signal,
     ),
-  sendChatMessage: (id: string, text: string) =>
-    post<{ turn_id: string; chat_id: string; status: string }>(`/chats/${encodeURIComponent(id)}/messages`, { text }),
+  sendChatMessage: (id: string, text: string, botId?: string) =>
+    post<{ turn_id: string; chat_id: string; status: string }>(`/chats/${encodeURIComponent(id)}/messages`, {
+      text,
+      ...(botId ? { bot_id: botId } : {}),
+    }),
   resetChat: (id: string) => post<ChatInfo>(`/chats/${encodeURIComponent(id)}/reset`),
-  items: (status = "open", signal?: AbortSignal) => get<{ items: AgentItem[] }>(`/items${qs({ status })}`, signal),
-  createItem: (input: { title: string; done_means?: string; chat_id?: string; instruction?: string }) =>
-    post<AgentItem>("/items", input),
+  items: (status = "open", botId?: string, signal?: AbortSignal) =>
+    get<{ items: AgentItem[] }>(`/items${qs({ status, bot_id: botId })}`, signal),
+  createItem: (input: {
+    title: string;
+    done_means?: string;
+    chat_id?: string;
+    bot_id?: string;
+    instruction?: string;
+  }) => post<AgentItem>("/items", input),
   item: (ref: string, signal?: AbortSignal) =>
     get<{ item: AgentItem; events: AgentItemEvent[] }>(`/items/${encodeURIComponent(ref)}`, signal),
   answerItem: (ref: string, body: { answer?: string; approve?: boolean }) =>

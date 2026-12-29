@@ -51,6 +51,7 @@ import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { formatRunElapsed } from "@/lib/download";
 import { formatDurationMs, formatTokens } from "@/lib/format";
+import type { BotInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const DETAIL_TABS = ["overview", "stream", "loot", "egress", "usage", "report"] as const;
@@ -70,10 +71,11 @@ export default function RunDetailPage() {
   const detailSnap = useSnapshot(
     runId ? `run:detail:${runId}` : null,
     async (signal) => {
-      const [detail, queue, profilesRes] = await Promise.all([
+      const [detail, queue, profilesRes, botsRes] = await Promise.all([
         api.run(runId, signal),
         api.systemQueue(signal).catch(() => undefined),
         api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
+        api.bots(signal).catch(() => ({ items: [] as BotInfo[], chief_id: "" })),
       ]);
       return {
         run: detail.run,
@@ -81,6 +83,7 @@ export default function RunDetailPage() {
         excluded: detail.excluded ?? [],
         queue,
         profiles: profilesRes.profiles ?? profilesRes.items ?? [],
+        bots: botsRes.items ?? [],
       };
     },
     5_000,
@@ -91,6 +94,17 @@ export default function RunDetailPage() {
   const excluded = detailSnap.value?.excluded ?? [];
   const queue = detailSnap.value?.queue;
   const profiles = detailSnap.value?.profiles ?? [];
+  const bots = detailSnap.value?.bots ?? [];
+
+  const runOriginLabel = React.useMemo(() => {
+    if (!run || (!run.origin && !run.bot_id)) return null;
+    if (run.origin === "operator") return t("Owner created");
+    if (run.bot_id) {
+      const matched = bots.find((b) => b.id === run.bot_id);
+      if (matched) return t("Bot: {name}", { name: matched.name });
+    }
+    return t("Bot created");
+  }, [run, bots]);
 
   const isActive = run?.status === "running" || run?.status === "queued";
   const stream = useRunEvents(run ? run.id : null, Boolean(isActive));
@@ -229,9 +243,9 @@ export default function RunDetailPage() {
                   <Badge variant="outline" className="font-mono text-xs">
                     #{run.run_seq}
                   </Badge>
-                  {run.origin && (
+                  {runOriginLabel && (
                     <Badge variant="outline" className="text-xs">
-                      {run.origin === "supervisor" ? t("Supervisor created") : t("Manual")}
+                      {runOriginLabel}
                     </Badge>
                   )}
                   {run.item_id && (
