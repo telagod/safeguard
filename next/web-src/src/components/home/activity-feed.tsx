@@ -36,6 +36,7 @@ const KIND_ICON: Record<string, React.ReactNode> = {
   run_scope: <PlayCircleIcon className="size-4" />,
   handoff: <BotIcon className="size-4" />,
   chat_reply: <BotIcon className="size-4" />,
+  patrol: <ActivityIcon className="size-4" />,
 };
 
 export function ActivityFeed() {

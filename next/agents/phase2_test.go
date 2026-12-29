@@ -270,5 +270,31 @@ func TestAutoSelectProfilePicksBestHistoricalProfile(t *testing.T) {
 	if got == 0 {
 		t.Fatal("auto-select returned 0 despite sufficient history")
 	}
+	// The auto-selected profile must head a MULTI-member failover chain, not be a
+	// single-profile pin (a pin drops every fallback under bind_fallback=false).
+	chain := svc.autoSelectChain(ctx, got)
+	if len(chain) < 2 {
+		t.Fatalf("auto-select chain = %v, want the best profile plus at least one fallback", chain)
+	}
+	if chain[0] != got {
+		t.Fatalf("auto-select chain head = %d, want the best profile %d", chain[0], got)
+	}
 	_ = llm.Request{}
+}
+
+func TestDescribeWakeupPatrolTick(t *testing.T) {
+	svc, _, _ := testSetup(t, nil)
+	ctx := context.Background()
+	chief, err := svc.EnsureChiefBot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"item_id": "itm_1", "item_number": 3, "title": "确认目标 T 的管理后台",
+		"idle_minutes": 95, "patrol_wakes": 1, "note": "巡检：#3 已 95 分钟无活动",
+	})
+	got := svc.Runtime(chief.ID).describeWakeup(ctx, store.Wakeup{Kind: "patrol_tick", Payload: payload})
+	if !strings.Contains(got, "滞留目标巡检") || !strings.Contains(got, "#3") || !strings.Contains(got, "95 分钟") {
+		t.Fatalf("patrol wakeup description must surface the item and idle time, got %q", got)
+	}
 }

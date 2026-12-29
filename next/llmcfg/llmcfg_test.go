@@ -57,3 +57,29 @@ func TestPoolChainDefaultProfileHeads(t *testing.T) {
 		t.Fatalf("chain head rank = %d, want RankActive (%d)", members[0].Rank, llmpool.RankActive)
 	}
 }
+
+// TestChainIDsHeadAndKeepPool verifies an explicit chain (used by auto model
+// selection) puts its first id at the head while still including every other
+// usable profile as fallback — it must NOT collapse to a single-member chain.
+func TestChainIDsHeadAndKeepPool(t *testing.T) {
+	store := &fakeLookup{all: []*models.Config{
+		prof(3, "command-code", false, 0),
+		prof(4, "opencode-go", false, 0),
+		prof(8, "a6", true, 0),
+		prof(9, "colab", false, 5),
+	}}
+	p := &chainProvider{store: store, poolEnabled: true, chainIDs: []int64{4, 8, 9, 3}}
+	members, err := p.resolveMembers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 4 {
+		t.Fatalf("members = %d, want 4 (chain must keep fallbacks)", len(members))
+	}
+	if members[0].ID != 4 {
+		t.Fatalf("chain head = %d, want 4", members[0].ID)
+	}
+	if members[0].Rank != llmpool.RankActive {
+		t.Fatalf("chain head rank = %d, want RankActive", members[0].Rank)
+	}
+}

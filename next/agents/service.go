@@ -475,6 +475,50 @@ func (s *Service) autoSelectProfile(ctx context.Context, b *store.Bot) int64 {
 	return bestID
 }
 
+// autoSelectChain builds the failover chain with the historically best profile
+// first, followed by the rest of the usable pool in the pool's own order
+// (default profile → priority DESC → id ASC). Keeping the full chain means a
+// selected-but-unhealthy profile still fails over to the others.
+func (s *Service) autoSelectChain(ctx context.Context, bestID int64) []int64 {
+	all, err := s.mgr.Models().ListFull(ctx)
+	if err != nil {
+		return nil
+	}
+	usable := make([]*models.Config, 0, len(all))
+	for _, c := range all {
+		if c == nil || !c.Enabled || c.PoolExclude {
+			continue
+		}
+		if c.ID == bestID {
+			continue
+		}
+		usable = append(usable, c)
+	}
+	// Pool order: default first, then priority DESC, id ASC.
+	for i := 0; i < len(usable); i++ {
+		for j := i + 1; j < len(usable); j++ {
+			better := false
+			switch {
+			case usable[j].IsDefault != usable[i].IsDefault:
+				better = usable[j].IsDefault
+			case usable[j].Priority != usable[i].Priority:
+				better = usable[j].Priority > usable[i].Priority
+			default:
+				better = usable[j].ID < usable[i].ID
+			}
+			if better {
+				usable[i], usable[j] = usable[j], usable[i]
+			}
+		}
+	}
+	chain := make([]int64, 0, len(usable)+1)
+	chain = append(chain, bestID)
+	for _, c := range usable {
+		chain = append(chain, c.ID)
+	}
+	return chain
+}
+
 // buildAgentProvider constructs a provider for botID with usage recording.
 func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
 	if s.cfg.InjectProvider != nil {
@@ -494,15 +538,18 @@ func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Pro
 	}
 	// Auto model selection: when the bot has no explicit profile binding and the
 	// feature is enabled, pick the best-performing profile from this bot's (and
-	// the platform's) recent call history instead of the static default.
-	if pinned == 0 && st.Agents.AutoModelSelect {
+	// the platform's) recent call history. The winner heads the failover chain
+	// (chainIDs), NOT a single-profile pin — a pinned profile would lose all
+	// fallback members under the default bind_fallback=false.
+	var chainIDs []int64
+	if pinned == 0 && st.Agents.AutoModelSelect && st.LLMPool.Enabled {
 		if best := s.autoSelectProfile(ctx, b); best > 0 {
-			pinned = best
+			chainIDs = s.autoSelectChain(ctx, best)
 		}
 	}
 	purpose := "bot:" + b.ID
 	prov := llmcfg.BuildForRun(s.mgr.Guard(), llmcfg.ResolverAdapter{M: s.mgr.Models()}, s.mgr.UsageSink(), s.mgr.Health(),
-		st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(s.mgr.RetryPolicy()), pinned, nil)
+		st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(s.mgr.RetryPolicy()), pinned, chainIDs)
 	prov = usage.NewRunTagger(prov, "bot:"+b.ID, func() int { return 0 })
 	prov = llm.TagProvider(prov, purpose)
 	mc, err := s.mgr.Models().Resolve(ctx, pinned)

@@ -530,6 +530,18 @@ func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string
 		}
 		_ = json.Unmarshal(w.Payload, &p)
 		return "定时跟进：" + p.Note
+	case "patrol_tick":
+		var p struct {
+			ItemID      string `json:"item_id"`
+			ItemNumber  int    `json:"item_number"`
+			Title       string `json:"title"`
+			IdleMinutes int    `json:"idle_minutes"`
+			PatrolWakes int    `json:"patrol_wakes"`
+			Note        string `json:"note"`
+		}
+		_ = json.Unmarshal(w.Payload, &p)
+		return fmt.Sprintf("滞留目标巡检（#%d「%s」已 %d 分钟无活动，此前巡检 %d 次）：%s",
+			p.ItemNumber, truncRunes(p.Title, 80), p.IdleMinutes, p.PatrolWakes, p.Note)
 	case "operator_run_request":
 		var p struct {
 			Actor string              `json:"actor"`
