@@ -9,7 +9,9 @@ import {
   PanelLeftIcon,
   PlusIcon,
   RotateCcwIcon,
+  SearchIcon,
   SendIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
 } from "lucide-react";
@@ -23,7 +25,8 @@ import { CreateBotDialog } from "@/components/chat/create-bot-dialog";
 import { ItemDetailDialog } from "@/components/chat/item-detail-dialog";
 import { MessageFeed } from "@/components/chat/message-feed";
 import { useChatStream } from "@/components/chat/use-chat-stream";
-import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/app-shell";
+import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
+import { useWorkspace } from "@/components/shell/workspace-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -69,6 +72,9 @@ function detectMention(text: string, cursorPos: number): MentionMatch | null {
 }
 
 export default function ChatPage() {
+  const { openPalette, openNewRun } = useWorkspace();
+  const [queryItems, setQueryItems] = useQueryState("items", "");
+  const [queryItem, setQueryItem] = useQueryState("item", "");
   const [queryBotId, setQueryBotId] = useQueryState("bot", "");
   const [queryChatId, setQueryChatId] = useQueryState("id", "");
   const [inputMode, setInputMode] = React.useState<InputMode>("chat");
@@ -110,6 +116,22 @@ export default function ChatPage() {
     (signal) => api.items("needs_you", undefined, signal),
     10_000,
   );
+
+  // Deep links from global shell / command palette: /chat?items=approvals or /chat?item=<num>
+  React.useEffect(() => {
+    if (queryItems === "approvals") setItemTab("approvals");
+  }, [queryItems]);
+
+  React.useEffect(() => {
+    if (!queryItem || !allApprovalsSnap.value) return;
+    const target = allApprovalsSnap.value.items.find((it) => String(it.number) === queryItem || it.id === queryItem);
+    if (target) {
+      setItemTab("approvals");
+      setSelectedItemId(target.id);
+      setItemDialogOpen(true);
+      setQueryItem("");
+    }
+  }, [queryItem, allApprovalsSnap.value, setQueryItem]);
 
   const bots = botsSnap.value?.items ?? [];
   const chiefId = botsSnap.value?.chief_id ?? "";
@@ -192,6 +214,11 @@ export default function ChatPage() {
     const q = mention.query.toLowerCase();
     return bots.filter((b) => b.name.toLowerCase().includes(q) || b.title.toLowerCase().includes(q));
   }, [mention, bots]);
+
+  function handleItemTabChange(next: "bot" | "approvals") {
+    setItemTab(next);
+    if (next !== "approvals" && queryItems === "approvals") setQueryItems("");
+  }
 
   function selectBot(bot: BotInfo) {
     setQueryBotId(bot.id);
@@ -433,6 +460,25 @@ export default function ChatPage() {
             <RotateCcwIcon className={cn("size-3.5", resettingChat && "animate-spin")} />
             <span className="hidden xl:inline">{t("New segment")}</span>
           </Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Command Palette")} onClick={openPalette}>
+            <SearchIcon className="size-4" />
+          </Button>
+          {allApprovals.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setItemTab("approvals");
+                setQueryItems("approvals");
+              }}
+              className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            >
+              <ShieldCheckIcon className="size-3.5 text-amber-500" />
+              <span className="hidden sm:inline">{t("Approvals")}</span>
+              <span className="font-mono font-semibold">{allApprovals.length}</span>
+            </Button>
+          )}
           <LocaleSwitcher />
           <ThemeToggleButton />
         </div>
@@ -458,7 +504,7 @@ export default function ChatPage() {
             selectedItemId={selectedItemId}
             onSelectItem={selectItem}
             itemTab={itemTab}
-            onItemTabChange={setItemTab}
+            onItemTabChange={handleItemTabChange}
           />
         </aside>
 
@@ -683,7 +729,7 @@ export default function ChatPage() {
             selectedItemId={selectedItemId}
             onSelectItem={selectItem}
             itemTab={itemTab}
-            onItemTabChange={setItemTab}
+            onItemTabChange={handleItemTabChange}
           />
         </SheetContent>
       </Sheet>

@@ -1914,6 +1914,16 @@ async function handleApi(req, res, url) {
   }
 
   // --- runs ---
+  if (p === "/runs/stats" && method === "GET") {
+    const byStatus = {};
+    for (const r of runs) byStatus[r.status] = (byStatus[r.status] || 0) + 1;
+    return json(res, 200, {
+      total: runs.length,
+      by_status: byStatus,
+      tokens_used: runs.reduce((s, r) => s + (r.tokens_used || 0), 0),
+      verified_loot: 37,
+    });
+  }
   if (p === "/runs" && method === "GET") return json(res, 200, { items: runs });
   if (p === "/runs" && method === "POST") {
     const b = await readBody(req);

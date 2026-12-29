@@ -4,42 +4,71 @@ import * as React from "react";
 
 import { useRouter } from "next/navigation";
 
-import { AlertCircleIcon, Loader2Icon, RocketIcon } from "lucide-react";
+import { AlertCircleIcon, ChevronDownIcon, Loader2Icon, PlusIcon, RocketIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseListInput } from "@/lib/time";
 import {
   type CreateRunInput,
   type DefaultsSettings,
+  type EgressRule,
   isDelegatedRunResult,
   type LLMProfile,
   type Run,
 } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+interface KeyedDenyRule {
+  key: string;
+  rule: EgressRule;
+}
 
 export function NewRunSheet({
   open,
   onOpenChange,
-  profiles,
-  defaults,
+  profiles: profilesProp,
+  defaults: defaultsProp,
   onCreated,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  profiles: LLMProfile[];
+  profiles?: LLMProfile[];
   defaults?: DefaultsSettings;
   onCreated?: (run: Run) => void;
 }) {
   const router = useRouter();
+  const selfMeta = useSnapshot(
+    open && (profilesProp === undefined || defaultsProp === undefined) ? "new-run-sheet:self-meta" : null,
+    async (signal) => {
+      const [pr, st] = await Promise.all([
+        api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] as LLMProfile[] })),
+        api.settings(signal).catch(() => undefined),
+      ]);
+      return {
+        profiles: pr.profiles ?? pr.items ?? [],
+        defaults: st?.settings.defaults as DefaultsSettings | undefined,
+      };
+    },
+    0,
+  );
+  const profiles = profilesProp ?? selfMeta.value?.profiles ?? [];
+  const defaults = defaultsProp ?? selfMeta.value?.defaults;
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [denyRules, setDenyRules] = React.useState<KeyedDenyRule[]>([]);
+  const nextRuleKey = React.useRef(1);
   const [target, setTarget] = React.useState("");
   const [objective, setObjective] = React.useState("");
   const [scopeDomains, setScopeDomains] = React.useState("");
@@ -80,6 +109,8 @@ export function NewRunSheet({
     setMaxDurationSec(defaults ? String(defaults.max_duration_sec) : "");
     setSelectedProfileIds([]);
     setRotate(true);
+    setDenyRules([]);
+    setAdvancedOpen(false);
     setError("");
   }
 
@@ -113,6 +144,11 @@ export function NewRunSheet({
       input.rotate = rotate;
     }
 
+    const validDeny = denyRules
+      .map((r) => ({ kind: r.rule.kind, pattern: r.rule.pattern.trim() }))
+      .filter((r) => r.pattern.length > 0);
+    if (validDeny.length > 0) input.deny_rules = validDeny;
+
     setSubmitting(true);
     setError("");
     try {
@@ -128,6 +164,7 @@ export function NewRunSheet({
       onCreated?.(res);
       resetForm();
       onOpenChange(false);
+      router.push(`/runs/detail?id=${encodeURIComponent(res.id)}`);
     } catch (err) {
       const msg = (err as Error).message;
       setError(msg);
@@ -323,29 +360,93 @@ export function NewRunSheet({
               </div>
             )}
           </div>
+          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+            <CollapsibleTrigger asChild>
+              <Button type="button" variant="ghost" size="sm" className="w-full justify-between px-3 text-xs">
+                <span>{t("Advanced egress rules")}</span>
+                <ChevronDownIcon className={cn("size-3.5 transition-transform", advancedOpen && "rotate-180")} />
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-2">
+              <div className="grid gap-2 rounded-lg border p-3">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs">{t("Deny rules")}</Label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      setDenyRules((prev) => [
+                        ...prev,
+                        { key: String(nextRuleKey.current++), rule: { kind: "domain", pattern: "" } },
+                      ])
+                    }
+                  >
+                    <PlusIcon className="size-3" />
+                    {t("Add rule")}
+                  </Button>
+                </div>
+                {denyRules.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">{t("No deny rules — default policy applies.")}</p>
+                ) : (
+                  denyRules.map((row, idx) => (
+                    <div key={row.key} className="flex items-center gap-1.5">
+                      <Select
+                        value={row.rule.kind}
+                        onValueChange={(v) =>
+                          setDenyRules((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, rule: { ...r.rule, kind: v as EgressRule["kind"] } } : r,
+                            ),
+                          )
+                        }
+                      >
+                        <SelectTrigger className="h-8 w-24 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="domain">domain</SelectItem>
+                          <SelectItem value="cidr">cidr</SelectItem>
+                          <SelectItem value="url_prefix">url_prefix</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        value={row.rule.pattern}
+                        placeholder="ads.example.com"
+                        onChange={(e) =>
+                          setDenyRules((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, rule: { ...r.rule, pattern: e.target.value } } : r,
+                            ),
+                          )
+                        }
+                        className="h-8 flex-1 font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("Remove rule")}
+                        onClick={() => setDenyRules((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2Icon className="size-3.5" />
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         </form>
 
-        <SheetFooter className="border-t sm:flex-row sm:justify-between">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              onOpenChange(false);
-              router.push("/");
-            }}
-          >
-            {t("Full launch form")}
+        <SheetFooter className="flex-row items-center justify-end gap-2 border-t">
+          <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+            {t("Cancel")}
           </Button>
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
-              {t("Cancel")}
-            </Button>
-            <Button type="submit" form="new-run-sheet-form" disabled={submitting}>
-              {submitting ? <Loader2Icon className="animate-spin" /> : <RocketIcon />}
-              {submitting ? t("Starting…") : t("Start run")}
-            </Button>
-          </div>
+          <Button type="submit" form="new-run-sheet-form" disabled={submitting}>
+            {submitting ? <Loader2Icon className="animate-spin" /> : <RocketIcon />}
+            {submitting ? t("Starting…") : t("Start run")}
+          </Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>

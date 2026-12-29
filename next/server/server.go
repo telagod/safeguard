@@ -89,6 +89,7 @@ func New(s *Server) http.Handler {
 
 	// Runs
 	mux.HandleFunc("GET /api/runs", s.handleListRuns)
+	mux.HandleFunc("GET /api/runs/stats", s.handleRunStats)
 	mux.HandleFunc("POST /api/runs", s.handleCreateRun)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
@@ -415,6 +416,17 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- Runs (basic handlers; extended ones in handlers_runs.go) ---
+
+// handleRunStats serves unbounded aggregate KPIs for the dashboard (GET /api/runs
+// is capped at the latest 200 rows for list performance).
+func (s *Server) handleRunStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := s.Store.RunStats(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, stats)
+}
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.ListRuns(r.Context(), 200)

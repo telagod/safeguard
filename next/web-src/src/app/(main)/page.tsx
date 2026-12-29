@@ -7,97 +7,167 @@ import Link from "next/link";
 import {
   AlertTriangleIcon,
   ArrowRightIcon,
+  ArrowUpRightIcon,
+  BotIcon,
   ClockIcon,
   CoinsIcon,
   InfoIcon,
   LayersIcon,
+  MessageSquareIcon,
   PlayCircleIcon,
+  PlusIcon,
+  RefreshCwIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 
+import { botRoleBadgeClass, botRoleIcon, botRoleLabel } from "@/components/chat/bot-meta";
 import { ActivityFeed } from "@/components/home/activity-feed";
-import { AutonomyStatus } from "@/components/home/autonomy-status";
-import { RunLaunchCard } from "@/components/home/run-launch-card";
 import { PageHeader } from "@/components/shell/app-shell";
+import { useWorkspace } from "@/components/shell/workspace-provider";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { formatShortDateTime, formatTokens } from "@/lib/format";
+import { formatTokens } from "@/lib/format";
 import { formatRelativeTime } from "@/lib/time";
+import type { BotInfo } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-export default function HomePage() {
+function botStatusLabel(bot: BotInfo, thinking: boolean): string {
+  if (!bot.enabled) return t("Paused");
+  if (thinking) return t("Bot thinking");
+  return t("{count} active runs", { count: bot.active_runs });
+}
+
+function KpiCard({
+  label,
+  value,
+  hint,
+  icon: Icon,
+  accentClass,
+}: {
+  label: string;
+  value: React.ReactNode;
+  hint?: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accentClass?: string;
+}) {
+  return (
+    <Card size="sm" className="gap-2 py-4 shadow-none">
+      <CardContent className="px-4">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-muted-foreground text-xs font-medium">{label}</p>
+          <span
+            className={cn(
+              "text-muted-foreground/80 flex size-7 items-center justify-center rounded-md border",
+              accentClass,
+            )}
+          >
+            <Icon className="size-3.5" />
+          </span>
+        </div>
+        <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">{value}</p>
+        {hint && <p className="text-muted-foreground mt-0.5 truncate text-[11px]">{hint}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function OverviewPage() {
+  const { openNewRun, approvals, approvalsCount, openItem } = useWorkspace();
+
   const runsSnap = useSnapshot(
     "home:runs",
     async (signal) => {
       const [runsRes, queue] = await Promise.all([api.runs(signal), api.systemQueue(signal).catch(() => undefined)]);
       return { items: runsRes.items ?? [], queue };
     },
-    5_000,
+    8_000,
   );
+
+  const statsSnap = useSnapshot("home:run-stats", (signal) => api.runStats(signal), 15_000);
 
   const metaSnap = useSnapshot(
     "home:meta",
     async (signal) => {
-      const [health, profilesRes, settingsRes, botsRes] = await Promise.all([
+      const [health, botsRes, settingsRes] = await Promise.all([
         api.health(signal).catch(() => undefined),
-        api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
-        api.settings(signal).catch(() => undefined),
         api.bots(signal).catch(() => undefined),
+        api.settings(signal).catch(() => undefined),
       ]);
       return {
         health,
-        profiles: profilesRes.profiles ?? profilesRes.items ?? [],
-        defaults: settingsRes?.settings.defaults,
+        bots: botsRes?.items ?? ([] as BotInfo[]),
         autonomyMode: settingsRes?.settings.agents?.autonomy_mode ?? "full_auto",
-        bots: botsRes?.items ?? [],
       };
     },
-    10_000,
+    15_000,
   );
 
   const runs = runsSnap.value?.items ?? [];
   const queue = runsSnap.value?.queue;
   const health = metaSnap.value?.health;
+  const bots = metaSnap.value?.bots ?? [];
+  const stats = statsSnap.value;
 
-  const stats = React.useMemo(() => {
-    let running = 0;
-    let queued = 0;
-    let verified = 0;
-    let tokens = 0;
-    for (const r of runs) {
-      if (r.status === "running") running++;
-      else if (r.status === "queued") queued++;
-      verified += r.verified_count || 0;
-      tokens += r.tokens_used || 0;
-    }
-    return { running, queued, total: runs.length, verified, tokens };
-  }, [runs]);
+  const runningCount = stats ? (stats.by_status.running ?? 0) : runs.filter((r) => r.status === "running").length;
+  const queuedCount = queue?.queued ?? (stats ? (stats.by_status.queued ?? 0) : 0);
+  const totalRuns = stats ? stats.total : runs.length;
+  const verifiedCount = stats ? stats.verified_loot : runs.reduce((sum, r) => sum + (r.verified_count || 0), 0);
+  const tokensUsed = stats ? stats.tokens_used : runs.reduce((sum, r) => sum + (r.tokens_used || 0), 0);
 
-  const recentRuns = React.useMemo(() => {
-    return [...runs].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 6);
-  }, [runs]);
+  const recentRuns = React.useMemo(
+    () => [...runs].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 7),
+    [runs],
+  );
 
   const runnerUnavailable =
     Boolean(health?.runner_error) || (health?.runner !== undefined && health.runner.ok === false);
-  const queuedCount = queue?.queued ?? stats.queued;
 
   return (
     <div className="grid gap-5">
       <PageHeader
-        title={t("New run")}
-        description={t(
-          "Enter a target and objective to run automated reconnaissance, verification, and loot collection.",
-        )}
+        title={t("Overview")}
+        description={t("Live status across Bots, task runs, verified findings, and pending approvals.")}
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void runsSnap.refresh(true);
+                void statsSnap.refresh(true);
+                void metaSnap.refresh(true);
+              }}
+              disabled={runsSnap.refreshing}
+            >
+              <RefreshCwIcon className={cn(runsSnap.refreshing && "animate-spin")} />
+              {t("Refresh")}
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link prefetch={false} href="/chat">
+                <MessageSquareIcon />
+                {t("Chat")}
+              </Link>
+            </Button>
+            <Button type="button" size="sm" onClick={openNewRun}>
+              <PlusIcon />
+              {t("New run")}
+            </Button>
+          </>
+        }
       />
 
-      {/* Health & queue alerts */}
+      {/* Operational alerts */}
       {runnerUnavailable && (
         <Alert variant="destructive">
           <AlertTriangleIcon />
@@ -126,154 +196,292 @@ export default function HomePage() {
         </Alert>
       )}
 
-      {runsSnap.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{runsSnap.error.message}</AlertDescription>
-        </Alert>
+      {approvalsCount > 0 && (
+        <Card className="border-amber-500/40 bg-amber-500/[0.06] shadow-none">
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheckIcon className="size-4 text-amber-500" />
+                <CardTitle className="text-base">{t("Pending approvals")}</CardTitle>
+                <Badge className="bg-amber-500 text-white hover:bg-amber-500">{approvalsCount}</Badge>
+              </div>
+              <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
+                <Link prefetch={false} href="/chat?items=approvals">
+                  {t("Open approvals in Chat")}
+                  <ArrowUpRightIcon />
+                </Link>
+              </Button>
+            </div>
+            <CardDescription>
+              {t("Over-threshold actions and Bot proposals waiting for your decision.")}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            {approvals.slice(0, 4).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => openItem(item)}
+                className="bg-background hover:bg-muted/70 flex max-w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition-colors"
+              >
+                <span className="text-muted-foreground font-mono">#{item.number}</span>
+                <span className="truncate font-medium">{item.title}</span>
+                <ArrowRightIcon className="text-muted-foreground size-3 shrink-0" />
+              </button>
+            ))}
+            {approvals.length > 4 && (
+              <Button asChild variant="ghost" size="sm" className="h-9 text-xs">
+                <Link prefetch={false} href="/chat?items=approvals">
+                  {t("+{count} more", { count: approvals.length - 4 })}
+                </Link>
+              </Button>
+            )}
+          </CardContent>
+        </Card>
       )}
 
-      {/* Main launch form */}
-      <RunLaunchCard
-        profiles={metaSnap.value?.profiles ?? []}
-        defaults={metaSnap.value?.defaults}
-        onCreated={() => void runsSnap.refresh(true)}
-      />
-
-      {/* Stats strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Card size="sm">
-          <CardContent className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-muted-foreground text-xs">{t("Running")}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{stats.running}</p>
-            </div>
-            <PlayCircleIcon className="size-4 text-blue-500" aria-hidden="true" />
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardContent className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-muted-foreground text-xs">{t("Queued")}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{stats.queued}</p>
-            </div>
-            <ClockIcon className="size-4 text-amber-500" aria-hidden="true" />
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardContent className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-muted-foreground text-xs">{t("Total runs")}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{stats.total}</p>
-            </div>
-            <LayersIcon className="text-muted-foreground size-4" aria-hidden="true" />
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardContent className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-muted-foreground text-xs">{t("Verified findings")}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{stats.verified}</p>
-            </div>
-            <ShieldCheckIcon className="size-4 text-emerald-500" aria-hidden="true" />
-          </CardContent>
-        </Card>
-        <Card size="sm" className="col-span-2 lg:col-span-1">
-          <CardContent className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-muted-foreground text-xs">{t("Tokens used")}</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums">{formatTokens(stats.tokens)}</p>
-            </div>
-            <CoinsIcon className="text-muted-foreground size-4" aria-hidden="true" />
-          </CardContent>
-        </Card>
+      {/* KPI strip — global totals from /runs/stats (not capped to latest 200) */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <KpiCard
+          label={t("Running")}
+          value={statsSnap.value || runsSnap.value ? runningCount : "—"}
+          hint={t("Active task runs")}
+          icon={PlayCircleIcon}
+          accentClass="border-blue-500/20 bg-blue-500/5 text-blue-500"
+        />
+        <KpiCard
+          label={t("Queued")}
+          value={statsSnap.value || runsSnap.value ? queuedCount : "—"}
+          hint={t("Waiting for runner")}
+          icon={ClockIcon}
+          accentClass="border-amber-500/20 bg-amber-500/5 text-amber-500"
+        />
+        <KpiCard
+          label={t("Total runs")}
+          value={statsSnap.value || runsSnap.value ? totalRuns : "—"}
+          hint={t("All recorded runs")}
+          icon={LayersIcon}
+        />
+        <KpiCard
+          label={t("Verified findings")}
+          value={statsSnap.value || runsSnap.value ? verifiedCount : "—"}
+          hint={t("Verified across all runs")}
+          icon={ShieldCheckIcon}
+          accentClass="border-emerald-500/20 bg-emerald-500/5 text-emerald-500"
+        />
+        <KpiCard
+          label={t("Tokens used")}
+          value={statsSnap.value || runsSnap.value ? formatTokens(tokensUsed) : "—"}
+          hint={t("Cumulative LLM tokens")}
+          icon={CoinsIcon}
+        />
       </div>
 
-      {/* Autonomy mode status + real-time activity feed */}
-      <AutonomyStatus mode={metaSnap.value?.autonomyMode} bots={metaSnap.value?.bots ?? []} />
-      <ActivityFeed />
+      {/* Main 2-column dashboard */}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.75fr)_minmax(320px,1fr)]">
+        <div className="grid content-start gap-5">
+          <Card className="shadow-none">
+            <CardHeader>
+              <CardTitle className="text-base">{t("Recent runs")}</CardTitle>
+              <CardDescription>{t("Latest active and completed runs across all targets.")}</CardDescription>
+              <CardAction>
+                <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
+                  <Link prefetch={false} href="/runs">
+                    {t("View all")}
+                    <ArrowRightIcon />
+                  </Link>
+                </Button>
+              </CardAction>
+            </CardHeader>
+            <CardContent className="px-0 pb-0">
+              {!runsSnap.value && runsSnap.refreshing ? (
+                <div className="space-y-2 px-6 pb-6">
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                  <Skeleton className="h-11 w-full" />
+                </div>
+              ) : recentRuns.length === 0 ? (
+                <div className="px-6 pb-6">
+                  <Empty className="border py-10">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <PlayCircleIcon />
+                      </EmptyMedia>
+                      <EmptyTitle>{t("No runs yet")}</EmptyTitle>
+                      <EmptyDescription>{t("Launch a task or ask a Bot in Chat to get started.")}</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                      <Button type="button" size="sm" onClick={openNewRun}>
+                        <PlusIcon />
+                        {t("New run")}
+                      </Button>
+                    </EmptyContent>
+                  </Empty>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/30 hover:bg-muted/30">
+                        <TableHead className="pl-6">{t("Run")}</TableHead>
+                        <TableHead>{t("Status")}</TableHead>
+                        <TableHead className="hidden md:table-cell">{t("Origin")}</TableHead>
+                        <TableHead className="text-right">{t("Verified")}</TableHead>
+                        <TableHead className="hidden sm:table-cell text-right">{t("Tokens")}</TableHead>
+                        <TableHead className="pr-6 text-right">{t("Created")}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {recentRuns.map((run) => (
+                        <TableRow key={run.id}>
+                          <TableCell className="pl-6">
+                            <Link
+                              prefetch={false}
+                              href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
+                              className="hover:text-primary block max-w-56 truncate font-mono text-xs font-medium hover:underline sm:max-w-72 sm:text-sm"
+                            >
+                              {run.target}
+                            </Link>
+                            <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge
+                              domain="task"
+                              value={run.status}
+                              dot
+                              className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+                            />
+                          </TableCell>
+                          <TableCell className="hidden md:table-cell">
+                            <span className="text-muted-foreground text-xs">
+                              {run.origin === "operator" ? t("Owner") : t("Bot")}
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {run.verified_count > 0 ? (
+                              <span className="text-emerald-600 font-semibold dark:text-emerald-400">
+                                {run.verified_count}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">0</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="hidden sm:table-cell text-right font-mono text-xs tabular-nums">
+                            {formatTokens(run.tokens_used || 0)}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground pr-6 text-right text-xs">
+                            {formatRelativeTime(run.created_at)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
-      {/* Active & Recent runs */}
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("Recent runs")}</CardTitle>
-          <CardDescription>{t("Latest active and completed runs across all targets.")}</CardDescription>
-          <CardAction>
-            <Button asChild variant="outline" size="sm">
-              <Link prefetch={false} href="/runs">
-                {t("View all")}
-                <ArrowRightIcon className="size-3.5" aria-hidden="true" />
-              </Link>
-            </Button>
-          </CardAction>
-        </CardHeader>
-        <CardContent>
-          {!runsSnap.value && runsSnap.refreshing && (
-            <div className="grid gap-2.5">
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-            </div>
-          )}
-          {Boolean(runsSnap.value || !runsSnap.refreshing) && recentRuns.length === 0 && (
-            <Empty className="border py-10">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <PlayCircleIcon />
-                </EmptyMedia>
-                <EmptyTitle>{t("No runs yet")}</EmptyTitle>
-                <EmptyDescription>{t("Enter a target above to start your first automated run.")}</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          )}
-          {recentRuns.length > 0 && (
-            <div className="divide-y rounded-lg border">
-              {recentRuns.map((run) => (
-                <Link
-                  key={run.id}
-                  prefetch={false}
-                  href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
-                  className="hover:bg-muted/40 focus-visible:outline-ring flex flex-col gap-2 px-3.5 py-3 transition-colors focus-visible:outline-2 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge
-                        domain="task"
-                        value={run.status}
-                        dot
-                        className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
-                      />
-                      <span className="truncate font-mono text-sm font-medium">{run.target}</span>
-                      <span className="text-muted-foreground font-mono text-xs">#{run.run_seq}</span>
-                    </div>
-                    {run.objective && (
-                      <p className="text-muted-foreground truncate text-xs" title={run.objective}>
-                        {run.objective}
-                      </p>
-                    )}
-                  </div>
-                  <div className="text-muted-foreground flex shrink-0 flex-wrap items-center gap-2 text-xs">
-                    <span className="font-mono">{t("{count} rounds", { count: run.rounds })}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono">{formatTokens(run.tokens_used)}</span>
-                    {run.verified_count > 0 && (
-                      <Badge
-                        variant="outline"
-                        className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
+          <ActivityFeed />
+        </div>
+
+        {/* Right rail: autonomy + Bots */}
+        <div className="grid content-start gap-5">
+          <Card className="shadow-none" size="sm">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm font-medium">{t("Autonomy")}</CardTitle>
+              <CardAction>
+                <Badge variant={metaSnap.value?.autonomyMode === "full_auto" ? "default" : "secondary"}>
+                  {metaSnap.value?.autonomyMode === "full_auto" ? t("Full auto") : t("Supervised")}
+                </Badge>
+              </CardAction>
+            </CardHeader>
+            <CardContent className="text-muted-foreground space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span>{t("Bots online")}</span>
+                <span className="text-foreground font-medium tabular-nums">
+                  {bots.filter((b) => b.enabled).length} / {bots.length}
+                </span>
+              </div>
+              <Separator />
+              <p className="leading-relaxed">
+                {metaSnap.value?.autonomyMode === "full_auto"
+                  ? t("Bots launch and coordinate tasks immediately; actions stream live.")
+                  : t("High-risk actions pause for your approval before executing.")}
+              </p>
+              <div className="pt-1">
+                <Button asChild variant="outline" size="sm" className="w-full">
+                  <Link prefetch={false} href="/settings?tab=agents">
+                    {t("Bots & Scheduling")}
+                    <ArrowUpRightIcon />
+                  </Link>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="shadow-none">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <BotIcon className="size-4" />
+                {t("Bots")}
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {bots.length}
+                </Badge>
+              </CardTitle>
+              <CardAction>
+                <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
+                  <Link prefetch={false} href="/chat">
+                    {t("Open chat")}
+                    <ArrowRightIcon />
+                  </Link>
+                </Button>
+              </CardAction>
+            </CardHeader>
+            <CardContent>
+              {bots.length === 0 ? (
+                <p className="text-muted-foreground py-6 text-center text-xs">{t("No Bots configured yet.")}</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {bots.slice(0, 8).map((bot) => {
+                    const RoleIcon = botRoleIcon(bot.role_template);
+                    const thinking = bot.enabled && bot.state === "thinking";
+                    return (
+                      <Link
+                        key={bot.id}
+                        prefetch={false}
+                        href={`/chat?bot=${encodeURIComponent(bot.id)}`}
+                        className="hover:bg-muted/50 flex items-center gap-3 rounded-lg border border-transparent px-2.5 py-2 transition-colors hover:border-border"
                       >
-                        {t("{count} verified", { count: run.verified_count })}
-                      </Badge>
-                    )}
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono whitespace-nowrap" title={formatShortDateTime(run.created_at)}>
-                      {formatRelativeTime(run.created_at)}
-                    </span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                        <span className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-md">
+                          <RoleIcon className="size-4" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-medium">{bot.title}</span>
+                            {bot.needs_you_items > 0 && (
+                              <span
+                                className="size-2 shrink-0 rounded-full bg-amber-500"
+                                title={t("Pending approvals")}
+                              />
+                            )}
+                          </div>
+                          <p className="text-muted-foreground truncate text-[11px]">{botStatusLabel(bot, thinking)}</p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={cn("shrink-0 text-[10px]", botRoleBadgeClass(bot.role_template))}
+                        >
+                          {botRoleLabel(bot.role_template)}
+                        </Badge>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 }

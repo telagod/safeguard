@@ -55,6 +55,7 @@ import type {
   RunCard,
   RunEgressEvent,
   RunEvent,
+  RunStats,
   SandboxResponse,
   SchedulerInfo,
   SettingsResponse,
@@ -188,6 +189,7 @@ export const api = {
 
   // --- runs ---
   runs: (signal?: AbortSignal) => get<{ items: RunCard[] }>("/runs", signal),
+  runStats: (signal?: AbortSignal) => get<RunStats>("/runs/stats", signal),
   createRun: (input: CreateRunInput) => post<CreateRunResult>("/runs", input),
   run: (id: string, signal?: AbortSignal) =>
     get<{ run: Run; verified: Loot[]; excluded: Loot[] }>(`/runs/${encodeURIComponent(id)}`, signal),

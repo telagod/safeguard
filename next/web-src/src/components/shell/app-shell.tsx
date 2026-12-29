@@ -5,9 +5,21 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { KeyRound, Languages, LogOut, MenuIcon, Moon, Sun, UserRound } from "lucide-react";
+import { ChevronRight, KeyRound, LogOut, MenuIcon, Plus, Search, ShieldCheck, UserRound } from "lucide-react";
 
 import { ChangePasswordDialog } from "@/components/shell/change-password-dialog";
+import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
+import { useWorkspace } from "@/components/shell/workspace-provider";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,6 +29,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -31,19 +44,25 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
+  SidebarRail,
+  SidebarSeparator,
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { APP_CONFIG } from "@/config/app-config";
-import { LOCALES, locale, setLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import { signOut } from "@/lib/api-fetch";
 import { auth, bindSession, isCurrentSession } from "@/lib/auth";
 import { activeLink } from "@/lib/nav-links";
-import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { cn } from "@/lib/utils";
-import { mobilePrimaryItems, sidebarItems } from "@/navigation/sidebar-items";
-import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
+import {
+  mobilePrimaryItems,
+  navGroups,
+  SETTINGS_TAB_LABELS,
+  sectionLabels,
+  sidebarItems,
+} from "@/navigation/sidebar-items";
 
 function normalizePath(pathname: string) {
   try {
@@ -58,50 +77,22 @@ function isItemActive(path: string, url: string) {
   return path === url || path.startsWith(`${url}/`);
 }
 
-export function ThemeToggleButton() {
-  const resolved = usePreferencesStore((s) => s.resolvedThemeMode);
-  const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
-  const isDark = resolved === "dark";
-  const toggle = () => {
-    const next = isDark ? "light" : "dark";
-    setThemeMode(next);
-    void persistPreference("theme_mode", next);
-  };
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      onClick={toggle}
-      aria-label={isDark ? t("Light") : t("Dark")}
-      title={isDark ? t("Light") : t("Dark")}
-      className="text-muted-foreground hover:text-foreground size-7"
-    >
-      {isDark ? <Sun className="size-3.5" aria-hidden="true" /> : <Moon className="size-3.5" aria-hidden="true" />}
-    </Button>
-  );
+function readWindowSearch() {
+  return window.location.search;
 }
-
-export function LocaleSwitcher() {
-  const other = LOCALES.find((l) => l.code !== locale) ?? LOCALES[0];
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-sm"
-      onClick={() => setLocale(other.code)}
-      aria-label={t("Language")}
-      title={other.label}
-      className="text-muted-foreground hover:text-foreground size-7"
-    >
-      <Languages className="size-3.5" aria-hidden="true" />
-    </Button>
-  );
+function subscribeWindowSearch(cb: () => void) {
+  window.addEventListener("popstate", cb);
+  window.addEventListener("safeguard:navigation", cb);
+  return () => {
+    window.removeEventListener("popstate", cb);
+    window.removeEventListener("safeguard:navigation", cb);
+  };
 }
 
 function AppSidebar() {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
+  const { approvalsCount, openNewRun, openApprovals } = useWorkspace();
   const path = normalizePath(pathname);
   const [pwdOpen, setPwdOpen] = React.useState(false);
   const [user, setUser] = React.useState(() => auth.getCurrentUser());
@@ -114,62 +105,110 @@ function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   }, [isMobile, pathname, setOpenMobile]);
 
-  const active = activeLink(sidebarItems, path);
-
   return (
-    <Sidebar collapsible="icon">
-      <SidebarHeader>
+    <Sidebar collapsible="icon" variant="sidebar">
+      <SidebarHeader className="gap-3 pb-2">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild size="lg" className="font-semibold tracking-tight">
-              <Link prefetch={false} href="/" aria-label={APP_CONFIG.name}>
-                <picture>
+            <SidebarMenuButton asChild size="lg" tooltip={APP_CONFIG.name} className="h-11">
+              <Link prefetch={false} href="/" aria-label={APP_CONFIG.name} className="gap-2.5">
+                <picture className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
                   <source srcSet="/logo.webp" type="image/webp" />
-                  <img src="/logo.png" alt="" width={28} height={28} className="size-7" />
+                  <img src="/logo.png" alt="" width={24} height={24} className="size-6 object-contain" />
                 </picture>
-                <span className="truncate text-sm font-semibold tracking-tight">{APP_CONFIG.name}</span>
+                <span className="grid min-w-0 flex-1 text-left leading-tight">
+                  <span className="truncate text-sm font-semibold tracking-tight">{APP_CONFIG.name}</span>
+                  <span className="text-muted-foreground truncate text-[11px] font-normal">
+                    {t("Autonomous Console")}
+                  </span>
+                </span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
+        <div className="px-1 group-data-[collapsible=icon]:px-0">
+          <Button
+            type="button"
+            size="sm"
+            className="w-full justify-start gap-2 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:justify-center! group-data-[collapsible=icon]:p-0!"
+            onClick={openNewRun}
+            aria-label={t("New run")}
+          >
+            <Plus className="size-4 shrink-0" />
+            <span className="group-data-[collapsible=icon]:hidden">{t("New run")}</span>
+          </Button>
+        </div>
       </SidebarHeader>
+
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>{t("Workspace")}</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {sidebarItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = active?.id === item.id;
-                return (
-                  <SidebarMenuItem key={item.id}>
-                    <SidebarMenuButton asChild isActive={isActive} tooltip={item.title}>
-                      <Link
-                        prefetch={false}
-                        href={item.url}
-                        aria-current={isActive ? "page" : undefined}
-                        className="gap-2"
-                      >
-                        <Icon className="size-4" aria-hidden="true" />
-                        <span>{item.title}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                );
-              })}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {navGroups.map((group, idx) => (
+          <React.Fragment key={group.id}>
+            {idx > 0 && <SidebarSeparator />}
+            <SidebarGroup className="py-2">
+              <SidebarGroupLabel className="text-[11px] font-medium tracking-wide">{group.label}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = path === item.url || (item.url !== "/" && path.startsWith(`${item.url}/`));
+                    const showApprovalsBadge = item.id === "chat" && approvalsCount > 0;
+                    return (
+                      <SidebarMenuItem key={item.id}>
+                        <SidebarMenuButton asChild isActive={isActive} tooltip={item.title} className="h-9">
+                          <Link
+                            prefetch={false}
+                            href={showApprovalsBadge ? `/chat?items=approvals` : item.url}
+                            aria-current={isActive ? "page" : undefined}
+                            onClick={() => {
+                              if (showApprovalsBadge && isMobile) setOpenMobile(false);
+                            }}
+                            className="font-medium"
+                          >
+                            <Icon className="size-4" aria-hidden="true" />
+                            <span>{item.title}</span>
+                            {showApprovalsBadge && (
+                              <span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold text-amber-700 group-data-[collapsible=icon]:hidden dark:text-amber-400">
+                                {approvalsCount > 99 ? "99+" : approvalsCount}
+                              </span>
+                            )}
+                          </Link>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </React.Fragment>
+        ))}
       </SidebarContent>
-      <SidebarFooter>
+
+      <SidebarFooter className="gap-2">
+        {approvalsCount > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={openApprovals}
+            className="border-amber-500/30 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:justify-center! group-data-[collapsible=icon]:p-0!"
+          >
+            <ShieldCheck className="size-4 shrink-0 text-amber-500" />
+            <span className="flex-1 truncate text-left group-data-[collapsible=icon]:hidden">
+              {t("{count} pending approvals", { count: approvalsCount })}
+            </span>
+          </Button>
+        )}
+        <SidebarSeparator />
         <SidebarMenu>
           <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <SidebarMenuButton size="lg" tooltip={user?.username ?? "admin"}>
-                  <span className="bg-sidebar-accent text-sidebar-accent-foreground flex size-7 items-center justify-center rounded-md">
-                    <UserRound className="size-3.5" aria-hidden="true" />
-                  </span>
+                <SidebarMenuButton size="lg" tooltip={user?.username ?? "admin"} className="h-11">
+                  <Avatar className="size-7 rounded-md">
+                    <AvatarFallback className="bg-muted rounded-md">
+                      <UserRound className="size-3.5" aria-hidden="true" />
+                    </AvatarFallback>
+                  </Avatar>
                   <span className="grid min-w-0 text-left leading-tight">
                     <span className="truncate text-sm font-medium">{user?.username ?? "admin"}</span>
                     <span className="text-muted-foreground truncate text-xs">{t("Administrator")}</span>
@@ -183,6 +222,12 @@ function AppSidebar() {
                   <KeyRound className="size-4" aria-hidden="true" />
                   {t("Change password")}
                 </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link prefetch={false} href="/settings?tab=account">
+                    <UserRound className="size-4" aria-hidden="true" />
+                    {t("Account settings")}
+                  </Link>
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void signOut()}>
                   <LogOut className="size-4" aria-hidden="true" />
                   {t("Sign out")}
@@ -192,6 +237,7 @@ function AppSidebar() {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
+      <SidebarRail />
       <ChangePasswordDialog open={pwdOpen} onOpenChange={setPwdOpen} />
     </Sidebar>
   );
@@ -200,15 +246,23 @@ function AppSidebar() {
 function MobileBottomNav() {
   const pathname = usePathname();
   const { toggleSidebar, openMobile } = useSidebar();
+  const { approvalsCount, openNewRun } = useWorkspace();
   const path = normalizePath(pathname);
   const anyActive = mobilePrimaryItems.some((item) => isItemActive(path, item.url));
+
+  // 5-slot bar: Overview · Chat (badge) · New (+ action) · Runs · More
+  const overview = mobilePrimaryItems.find((i) => i.id === "overview");
+  const chat = mobilePrimaryItems.find((i) => i.id === "chat");
+  const runs = mobilePrimaryItems.find((i) => i.id === "runs");
+  const leftItems = [overview, chat].filter((x): x is NonNullable<typeof x> => Boolean(x));
+
   return (
     <nav
       aria-label={t("Primary navigation")}
-      className="bg-background/90 fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_-16px_rgb(0_0_0/0.35)] backdrop-blur-xl md:hidden"
+      className="bg-background/95 fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
     >
-      <div className="mx-auto grid h-14 max-w-md grid-cols-5 pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
-        {mobilePrimaryItems.map((item) => {
+      <div className="mx-auto grid h-14 max-w-md grid-cols-5">
+        {leftItems.map((item) => {
           const Icon = item.icon;
           const active = isItemActive(path, item.url);
           return (
@@ -218,50 +272,162 @@ function MobileBottomNav() {
               href={item.url}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "group active:bg-muted/60 relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
+                "relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
               <span
                 className={cn(
-                  "flex h-7 w-11 items-center justify-center rounded-full transition-colors",
-                  active ? "bg-primary/10" : "group-active:bg-muted",
+                  "relative flex h-7 w-11 items-center justify-center rounded-full transition-colors",
+                  active && "bg-primary/10",
                 )}
               >
                 <Icon className="size-[18px]" aria-hidden="true" />
+                {item.id === "chat" && approvalsCount > 0 && (
+                  <span className="absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
+                    {approvalsCount > 9 ? "9+" : approvalsCount}
+                  </span>
+                )}
               </span>
-              <span className={cn("max-w-full truncate", active && "font-semibold")}>{item.title}</span>
+              <span className="max-w-full truncate">{item.title}</span>
             </Link>
           );
         })}
+
+        <div className="flex flex-col items-center justify-center">
+          <button
+            type="button"
+            onClick={openNewRun}
+            aria-label={t("New run")}
+            className="bg-primary text-primary-foreground -mt-3 flex size-11 items-center justify-center rounded-full shadow-md transition-transform active:scale-95"
+          >
+            <Plus className="size-5" />
+          </button>
+        </div>
+
+        {runs &&
+          (() => {
+            const Icon = runs.icon;
+            const active = isItemActive(path, runs.url);
+            return (
+              <Link
+                prefetch={false}
+                href={runs.url}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium",
+                  active ? "text-primary" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span
+                  className={cn("flex h-7 w-11 items-center justify-center rounded-full", active && "bg-primary/10")}
+                >
+                  <Icon className="size-[18px]" aria-hidden="true" />
+                </span>
+                <span className="max-w-full truncate">{runs.title}</span>
+              </Link>
+            );
+          })()}
+
         <button
           type="button"
           onClick={toggleSidebar}
           aria-label={t("More")}
           aria-expanded={openMobile}
           className={cn(
-            "group active:bg-muted/60 relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
+            "flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
             !anyActive || openMobile ? "text-primary" : "text-muted-foreground hover:text-foreground",
           )}
         >
           <span
             className={cn(
-              "flex h-7 w-11 items-center justify-center rounded-full transition-colors",
-              !anyActive || openMobile ? "bg-primary/10" : "group-active:bg-muted",
+              "flex h-7 w-11 items-center justify-center rounded-full",
+              (!anyActive || openMobile) && "bg-primary/10",
             )}
           >
             <MenuIcon className="size-[18px]" aria-hidden="true" />
           </span>
-          <span className={cn("max-w-full truncate", (!anyActive || openMobile) && "font-semibold")}>{t("More")}</span>
+          <span className="max-w-full truncate">{t("More")}</span>
         </button>
       </div>
     </nav>
   );
 }
 
+interface Crumb {
+  label: string;
+  href?: string;
+}
+
+function AppHeaderBreadcrumbs({ path }: { path: string }) {
+  const search = React.useSyncExternalStore(subscribeWindowSearch, readWindowSearch, () => "");
+
+  const params = new URLSearchParams(search);
+  const crumbs: Crumb[] = [];
+  const active = activeLink(sidebarItems, path);
+
+  if (path === "/") {
+    crumbs.push({ label: t("Overview") });
+  } else if (path.startsWith("/runs/detail")) {
+    const runId = params.get("id");
+    crumbs.push({ label: t("Runs"), href: "/runs" });
+    crumbs.push({ label: runId ? `#${runId}` : t("Run details") });
+  } else if (active) {
+    crumbs.push({ label: sectionLabels[active.url] ?? active.title });
+    if (path === "/settings") {
+      const st = params.get("tab") || "overview";
+      if (st !== "overview" && SETTINGS_TAB_LABELS[st]) {
+        crumbs.push({ label: SETTINGS_TAB_LABELS[st] });
+      }
+    }
+    if (path === "/system") {
+      const st = params.get("tab");
+      const map: Record<string, string> = {
+        sandbox: t("Runner & sandbox"),
+        queue: t("Scheduler & queue"),
+        audit: t("Audit log"),
+      };
+      if (st && map[st]) crumbs.push({ label: map[st] });
+    }
+  } else {
+    crumbs.push({ label: APP_CONFIG.name });
+  }
+
+  return (
+    <Breadcrumb>
+      <BreadcrumbList className="flex-nowrap gap-1 sm:gap-1.5">
+        {crumbs.map((c, i) => {
+          const last = i === crumbs.length - 1;
+          return (
+            <React.Fragment key={c.href ?? c.label}>
+              {i > 0 && (
+                <BreadcrumbSeparator>
+                  <ChevronRight className="size-3.5" />
+                </BreadcrumbSeparator>
+              )}
+              <BreadcrumbItem className="min-w-0">
+                {last || !c.href ? (
+                  <BreadcrumbPage className="max-w-40 truncate font-medium sm:max-w-64">{c.label}</BreadcrumbPage>
+                ) : (
+                  <BreadcrumbLink asChild>
+                    <Link prefetch={false} href={c.href} className="text-muted-foreground hover:text-foreground">
+                      {c.label}
+                    </Link>
+                  </BreadcrumbLink>
+                )}
+              </BreadcrumbItem>
+            </React.Fragment>
+          );
+        })}
+      </BreadcrumbList>
+    </Breadcrumb>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [authed, setAuthed] = React.useState(false);
+  const { approvalsCount, openPalette, openApprovals } = useWorkspace();
 
   React.useEffect(() => {
     const token = auth.getToken();
@@ -290,51 +456,90 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (!authed) return null;
 
   const path = normalizePath(pathname);
-  const isFullBleed = path.startsWith("/runs/detail") || path.startsWith("/chat");
+  const isFullBleed = path.startsWith("/chat") || path.startsWith("/runs/detail");
 
   return (
     <SidebarProvider
       className="has-data-[viewport-lock=true]:h-dvh has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden"
-      style={{ "--sidebar-width": "14.5rem" } as React.CSSProperties}
+      style={{ "--sidebar-width": "15rem" } as React.CSSProperties}
     >
       <AppSidebar />
       <SidebarInset
         className={cn(
+          "bg-background min-w-0 overflow-x-hidden",
           "[html[data-content-layout=centered]_&>*]:mx-auto",
           "[html[data-content-layout=centered]_&>*]:w-full",
           "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-          "min-w-0 overflow-x-hidden",
         )}
       >
         {isFullBleed ? (
           <div className="min-h-0 min-w-0 flex-1">{children}</div>
         ) : (
           <>
-            <header
-              className={cn(
-                "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",
-                "[html[data-navbar-style=sticky]_&]:bg-background/50 [html[data-navbar-style=sticky]_&]:sticky [html[data-navbar-style=sticky]_&]:top-0 [html[data-navbar-style=sticky]_&]:z-50 [html[data-navbar-style=sticky]_&]:overflow-hidden [html[data-navbar-style=sticky]_&]:rounded-t-[inherit] [html[data-navbar-style=sticky]_&]:backdrop-blur-md",
-              )}
-            >
-              <div className="flex w-full min-w-0 items-center justify-between gap-1 px-3 sm:gap-2 sm:px-4 lg:px-6">
-                <div className="flex min-w-0 items-center gap-1 lg:gap-2">
-                  <SidebarTrigger className="-ml-1" />
-                  <Separator
-                    orientation="vertical"
-                    className="mx-1 data-[orientation=vertical]:h-4 data-[orientation=vertical]:self-center sm:mx-2"
-                  />
-                  <span className="text-muted-foreground truncate text-sm font-medium">
-                    {activeLink(sidebarItems, path)?.title ?? APP_CONFIG.name}
-                  </span>
+            <header className="bg-background/80 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex h-12 shrink-0 items-center border-b backdrop-blur-md transition-[width,height] ease-linear">
+              <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-4 lg:px-6">
+                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                  <SidebarTrigger className="-ml-1 shrink-0" />
+                  <Separator orientation="vertical" className="mx-0.5 h-4 data-[orientation=vertical]:h-4" />
+                  <AppHeaderBreadcrumbs path={path} />
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+
+                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={openPalette}
+                    className="text-muted-foreground hidden h-8 w-56 justify-start gap-2 px-2.5 font-normal shadow-none lg:flex xl:w-64"
+                  >
+                    <Search className="size-3.5" />
+                    <span className="flex-1 truncate text-left text-xs">{t("Search or jump to…")}</span>
+                    <Kbd className="pointer-events-none">⌘K</Kbd>
+                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={openPalette}
+                        aria-label={t("Command Palette")}
+                        className="lg:hidden"
+                      >
+                        <Search className="size-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("Command Palette")}</TooltipContent>
+                  </Tooltip>
+
+                  {approvalsCount > 0 && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={openApprovals}
+                          className="h-8 gap-1.5 border-amber-500/30 bg-amber-500/10 px-2 text-xs text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                        >
+                          <ShieldCheck className="size-3.5 text-amber-500" />
+                          <span className="hidden sm:inline">{t("Approvals")}</span>
+                          <Badge className="h-4 min-w-4 bg-amber-500 px-1 font-mono text-[10px] text-white hover:bg-amber-500">
+                            {approvalsCount > 99 ? "99+" : approvalsCount}
+                          </Badge>
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{t("Review pending approvals")}</TooltipContent>
+                    </Tooltip>
+                  )}
+
                   <LocaleSwitcher />
                   <ThemeToggleButton />
                 </div>
               </div>
             </header>
-            <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:p-6 md:pb-6">
-              {children}
+            <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:p-5 md:p-6 md:pb-6">
+              <div className="mx-auto w-full max-w-[1600px]">{children}</div>
             </div>
           </>
         )}
@@ -354,10 +559,10 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        {description && <p className="text-muted-foreground mt-1 text-sm">{description}</p>}
+    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0 space-y-1">
+        <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
+        {description && <p className="text-muted-foreground max-w-3xl text-sm">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>

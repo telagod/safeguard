@@ -14,6 +14,7 @@ import {
   GlobeIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  SearchIcon,
   ShieldBanIcon,
   SquareIcon,
 } from "lucide-react";
@@ -33,7 +34,8 @@ import {
   ModelChainDialog,
   SteerRunDialog,
 } from "@/components/runs/run-action-dialogs";
-import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/app-shell";
+import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
+import { useWorkspace } from "@/components/shell/workspace-provider";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +59,7 @@ import { cn } from "@/lib/utils";
 const DETAIL_TABS = ["overview", "stream", "loot", "egress", "usage", "report"] as const;
 
 export default function RunDetailPage() {
+  const { openPalette } = useWorkspace();
   const router = useRouter();
   const [runId] = useQueryState("id", "");
   const [tab, setTab] = useQueryState("tab", "overview", DETAIL_TABS);
@@ -184,6 +187,9 @@ export default function RunDetailPage() {
             }}
           >
             <RefreshCwIcon className={cn("size-3.5", detailSnap.refreshing && "animate-spin")} />
+          </Button>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Command Palette")} onClick={openPalette}>
+            <SearchIcon className="size-4" />
           </Button>
           <LocaleSwitcher />
           <ThemeToggleButton />
@@ -348,9 +354,7 @@ export default function RunDetailPage() {
                 <CardContent className="grid gap-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-muted-foreground">{t("Tokens")}</span>
-                    <span className="font-mono font-medium">
-                      {formatTokens(run.tokens_used)}
-                    </span>
+                    <span className="font-mono font-medium">{formatTokens(run.tokens_used)}</span>
                   </div>
                   <Progress value={tokensProgress} className="h-1.5" />
                 </CardContent>

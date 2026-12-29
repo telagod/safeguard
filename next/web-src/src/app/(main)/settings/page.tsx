@@ -4,6 +4,7 @@ import type * as React from "react";
 
 import {
   ActivityIcon,
+  BellIcon,
   BotIcon,
   GlobeIcon,
   LayoutDashboardIcon,
@@ -18,6 +19,7 @@ import { AgentsSection } from "@/components/settings/agents-section";
 import { AutomationSection } from "@/components/settings/automation-section";
 import { IntelSection } from "@/components/settings/intel-section";
 import { NetworkSection } from "@/components/settings/network-section";
+import { NotificationsSection } from "@/components/settings/notifications-section";
 import { OverviewSection } from "@/components/settings/overview-section";
 import { TrafficSection } from "@/components/settings/traffic-section";
 import { PageHeader } from "@/components/shell/app-shell";
@@ -30,7 +32,16 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-const SETTINGS_TABS = ["overview", "agents", "network", "traffic", "intel", "automation", "account"] as const;
+const SETTINGS_TABS = [
+  "overview",
+  "agents",
+  "network",
+  "traffic",
+  "intel",
+  "automation",
+  "notifications",
+  "account",
+] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export default function SettingsPage() {
@@ -43,11 +54,12 @@ export default function SettingsPage() {
     { id: "traffic", label: t("Traffic & forensics"), icon: ActivityIcon },
     { id: "intel", label: t("External intelligence"), icon: RadarIcon },
     { id: "automation", label: t("Automation & scaling"), icon: SlidersHorizontalIcon },
+    { id: "notifications", label: t("Notifications"), icon: BellIcon },
     { id: "account", label: t("Account"), icon: UserRoundIcon },
   ];
 
   const mainSnap = useSnapshot(
-    "settings:main",
+    tab === "notifications" ? null : "settings:main",
     async (signal) => {
       const [settingsRes, me, sandbox, proxyPool, queue, profilesRes] = await Promise.all([
         api.settings(signal),
@@ -88,21 +100,23 @@ export default function SettingsPage() {
       <PageHeader
         title={t("Settings")}
         description={t(
-          "Configure egress routing, external intelligence, retention, autoscaling, and account security.",
+          "Configure notification channels, egress routing, external intelligence, retention, and account security.",
         )}
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              void mainSnap.refresh(true);
-              if (tab === "traffic") void auditSnap.refresh(true);
-            }}
-          >
-            <RefreshCwIcon className={mainSnap.refreshing ? "animate-spin" : undefined} />
-            {t("Refresh")}
-          </Button>
+          tab !== "notifications" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void mainSnap.refresh(true);
+                if (tab === "traffic") void auditSnap.refresh(true);
+              }}
+            >
+              <RefreshCwIcon className={mainSnap.refreshing ? "animate-spin" : undefined} />
+              {t("Refresh")}
+            </Button>
+          )
         }
       />
 
@@ -142,12 +156,14 @@ export default function SettingsPage() {
 
         {/* Active section content */}
         <div className="min-w-0">
-          {!data ? (
+          {tab === "notifications" && <NotificationsSection />}
+          {tab !== "notifications" && !data && (
             <div className="grid gap-4">
               <Skeleton className="h-44 w-full rounded-xl" />
               <Skeleton className="h-44 w-full rounded-xl" />
             </div>
-          ) : (
+          )}
+          {tab !== "notifications" && data && (
             <>
               {tab === "overview" && (
                 <OverviewSection

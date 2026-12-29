@@ -18,7 +18,3 @@ export function readQuery(search: string, key: string, fallback: string, allowed
   const value = new URLSearchParams(search).get(key);
   return value !== null && (!allowed || allowed.includes(value)) ? value : fallback;
 }
-
-export function findingReturnHref(task: string | null) {
-  return task ? `/function/tasks/detail?id=${encodeURIComponent(task)}&tab=findings` : "/function/findings";
-}

@@ -630,6 +630,35 @@ func (s *Store) CountRunsByStatus(ctx context.Context) (map[string]int64, error)
 	return out, rows.Err()
 }
 
+// RunStats summarizes all runs in v2_runs without pagination limits, so the
+// dashboard KPI cards reflect global totals rather than the latest 200 runs.
+type RunStats struct {
+	Total        int64            `json:"total"`
+	ByStatus     map[string]int64 `json:"by_status"`
+	TokensUsed   int64            `json:"tokens_used"`
+	VerifiedLoot int64            `json:"verified_loot"`
+}
+
+// RunStats returns global run status counts, token usage, and verified findings.
+func (s *Store) RunStats(ctx context.Context) (*RunStats, error) {
+	byStatus, err := s.CountRunsByStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &RunStats{ByStatus: byStatus}
+	for _, n := range byStatus {
+		out.Total += n
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(sum(tokens_used), 0) FROM v2_runs`).Scan(&out.TokensUsed); err != nil {
+		return nil, err
+	}
+	out.VerifiedLoot, err = s.CountVerifiedLoot(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CountLootVerified counts verified loot across all runs (optionally per run).
 func (s *Store) CountVerifiedLoot(ctx context.Context, runID string) (int64, error) {
 	var n int64

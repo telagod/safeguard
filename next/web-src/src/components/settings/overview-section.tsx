@@ -265,7 +265,7 @@ export function OverviewSection({
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link prefetch={false} href="/notify">
+            <Link prefetch={false} href="/settings?tab=notifications">
               <BellIcon className="size-3.5" aria-hidden="true" />
               {t("Notifications")}
               <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />

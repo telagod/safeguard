@@ -204,6 +204,13 @@ export interface RunCard extends Run {
   verified_count: number;
 }
 
+export interface RunStats {
+  total: number;
+  by_status: Record<string, number>;
+  tokens_used: number;
+  verified_loot: number;
+}
+
 export interface DelegatedRunResult {
   delegated: true;
   wakeup_id: number;
