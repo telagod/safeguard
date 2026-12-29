@@ -15,19 +15,8 @@ import (
 // startPlatformBridge configures ExtraHelpers and starts the broker goroutine.
 func (m *Manager) startPlatformBridge(ctx context.Context, r *store.Run, workDir string) string {
 	b := platformtools.New(m.store)
-	bridgeDir := filepath.Join(workDir, ".platform-bridge")
-	// Bridge dir must live INSIDE workDir (mounted into sandbox); chmod 0777 for uid 10001 access.
-	_ = os.MkdirAll(filepath.Join(bridgeDir, "req"), 0o777)
-	_ = os.MkdirAll(filepath.Join(bridgeDir, "res"), 0o777)
-	_ = os.Chmod(bridgeDir, 0o1777)
-	_ = os.Chmod(filepath.Join(bridgeDir, "req"), 0o1777)
-	_ = os.Chmod(filepath.Join(bridgeDir, "res"), 0o1777)
-	_ = os.Chmod(bridgeDir, 0o777)
-	_ = os.Chmod(filepath.Join(bridgeDir, "req"), 0o777)
-	_ = os.Chmod(filepath.Join(bridgeDir, "res"), 0o777)
-	_ = os.MkdirAll(filepath.Join(bridgeDir, "res"), 0o777)
-	go m.runPlatformBroker(ctx, r, bridgeDir, b)
-	return bridgeDir
+	go m.runPlatformBroker(ctx, r, workDir, b)
+	return filepath.Join(workDir, ".platform-bridge")
 }
 
 type bridgeRequest struct {
@@ -48,9 +37,14 @@ type bridgeRequest struct {
 	Type   string                     `json:"type"`
 }
 
-func (m *Manager) runPlatformBroker(ctx context.Context, r *store.Run, bridgeDir string, b *platformtools.Service) {
+func (m *Manager) runPlatformBroker(ctx context.Context, r *store.Run, workDir string, b *platformtools.Service) {
+	bridgeDir := filepath.Join(workDir, ".platform-bridge")
 	reqDir := filepath.Join(bridgeDir, "req")
 	resDir := filepath.Join(bridgeDir, "res")
+	_ = os.MkdirAll(reqDir, 0o1777)
+	_ = os.MkdirAll(resDir, 0o1777)
+	_ = os.Chmod(reqDir, 0o1777)
+	_ = os.Chmod(resDir, 0o1777)
 	// Keep broker alive for the whole run (no 30-min cap like OSINT quota) until run ctx ends.
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
@@ -133,7 +127,9 @@ func (m *Manager) runPlatformBroker(ctx context.Context, r *store.Run, bridgeDir
 			cancel()
 			out, _ := json.Marshal(resp)
 			tmp := filepath.Join(resDir, id+".json.tmp")
-			if os.WriteFile(tmp, out, 0o666) == nil {
+			_ = os.MkdirAll(resDir, 0o1777)
+			if err := os.WriteFile(tmp, out, 0o666); err == nil {
+				_ = os.Chmod(tmp, 0o666)
 				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
 			}
 		}
