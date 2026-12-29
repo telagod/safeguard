@@ -87,6 +87,7 @@ services:
       - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
       - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
       - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/skills-library:${NEXT_HOST_DATA:-/opt/safeguard-next/data}/skills-library
     networks:
       - next-app-net
       - next-runner-net
