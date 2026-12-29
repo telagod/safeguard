@@ -864,7 +864,19 @@ func (rt *BotRuntime) countGlobalLiveRuns(ctx context.Context) (int, error) {
 
 func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turnID string) (*kernelTool.Registry, error) {
 	reg := kernelTool.NewRegistry()
-	if err := registerAll(reg, rt.svc.buildReadTools()); err != nil {
+	readTools := rt.svc.buildReadTools()
+	// Cross-bot knowledge retrieval is a settings toggle: drop the tool entirely
+	// when the owner turned it off so the model cannot call an unavailable path.
+	if !rt.svc.mgr.Settings().Current(ctx).Agents.KnowledgeRetrieval {
+		filtered := readTools[:0]
+		for _, t := range readTools {
+			if t.Name != "search_knowledge" {
+				filtered = append(filtered, t)
+			}
+		}
+		readTools = filtered
+	}
+	if err := registerAll(reg, readTools); err != nil {
 		return nil, err
 	}
 	// Additional bot-aware read tools: list bots.

@@ -120,6 +120,20 @@ type Agents struct {
 	// AutonomyMode: "full_auto" (default — bots act immediately, all actions published to the activity feed)
 	// or "supervised" (manual approval cards for over-threshold actions).
 	AutonomyMode string `json:"autonomy_mode"`
+	// PatrolMinutes is the cadence of the stale-item patrol loop (0 = default 5).
+	PatrolMinutes int `json:"patrol_minutes"`
+	// PatrolStaleMinutes is how long an open item may sit without activity before
+	// the patrol wakes its owner bot (0 = default 30).
+	PatrolStaleMinutes int `json:"patrol_stale_minutes"`
+	// PatrolBackoffMinutes doubles per consecutive patrol wake for the same item,
+	// capped at PatrolBackoffCapMinutes (0 = defaults 60 / 480).
+	PatrolBackoffMinutes    int `json:"patrol_backoff_minutes"`
+	PatrolBackoffCapMinutes int `json:"patrol_backoff_cap_minutes"`
+	// KnowledgeRetrieval enables cross-bot knowledge search for agent turns.
+	KnowledgeRetrieval bool `json:"knowledge_retrieval"`
+	// AutoModelSelect picks each bot's model profile from historical per-profile
+	// success rate / latency instead of the static default (0 = off).
+	AutoModelSelect bool `json:"auto_model_select"`
 }
 
 // Settings is the full settings document (secrets included, server-side only).
@@ -153,6 +167,11 @@ func Default() Settings {
 			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
 			SupervisorAutoReply: true,
 			BotMaxSteps:         40, BotTurnTimeoutSec: 900,
+			PatrolMinutes:           5,
+			PatrolStaleMinutes:      30,
+			PatrolBackoffMinutes:    60,
+			PatrolBackoffCapMinutes: 480,
+			KnowledgeRetrieval:      true,
 		},
 	}
 }
@@ -345,6 +364,18 @@ func withDefaults(s Settings) Settings {
 	}
 	if s.Autoscale.PressureDiskHigh <= 0 {
 		s.Autoscale.PressureDiskHigh = d.Autoscale.PressureDiskHigh
+	}
+	if s.Agents.PatrolMinutes <= 0 {
+		s.Agents.PatrolMinutes = d.Agents.PatrolMinutes
+	}
+	if s.Agents.PatrolStaleMinutes <= 0 {
+		s.Agents.PatrolStaleMinutes = d.Agents.PatrolStaleMinutes
+	}
+	if s.Agents.PatrolBackoffMinutes <= 0 {
+		s.Agents.PatrolBackoffMinutes = d.Agents.PatrolBackoffMinutes
+	}
+	if s.Agents.PatrolBackoffCapMinutes <= 0 {
+		s.Agents.PatrolBackoffCapMinutes = d.Agents.PatrolBackoffCapMinutes
 	}
 	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 && s.Retention.RunDays == 0 {
 		s.Retention = d.Retention

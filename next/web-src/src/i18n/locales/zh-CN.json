@@ -5036,5 +5036,15 @@
   "Bot turn timeout must be between 30 and 86400 seconds": "Bot 单轮超时必须在 30 到 86400 秒之间",
   "Target host lease": "目标主机租约",
   "Run only one task per target host at a time (prevents WAF bans and baseline pollution).": "同一目标主机同一时刻只运行一个任务（防止 WAF 封禁与基线互相污染）。",
-  "Finished runs & task files (days)": "已完成任务与任务文件（天）"
+  "Finished runs & task files (days)": "已完成任务与任务文件（天）",
+  "Patrol interval must be between 1 and 1440 minutes": "巡检间隔必须在 1 到 1440 分钟之间",
+  "Patrol stale threshold must be between 5 and 43200 minutes": "巡检闲置阈值必须在 5 到 43200 分钟之间",
+  "Stale-item patrol interval (minutes)": "滞留目标巡检间隔（分钟）",
+  "1–1440 minutes": "1–1440 分钟",
+  "Patrol idle threshold (minutes)": "巡检闲置阈值（分钟）",
+  "5–43200 minutes without activity": "5–43200 分钟无活动",
+  "Cross-bot knowledge retrieval": "跨 Bot 知识检索",
+  "Let Bots search every Bot's long-term memory and merged findings before re-investigating.": "允许 Bot 在重复调查前检索其他 Bot 的长期记忆与已合并发现。",
+  "Auto-select model by history": "按历史表现自动选模型",
+  "Pick the best-performing model profile from each Bot's call history instead of the static default.": "根据每个 Bot 的调用历史挑选最佳模型档，而非静态默认档。"
 }

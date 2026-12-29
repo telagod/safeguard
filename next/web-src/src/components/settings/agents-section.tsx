@@ -28,6 +28,12 @@ const DEFAULT_AGENTS: AgentsSettings = {
   soul_overrides: "",
   bot_max_steps: 40,
   bot_turn_timeout_sec: 900,
+  patrol_minutes: 5,
+  patrol_stale_minutes: 30,
+  patrol_backoff_minutes: 60,
+  patrol_backoff_cap_minutes: 480,
+  knowledge_retrieval: true,
+  auto_model_select: false,
 };
 
 export function AgentsSection({
@@ -48,6 +54,10 @@ export function AgentsSection({
   const [maxConc, setMaxConc] = React.useState(String(initial.auto_approve_max_concurrent_runs));
   const [botMaxSteps, setBotMaxSteps] = React.useState(String(initial.bot_max_steps));
   const [botTurnTimeout, setBotTurnTimeout] = React.useState(String(initial.bot_turn_timeout_sec));
+  const [patrolMinutes, setPatrolMinutes] = React.useState(String(initial.patrol_minutes));
+  const [patrolStale, setPatrolStale] = React.useState(String(initial.patrol_stale_minutes));
+  const [knowledgeRetrieval, setKnowledgeRetrieval] = React.useState(initial.knowledge_retrieval);
+  const [autoModelSelect, setAutoModelSelect] = React.useState(initial.auto_model_select);
   const [autoReply, setAutoReply] = React.useState(initial.supervisor_auto_reply);
   const [soulOverrides, setSoulOverrides] = React.useState(initial.soul_overrides);
   const [saving, setSaving] = React.useState(false);
@@ -67,6 +77,10 @@ export function AgentsSection({
     setMaxConc(String(cur.auto_approve_max_concurrent_runs));
     setBotMaxSteps(String(cur.bot_max_steps));
     setBotTurnTimeout(String(cur.bot_turn_timeout_sec));
+    setPatrolMinutes(String(cur.patrol_minutes));
+    setPatrolStale(String(cur.patrol_stale_minutes));
+    setKnowledgeRetrieval(cur.knowledge_retrieval);
+    setAutoModelSelect(cur.auto_model_select);
     setAutoReply(cur.supervisor_auto_reply);
     setSoulOverrides(cur.soul_overrides);
   }, [agents]);
@@ -89,6 +103,16 @@ export function AgentsSection({
       setError(t("Bot turn timeout must be between 30 and 86400 seconds"));
       return;
     }
+    const patrol = Math.trunc(Number(patrolMinutes));
+    const stale = Math.trunc(Number(patrolStale));
+    if (!Number.isFinite(patrol) || patrol < 1 || patrol > 1440) {
+      setError(t("Patrol interval must be between 1 and 1440 minutes"));
+      return;
+    }
+    if (!Number.isFinite(stale) || stale < 5 || stale > 43200) {
+      setError(t("Patrol stale threshold must be between 5 and 43200 minutes"));
+      return;
+    }
 
     setSaving(true);
     setError("");
@@ -105,8 +129,12 @@ export function AgentsSection({
           soul_overrides: soulOverrides,
           bot_max_steps: steps,
           bot_turn_timeout_sec: turnTimeout,
+          patrol_minutes: patrol,
+          patrol_stale_minutes: stale,
+          knowledge_retrieval: knowledgeRetrieval,
+          auto_model_select: autoModelSelect,
         },
-      });
+      } as unknown as Record<string, unknown>);
       toast.success(t("Bot & scheduling settings saved"));
       await onSaved();
     } catch (err) {
@@ -294,6 +322,72 @@ export function AgentsSection({
                   onChange={(e) => setBotTurnTimeout(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("30–86400s per Bot turn")}</p>
+              </div>
+            </div>
+
+            {/* Phase 2: patrol + knowledge + auto model selection */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-patrol-minutes">{t("Stale-item patrol interval (minutes)")}</Label>
+                <Input
+                  id="agents-patrol-minutes"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={patrolMinutes}
+                  disabled={saving}
+                  onChange={(e) => setPatrolMinutes(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("1–1440 minutes")}</p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-patrol-stale">{t("Patrol idle threshold (minutes)")}</Label>
+                <Input
+                  id="agents-patrol-stale"
+                  type="number"
+                  min={5}
+                  max={43200}
+                  value={patrolStale}
+                  disabled={saving}
+                  onChange={(e) => setPatrolStale(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("5–43200 minutes without activity")}</p>
+              </div>
+            </div>
+
+            <div className="grid gap-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                <div className="grid gap-0.5">
+                  <Label htmlFor="agents-knowledge" className="cursor-pointer text-sm">
+                    {t("Cross-bot knowledge retrieval")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t("Let Bots search every Bot's long-term memory and merged findings before re-investigating.")}
+                  </p>
+                </div>
+                <Switch
+                  id="agents-knowledge"
+                  checked={knowledgeRetrieval}
+                  disabled={saving}
+                  onCheckedChange={setKnowledgeRetrieval}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                <div className="grid gap-0.5">
+                  <Label htmlFor="agents-auto-model" className="cursor-pointer text-sm">
+                    {t("Auto-select model by history")}
+                  </Label>
+                  <p className="text-muted-foreground text-xs">
+                    {t("Pick the best-performing model profile from each Bot's call history instead of the static default.")}
+                  </p>
+                </div>
+                <Switch
+                  id="agents-auto-model"
+                  checked={autoModelSelect}
+                  disabled={saving}
+                  onCheckedChange={setAutoModelSelect}
+                />
               </div>
             </div>
 

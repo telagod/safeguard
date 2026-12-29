@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -565,6 +566,131 @@ func (s *Store) ListMemories(ctx context.Context, agent string, limit int) ([]Ag
 	return out, rows.Err()
 }
 
+// SearchMemories finds long-term memory facts across ALL agents whose text matches
+// any whitespace-separated keyword (simple ILIKE matching, no external index).
+// This backs the cross-bot knowledge retrieval tool.
+func (s *Store) SearchMemories(ctx context.Context, keywords []string, limit int) ([]AgentMemory, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	args := []any{}
+	cond := ""
+	for _, k := range keywords {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if strings.ContainsAny(k, "%_") {
+			// keep wildcards literal so a keyword can never broaden the match
+			k = strings.NewReplacer("%", "\\%", "_", "\\_").Replace(k)
+		}
+		if cond != "" {
+			cond += " OR "
+		}
+		cond += fmt.Sprintf("fact ILIKE $%d", len(args)+1)
+		args = append(args, "%"+k+"%")
+	}
+	if cond == "" {
+		return []AgentMemory{}, nil
+	}
+	args = append(args, limit)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(
+		`SELECT id, agent, fact, source, created_at FROM v2_agent_memory WHERE (%s) ORDER BY id DESC LIMIT $%d`, cond, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AgentMemory{}
+	for rows.Next() {
+		var m AgentMemory
+		if err := rows.Scan(&m.ID, &m.Agent, &m.Fact, &m.Source, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// StaleOpenItem is an open goal item that has not changed for at least staleFor.
+type StaleOpenItem struct {
+	*Item
+	IdleMinutes int
+}
+
+// ListStaleOpenItems returns non-terminal goal items whose last activity is older
+// than staleFor. needs_you items are included only when the owner has not answered
+// (they are waiting on the human, so the patrol must not nag the bot about them
+// forever — callers filter or treat them differently).
+func (s *Store) ListStaleOpenItems(ctx context.Context, staleFor time.Duration, limit int) ([]StaleOpenItem, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+itemCols+`,
+            GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - last_activity_at)) / 60))::int
+        FROM v2_items
+        WHERE status IN ('planned','in_progress','waiting')
+          AND last_activity_at < now() - ($1::bigint * interval '1 second')
+        ORDER BY last_activity_at ASC LIMIT $2`, int64(staleFor.Seconds()), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StaleOpenItem{}
+	for rows.Next() {
+		it := &Item{}
+		var qJSON, linksJSON []byte
+		var idle int
+		if err := rows.Scan(&it.ID, &it.Number, &it.ChatID, &it.Title, &it.DoneMeans, &it.Status, &it.Kind,
+			&qJSON, &linksJSON, &it.Origin, &it.BotID, &it.OriginBot, &it.HandoffCount, &it.Note, &it.Version,
+			&it.LastActivityAt, &it.CreatedAt, &it.ClosedAt, &idle); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(qJSON, &it.Question)
+		_ = json.Unmarshal(linksJSON, &it.Links)
+		if it.Links == nil {
+			it.Links = []string{}
+		}
+		out = append(out, StaleOpenItem{Item: it, IdleMinutes: idle})
+	}
+	return out, rows.Err()
+}
+
+// ProfilePerf is one model profile's historical performance for a given purpose prefix.
+type ProfilePerf struct {
+	ProfileID  int64
+	Calls      int64
+	OKCalls    int64
+	AvgLatency float64 // ms, successful calls only
+}
+
+// ProfilePerfSince aggregates v2_llm_usage per profile for calls whose purpose
+// starts with purposePrefix (e.g. "bot:" or a specific bot id), over the last days.
+func (s *Store) ProfilePerfSince(ctx context.Context, purposePrefix string, days int) ([]ProfilePerf, error) {
+	if days <= 0 {
+		days = 7
+	}
+	rows, err := s.pool.Query(ctx, `SELECT profile_id,
+            COUNT(*) AS calls,
+            COUNT(*) FILTER (WHERE status = 'ok') AS ok_calls,
+            COALESCE(AVG(latency_ms) FILTER (WHERE status = 'ok'), 0) AS avg_latency
+        FROM v2_llm_usage
+        WHERE profile_id > 0 AND purpose LIKE $1 AND created_at >= now() - make_interval(days => $2)
+        GROUP BY profile_id`, purposePrefix+"%", days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProfilePerf{}
+	for rows.Next() {
+		var p ProfilePerf
+		if err := rows.Scan(&p.ProfileID, &p.Calls, &p.OKCalls, &p.AvgLatency); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // --- Wakeups ---
 
 const (
@@ -720,6 +846,33 @@ func (s *Store) RetryWakeupIDs(ctx context.Context, ids []int64, delay time.Dura
 		return nil, err
 	}
 	return exhaustedIDs, nil
+}
+
+// LatestPatrolWakeup returns the newest patrol wakeup timestamp for one item.
+func (s *Store) LatestPatrolWakeup(ctx context.Context, agentKey, itemID string) (time.Time, int, bool, error) {
+	var ts time.Time
+	var attempts int
+	err := s.pool.QueryRow(ctx, `SELECT created_at, attempts FROM v2_wakeups
+        WHERE agent=$1 AND kind='patrol_tick' AND dedupe_key LIKE $2
+        ORDER BY id DESC LIMIT 1`, agentKey, "patrol:"+itemID+":%").Scan(&ts, &attempts)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return time.Time{}, 0, false, nil
+		}
+		return time.Time{}, 0, false, err
+	}
+	return ts, attempts, true, nil
+}
+
+// CountPatrolWakesSince counts patrol wakeups enqueued for one item since the
+// given time (normally the item's last_activity_at). The patrol uses it to ramp
+// a per-item backoff so a stuck item is not re-woken on every tick.
+func (s *Store) CountPatrolWakesSince(ctx context.Context, agentKey, itemID string, since time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_wakeups
+        WHERE agent=$1 AND kind='patrol_tick' AND dedupe_key LIKE $2 AND created_at >= $3`,
+		agentKey, "patrol:"+itemID+":%", since).Scan(&n)
+	return n, err
 }
 
 // RequeueStaleWakeups returns rows claimed for longer than maxAge back to pending (crash recovery).

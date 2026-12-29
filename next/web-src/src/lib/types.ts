@@ -444,6 +444,12 @@ export interface AgentsSettings {
   soul_overrides: string;
   bot_max_steps: number;
   bot_turn_timeout_sec: number;
+  patrol_minutes: number;
+  patrol_stale_minutes: number;
+  patrol_backoff_minutes: number;
+  patrol_backoff_cap_minutes: number;
+  knowledge_retrieval: boolean;
+  auto_model_select: boolean;
 }
 
 export interface PublicSettings {

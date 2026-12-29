@@ -269,6 +269,7 @@ func (s *Service) InvalidateRuntime(botID string) {
 func (s *Service) recoveryLoop(ctx context.Context) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
+	var lastPatrol time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -279,6 +280,90 @@ func (s *Service) recoveryLoop(ctx context.Context) {
 			}
 			// Heartbeat for bots that own non-terminal goal items (15 min cadence, deduped).
 			s.enqueueBotHeartbeats(ctx)
+			// Stale-item patrol: wakes the owning bot when an open item has made
+			// no progress for a while, with a per-item exponential backoff so a
+			// genuinely blocked item does not get nagged every tick.
+			if time.Since(lastPatrol) >= s.patrolInterval(ctx) {
+				s.patrolStaleItems(ctx)
+				lastPatrol = time.Now()
+			}
+		}
+	}
+}
+
+// patrolInterval reads the configured patrol cadence (default 5 minutes).
+func (s *Service) patrolInterval(ctx context.Context) time.Duration {
+	mins := 5
+	if s.mgr != nil {
+		if st := s.mgr.Settings().Current(ctx); st.Agents.PatrolMinutes > 0 {
+			mins = st.Agents.PatrolMinutes
+		}
+	}
+	return time.Duration(mins) * time.Minute
+}
+
+// patrolStaleItems enqueues one patrol wakeup per stale open item owned by an
+// enabled bot. Backoff: after k patrol wakes since the item's last activity the
+// next wake is only allowed once backoff*2^(k-1) minutes have elapsed since the
+// previous patrol wake, capped by PatrolBackoffCapMinutes.
+func (s *Service) patrolStaleItems(ctx context.Context) {
+	if s.mgr == nil {
+		return
+	}
+	st := s.mgr.Settings().Current(ctx)
+	staleFor := time.Duration(st.Agents.PatrolStaleMinutes) * time.Minute
+	items, err := s.st.ListStaleOpenItems(ctx, staleFor, 50)
+	if err != nil {
+		return
+	}
+	baseBackoff := time.Duration(st.Agents.PatrolBackoffMinutes) * time.Minute
+	capBackoff := time.Duration(st.Agents.PatrolBackoffCapMinutes) * time.Minute
+	for _, it := range items {
+		if it.BotID == "" {
+			continue
+		}
+		b, err := s.st.GetBot(ctx, it.BotID)
+		if err != nil || !b.Enabled {
+			continue
+		}
+		agentKey := "bot:" + b.ID
+		wakes, err := s.st.CountPatrolWakesSince(ctx, agentKey, it.ID, it.LastActivityAt)
+		if err != nil {
+			continue
+		}
+		if wakes > 0 && baseBackoff > 0 {
+			lastWake, _, ok, err := s.st.LatestPatrolWakeup(ctx, agentKey, it.ID)
+			if err == nil && ok {
+				wait := baseBackoff
+				for i := 1; i < wakes && wait < capBackoff; i++ {
+					wait *= 2
+				}
+				if capBackoff > 0 && wait > capBackoff {
+					wait = capBackoff
+				}
+				if time.Since(lastWake) < wait {
+					continue
+				}
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"item_id": it.ID, "item_number": it.Number, "title": it.Title,
+			"idle_minutes": it.IdleMinutes, "patrol_wakes": wakes,
+			"note": fmt.Sprintf("巡检：#%d「%s」已 %d 分钟无活动（状态 %s），此前巡检唤醒 %d 次。检查关联 run 是否卡住：推进、steer、补充 scope 或标记阻塞；确实无事可做则简短记录并保持静默。",
+				it.Number, truncRunes(it.Title, 80), it.IdleMinutes, it.Status, wakes),
+		})
+		bucket := time.Now().Unix() / 300
+		w := &store.Wakeup{
+			Agent:     agentKey,
+			Kind:      "patrol_tick",
+			DedupeKey: fmt.Sprintf("patrol:%s:%d", it.ID, bucket),
+			Payload:   payload,
+		}
+		if created, err := s.st.EnqueueWakeup(ctx, w); err == nil && created {
+			s.Runtime(b.ID).notifySignal()
+			s.RecordActivity(ctx, b.ID, "patrol",
+				fmt.Sprintf("巡检唤醒 #%d「%s」：已 %d 分钟无活动", it.Number, truncRunes(it.Title, 60), it.IdleMinutes),
+				"", it.ID, map[string]any{"idle_minutes": it.IdleMinutes, "patrol_wakes": wakes, "status": it.Status})
 		}
 	}
 }
@@ -345,6 +430,51 @@ func (s *Service) wakeBotIfEnabled(botID string) {
 	s.Runtime(b.ID).notifySignal()
 }
 
+// autoSelectProfile ranks enabled model profiles by historical success rate and
+// latency for this bot's turn history, falling back to the platform-wide bot
+// history when the bot itself has too few calls. Returns 0 when no profile has
+// enough evidence (caller then falls back to the static default chain).
+func (s *Service) autoSelectProfile(ctx context.Context, b *store.Bot) int64 {
+	// 1) bot-specific history first (purpose "bot:<id>"), then platform bot history.
+	perf, err := s.st.ProfilePerfSince(ctx, "bot:"+b.ID, 14)
+	if err != nil || len(perf) == 0 {
+		perf, err = s.st.ProfilePerfSince(ctx, "bot:", 14)
+		if err != nil || len(perf) == 0 {
+			return 0
+		}
+	}
+	// Build the set of profiles that are usable right now (enabled + not excluded).
+	all, err := s.mgr.Models().ListFull(ctx)
+	if err != nil {
+		return 0
+	}
+	usable := map[int64]*models.Config{}
+	for _, c := range all {
+		if c == nil || !c.Enabled || c.PoolExclude {
+			continue
+		}
+		usable[c.ID] = c
+	}
+	var bestID int64
+	bestScore := -1.0
+	for _, p := range perf {
+		if _, ok := usable[p.ProfileID]; !ok {
+			continue
+		}
+		if p.Calls < 3 {
+			continue // too little evidence to prefer over the configured default
+		}
+		okRate := float64(p.OKCalls) / float64(p.Calls)
+		latencyPenalty := p.AvgLatency / 60000.0 // one minute average ⇒ -1
+		score := okRate*100 - latencyPenalty
+		if score > bestScore {
+			bestScore = score
+			bestID = p.ProfileID
+		}
+	}
+	return bestID
+}
+
 // buildAgentProvider constructs a provider for botID with usage recording.
 func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
 	if s.cfg.InjectProvider != nil {
@@ -360,6 +490,14 @@ func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Pro
 			pinned = st.Agents.SupervisorProfileID
 		} else {
 			pinned = st.Agents.ChatProfileID
+		}
+	}
+	// Auto model selection: when the bot has no explicit profile binding and the
+	// feature is enabled, pick the best-performing profile from this bot's (and
+	// the platform's) recent call history instead of the static default.
+	if pinned == 0 && st.Agents.AutoModelSelect {
+		if best := s.autoSelectProfile(ctx, b); best > 0 {
+			pinned = best
 		}
 	}
 	purpose := "bot:" + b.ID
