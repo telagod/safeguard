@@ -290,6 +290,16 @@ func (m *Monitor) HostPressure() (cpuPct, memPct float64) {
 	return cpuPct, memPct
 }
 
+// HostDiskPercent returns the latest root-filesystem usage percentage.
+func (m *Monitor) HostDiskPercent() float64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if n := len(m.history); n > 0 {
+		return m.history[n-1].DiskPercent
+	}
+	return 0
+}
+
 // --- /proc readers ---
 
 // readHost uses a package-level previous CPU sample (the monitor keeps its own

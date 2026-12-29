@@ -608,7 +608,16 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	}
 	defer sess.Close()
 
-	turnCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	agCfg := rt.svc.mgr.Settings().Current(ctx).Agents
+	maxSteps := agCfg.BotMaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 40
+	}
+	turnTimeout := time.Duration(agCfg.BotTurnTimeoutSec) * time.Second
+	if turnTimeout <= 0 {
+		turnTimeout = 15 * time.Minute
+	}
+	turnCtx, cancel := context.WithTimeout(ctx, turnTimeout)
 	defer cancel()
 	turnCtx = withTurnMeta(turnCtx, turnID)
 	promptCtx := llm.WithPurpose(turnCtx, purpose)
@@ -629,7 +638,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		MaxCompactionsPerTurn: 2,
 		Compact:               compact,
 		PreStep: func(cctx context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
-			if sc.Step > 22 {
+			if sc.Step > maxSteps {
 				return kagent.PreStepDecision{Reject: true}
 			}
 			return kagent.PreStepDecision{}

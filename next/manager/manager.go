@@ -522,9 +522,10 @@ func (m *Manager) scheduleOnce() {
 	// Pressure-aware mode: hold new admissions while the host is under pressure.
 	if s.Autoscale.Mode == "pressure_aware" {
 		cpu, mem := m.monitor.HostPressure()
-		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) {
+		disk := m.monitor.HostDiskPercent()
+		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh) {
 			paused = true
-			reason = fmt.Sprintf("主机压力过高（CPU %.0f%% / 内存 %.0f%%）", cpu, mem)
+			reason = fmt.Sprintf("主机压力过高（CPU %.0f%% / 内存 %.0f%% / 磁盘 %.0f%%）", cpu, mem, disk)
 		}
 	}
 	// LLM pool backpressure: if pooling is on and every enabled profile is cooling down, wait.

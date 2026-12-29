@@ -67,6 +67,7 @@ type Autoscale struct {
 	MaxConcurrentCap int    `json:"max_concurrent_cap"`
 	PressureCPUHigh  int    `json:"pressure_cpu_high"`
 	PressureMemHigh  int    `json:"pressure_mem_high"`
+	PressureDiskHigh int    `json:"pressure_disk_high"`
 }
 
 // Retention settings (days; 0 = keep forever).
@@ -110,6 +111,10 @@ type Agents struct {
 	AutoApproveMaxBudgetTokens   int64  `json:"auto_approve_max_budget_tokens"` // per-run max_tokens the supervisor may launch without approval
 	SupervisorAutoReply          bool   `json:"supervisor_auto_reply"`          // forward supervisor summaries into chats
 	SoulOverrides                string `json:"soul_overrides"`
+	// BotMaxSteps caps tool-loop steps inside one Bot turn (0 = default 40).
+	BotMaxSteps int `json:"bot_max_steps"`
+	// BotTurnTimeoutSec caps one Bot turn wall-clock (0 = default 900s).
+	BotTurnTimeoutSec int `json:"bot_turn_timeout_sec"`
 	// AutonomyMode: "full_auto" (default — bots act immediately, all actions published to the activity feed)
 	// or "supervised" (manual approval cards for over-threshold actions).
 	AutonomyMode string `json:"autonomy_mode"`
@@ -136,15 +141,16 @@ func Default() Settings {
 		Intel: Intel{
 			WebSearch: WebSearch{Enabled: false, Provider: "ddgs", KeenableTitle: "SAFEGUARD"},
 		},
-		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 3, MinConcurrent: 1, MaxConcurrentCap: 16, PressureCPUHigh: 85, PressureMemHigh: 85},
+		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 3, MinConcurrent: 1, MaxConcurrentCap: 16, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90},
 		Retention: Retention{UsageDays: 365, EventsDays: 60, EgressDays: 60},
 		Notify:    Notify{Enabled: true, DigestIntervalMin: 30, SummaryMaxRunes: 120},
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},
-		Defaults:  Defaults{MaxRounds: 80, MaxDurationSec: 7200, MaxTokens: 0},
+		Defaults:  Defaults{MaxRounds: 200, MaxDurationSec: 14400, MaxTokens: 0},
 		Agents: Agents{
 			AutonomyMode: "full_auto",
 			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
 			AutoApproveMaxBudgetTokens: 50_000_000, SupervisorAutoReply: true,
+			BotMaxSteps: 40, BotTurnTimeoutSec: 900,
 		},
 	}
 }
@@ -335,6 +341,9 @@ func withDefaults(s Settings) Settings {
 	if s.Autoscale.PressureMemHigh <= 0 {
 		s.Autoscale.PressureMemHigh = d.Autoscale.PressureMemHigh
 	}
+	if s.Autoscale.PressureDiskHigh <= 0 {
+		s.Autoscale.PressureDiskHigh = d.Autoscale.PressureDiskHigh
+	}
 	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 {
 		s.Retention = d.Retention
 	}
@@ -355,6 +364,12 @@ func withDefaults(s Settings) Settings {
 	}
 	if s.Agents.AutoApproveMaxConcurrentRuns <= 0 {
 		s.Agents.AutoApproveMaxConcurrentRuns = d.Agents.AutoApproveMaxConcurrentRuns
+	}
+	if s.Agents.BotMaxSteps <= 0 {
+		s.Agents.BotMaxSteps = d.Agents.BotMaxSteps
+	}
+	if s.Agents.BotTurnTimeoutSec <= 0 {
+		s.Agents.BotTurnTimeoutSec = d.Agents.BotTurnTimeoutSec
 	}
 	return s
 }
@@ -430,6 +445,9 @@ func Validate(s Settings) error {
 	if s.Autoscale.PressureMemHigh < 40 || s.Autoscale.PressureMemHigh > 98 {
 		return errors.New("autoscale.pressure_mem_high must be between 40 and 98")
 	}
+	if s.Autoscale.PressureDiskHigh < 40 || s.Autoscale.PressureDiskHigh > 99 {
+		return errors.New("autoscale.pressure_disk_high must be between 40 and 99")
+	}
 	if s.Retention.UsageDays < 0 || s.Retention.EventsDays < 0 || s.Retention.EgressDays < 0 {
 		return errors.New("retention days must be >= 0")
 	}
@@ -456,6 +474,12 @@ func Validate(s Settings) error {
 	}
 	if s.Agents.AutoApproveMaxConcurrentRuns < 1 || s.Agents.AutoApproveMaxConcurrentRuns > 32 {
 		return errors.New("agents.auto_approve_max_concurrent_runs must be between 1 and 32")
+	}
+	if s.Agents.BotMaxSteps < 1 || s.Agents.BotMaxSteps > 200 {
+		return errors.New("agents.bot_max_steps must be between 1 and 200")
+	}
+	if s.Agents.BotTurnTimeoutSec < 30 || s.Agents.BotTurnTimeoutSec > 24*3600 {
+		return errors.New("agents.bot_turn_timeout_sec must be between 30 and 86400")
 	}
 	if s.Agents.AutoApproveMaxBudgetTokens < 0 || s.Agents.DailyTokenBudget < 0 {
 		return errors.New("agents token budgets must be >= 0")

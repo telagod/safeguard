@@ -28,6 +28,8 @@ const DEFAULT_AGENTS: AgentsSettings = {
   auto_approve_max_budget_tokens: 500000,
   supervisor_auto_reply: true,
   soul_overrides: "",
+  bot_max_steps: 40,
+  bot_turn_timeout_sec: 900,
 };
 
 export function AgentsSection({
@@ -48,6 +50,8 @@ export function AgentsSection({
   const [maxConc, setMaxConc] = React.useState(String(initial.auto_approve_max_concurrent_runs));
   const [maxBudgetTokens, setMaxBudgetTokens] = React.useState(String(initial.auto_approve_max_budget_tokens));
   const [dailyBudget, setDailyBudget] = React.useState(String(initial.daily_token_budget));
+  const [botMaxSteps, setBotMaxSteps] = React.useState(String(initial.bot_max_steps));
+  const [botTurnTimeout, setBotTurnTimeout] = React.useState(String(initial.bot_turn_timeout_sec));
   const [autoReply, setAutoReply] = React.useState(initial.supervisor_auto_reply);
   const [soulOverrides, setSoulOverrides] = React.useState(initial.soul_overrides);
   const [saving, setSaving] = React.useState(false);
@@ -67,6 +71,8 @@ export function AgentsSection({
     setMaxConc(String(cur.auto_approve_max_concurrent_runs));
     setMaxBudgetTokens(String(cur.auto_approve_max_budget_tokens));
     setDailyBudget(String(cur.daily_token_budget));
+    setBotMaxSteps(String(cur.bot_max_steps));
+    setBotTurnTimeout(String(cur.bot_turn_timeout_sec));
     setAutoReply(cur.supervisor_auto_reply);
     setSoulOverrides(cur.soul_overrides);
   }, [agents]);
@@ -89,6 +95,16 @@ export function AgentsSection({
       setError(t("Daily token budget must be 0 or greater"));
       return;
     }
+    const steps = Math.trunc(Number(botMaxSteps));
+    const turnTimeout = Math.trunc(Number(botTurnTimeout));
+    if (!Number.isFinite(steps) || steps < 1 || steps > 200) {
+      setError(t("Bot max steps must be between 1 and 200"));
+      return;
+    }
+    if (!Number.isFinite(turnTimeout) || turnTimeout < 30 || turnTimeout > 86400) {
+      setError(t("Bot turn timeout must be between 30 and 86400 seconds"));
+      return;
+    }
 
     setSaving(true);
     setError("");
@@ -105,6 +121,8 @@ export function AgentsSection({
           daily_token_budget: dailyTok,
           supervisor_auto_reply: autoReply,
           soul_overrides: soulOverrides,
+          bot_max_steps: steps,
+          bot_turn_timeout_sec: turnTimeout,
         },
       });
       toast.success(t("Bot & scheduling settings saved"));
@@ -290,6 +308,36 @@ export function AgentsSection({
                   onChange={(e) => setDailyBudget(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("0 = unlimited")}</p>
+              </div>
+            </div>
+
+            {/* Bot turn depth */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-bot-max-steps">{t("Bot turn max steps")}</Label>
+                <Input
+                  id="agents-bot-max-steps"
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={botMaxSteps}
+                  disabled={saving}
+                  onChange={(e) => setBotMaxSteps(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("1–200 tool steps per Bot turn")}</p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-bot-turn-timeout">{t("Bot turn timeout (seconds)")}</Label>
+                <Input
+                  id="agents-bot-turn-timeout"
+                  type="number"
+                  min={30}
+                  max={86400}
+                  value={botTurnTimeout}
+                  disabled={saving}
+                  onChange={(e) => setBotTurnTimeout(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("30–86400s per Bot turn")}</p>
               </div>
             </div>
 

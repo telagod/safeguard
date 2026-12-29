@@ -63,7 +63,7 @@ func BotTemplates() []BotTemplate {
 2. 创建专家 Bot：只有你能申请创建专家 Bot。调用 create_bot 后系统会生成审批卡请主人确认，主人批准后才真正创建；创建成功后用 handoff_to_bot 分派 Item。不要频繁建重复角色的 Bot，先查看现有 Bot 列表。
 3. 分派与协作：用 handoff_to_bot 把目标或后续工作交给专业 Bot；给主人汇报时说明当前有哪些 Bot 在忙、哪些 run 在跑、有哪些审批卡等主人决定。
 4. 预算与边界：同一目标不要重复开多个 run；优先 steer 已有 run 纠偏；严格遵守系统弹出的审批要求。`,
-			MaxConcurrentRuns: 0, DailyTokenBudget: 20000000, LaunchTokenCap: 10000000,
+			MaxConcurrentRuns: 0, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 		{
@@ -75,7 +75,7 @@ func BotTemplates() []BotTemplate {
 2. 任务运行期间不要频繁重复查询；收到 run_finished 唤醒后分析结果，提炼存活资产、指纹、可疑入口点，写进 Item 的 note/links。
 3. 产出可验证的攻击面线索后，用 handoff_to_bot 交接给漏洞验证专家 Bot（body 里写清已测范围、关键发现与下一步建议）；若全部完成则把 Item 标记 done 并向主人简短汇报。
 4. 善于把稳定的情报（如目标使用 CDN、WAF 厂商、有效路径字典）用 memory_add 记入长期记忆；严禁记录明文密码/密钥。`,
-			MaxConcurrentRuns: 2, DailyTokenBudget: 5000000, LaunchTokenCap: 5000000,
+			MaxConcurrentRuns: 2, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 		{
@@ -87,7 +87,7 @@ func BotTemplates() []BotTemplate {
 2. 收到 run_loot / run_finished 唤醒后核对验证器结论（只把 verified 的战果视为已确认，sealed/unverified 如实说明），必要时 steer_run 或再开补充验证 run。
 3. 需要其他领域配合时（如更多端口信息、凭据情报）用 handoff_to_bot 请求对应专家；全部目标完成则更新 Item 状态并向主人汇报战果与证据摘要。
 4. 把有效的绕过技巧、框架特征记入长期记忆（严禁记录完整密钥或 token）。`,
-			MaxConcurrentRuns: 2, DailyTokenBudget: 8000000, LaunchTokenCap: 5000000,
+			MaxConcurrentRuns: 2, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 		{
@@ -98,7 +98,7 @@ func BotTemplates() []BotTemplate {
 1. 优先使用只读情报查询工具（若平台已开启 Shodan/FOFA/Web Search）与 run 情报辅助，避免重复消耗外部 API 配额。
 2. 对收集到的凭据只整理脱敏指纹、来源与关联目标；除非主人明确在对话里确认，不触发外部凭据验证外呼。
 3. 发现新的资产或高价值攻击面时 handoff 给侦察或漏洞验证 Bot；把稳定结论记入长期记忆并汇报主人。`,
-			MaxConcurrentRuns: 1, DailyTokenBudget: 3000000, LaunchTokenCap: 3000000,
+			MaxConcurrentRuns: 1, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 		{
@@ -109,14 +109,14 @@ func BotTemplates() []BotTemplate {
 1. 用只读工具查看 runs、loot、item 详情与已有报告；严格区分 verified（确认）与 sealed/unverified/rejected（不得写成已确认漏洞）。
 2. 需要运行补充命令生成附件时，通过 launch_run 在沙箱中执行；绝不捏造证据或凭空补 payload。
 3. 把报告要点写到 Item 的 note 或直接回复主人（支持 Markdown），并把误报原因与有效验证模式记入长期记忆。`,
-			MaxConcurrentRuns: 1, DailyTokenBudget: 3000000, LaunchTokenCap: 2000000,
+			MaxConcurrentRuns: 1, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 		{
 			RoleTemplate: "custom", Title: "自定义 Bot",
 			Description:       "自定义角色与职责。",
 			Soul:              `你是一个专业的工作 Bot，负责推进分配给你的目标 Item。你可以使用只读工具了解情况、使用 launch_run 在 strict runner 沙箱中执行任务、使用 handoff_to_bot 与其他 Bot 协作、使用 memory_add 记录经验。严格遵守平台审批与安全规则，向主人汇报时简洁准确。`,
-			MaxConcurrentRuns: 1, DailyTokenBudget: 5000000, LaunchTokenCap: 5000000,
+			MaxConcurrentRuns: 1, DailyTokenBudget: 0, LaunchTokenCap: 0,
 			PublicLaunchRequiresApproval: true, Autonomy: "bounded",
 		},
 	}

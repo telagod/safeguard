@@ -53,6 +53,7 @@ export function AutomationSection({
   const [capConc, setCapConc] = React.useState(String(autoscale.max_concurrent_cap));
   const [cpuHigh, setCpuHigh] = React.useState(String(autoscale.pressure_cpu_high));
   const [memHigh, setMemHigh] = React.useState(String(autoscale.pressure_mem_high));
+  const [diskHigh, setDiskHigh] = React.useState(String(autoscale.pressure_disk_high));
   const [savingAuto, setSavingAuto] = React.useState(false);
   const [autoError, setAutoError] = React.useState("");
 
@@ -74,6 +75,7 @@ export function AutomationSection({
     setCapConc(String(autoscale.max_concurrent_cap));
     setCpuHigh(String(autoscale.pressure_cpu_high));
     setMemHigh(String(autoscale.pressure_mem_high));
+    setDiskHigh(String(autoscale.pressure_disk_high));
   }, [autoscale]);
 
   const lastDefKey = React.useRef("");
@@ -99,6 +101,7 @@ export function AutomationSection({
           max_concurrent_cap: Math.trunc(Number(capConc)),
           pressure_cpu_high: Math.trunc(Number(cpuHigh)),
           pressure_mem_high: Math.trunc(Number(memHigh)),
+          pressure_disk_high: Math.trunc(Number(diskHigh)),
         },
       });
       toast.success(t("Automation & scaling settings saved"));
@@ -220,7 +223,7 @@ export function AutomationSection({
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="auto-cpu-high">{t("CPU pressure threshold (%)")}</Label>
                 <Input
@@ -242,6 +245,17 @@ export function AutomationSection({
                   onChange={(e) => setMemHigh(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("40–98%")}</p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="auto-disk-high">{t("Disk pressure threshold (%)")}</Label>
+                <Input
+                  id="auto-disk-high"
+                  type="number"
+                  value={diskHigh}
+                  disabled={savingAuto}
+                  onChange={(e) => setDiskHigh(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("40–99%")}</p>
               </div>
             </div>
 

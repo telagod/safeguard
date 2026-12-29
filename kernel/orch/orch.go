@@ -356,25 +356,25 @@ func (c *Config) defaults() {
 		c.RestartAfterCompactions = 2
 	}
 	if c.IdlePromptLimit <= 0 {
-		c.IdlePromptLimit = 5
+		c.IdlePromptLimit = 8
 	}
 	if c.RepeatCommandLimit <= 0 {
 		c.RepeatCommandLimit = 3
 	}
 	if c.NoProgressToolLimit == 0 {
-		c.NoProgressToolLimit = 18
+		c.NoProgressToolLimit = 30
 	}
 	if c.MaxHypothesisAttempts <= 0 {
-		c.MaxHypothesisAttempts = 3
+		c.MaxHypothesisAttempts = 5
 	}
 	if c.InitPassBudget <= 0 {
-		c.InitPassBudget = 14
+		c.InitPassBudget = 20
 	}
 	if c.ForkMaxConcurrent <= 0 {
 		c.ForkMaxConcurrent = 2
 	}
 	if c.ForkMaxRounds <= 0 {
-		c.ForkMaxRounds = 6
+		c.ForkMaxRounds = 10
 	}
 	if c.ForkTimeout <= 0 {
 		c.ForkTimeout = 3 * time.Minute

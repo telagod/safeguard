@@ -5025,5 +5025,13 @@
   "{count} thinking": "{count} 个正在思考",
   "{count} active runs": "{count} 个活跃任务",
   "Bots act immediately; every action streams to the activity feed below.": "Bot 立即自主执行，每一步动作实时推送到下方活动流。",
-  "Over-threshold actions wait for your approval.": "超阈值动作会等待你审批。"
+  "Over-threshold actions wait for your approval.": "超阈值动作会等待你审批。",
+  "Disk pressure threshold (%)": "磁盘压力阈值（%）",
+  "40–99%": "40–99%",
+  "Bot turn max steps": "Bot 单轮最大步数",
+  "1–200 tool steps per Bot turn": "每轮 Bot 对话最多 1–200 个工具步骤",
+  "Bot turn timeout (seconds)": "Bot 单轮超时（秒）",
+  "30–86400s per Bot turn": "每轮 Bot 对话 30–86400 秒",
+  "Bot max steps must be between 1 and 200": "Bot 单轮最大步数必须在 1 到 200 之间",
+  "Bot turn timeout must be between 30 and 86400 seconds": "Bot 单轮超时必须在 30 到 86400 秒之间"
 }

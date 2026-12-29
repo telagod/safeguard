@@ -405,6 +405,7 @@ export interface AutoscaleSettings {
   max_concurrent_cap: number;
   pressure_cpu_high: number;
   pressure_mem_high: number;
+  pressure_disk_high: number;
 }
 
 export interface RetentionSettings {
@@ -444,6 +445,8 @@ export interface AgentsSettings {
   auto_approve_max_budget_tokens: number;
   supervisor_auto_reply: boolean;
   soul_overrides: string;
+  bot_max_steps: number;
+  bot_turn_timeout_sec: number;
 }
 
 export interface PublicSettings {
