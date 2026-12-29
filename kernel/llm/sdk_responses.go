@@ -11,6 +11,7 @@ import (
 	"github.com/openai/openai-go/option"
 	"github.com/openai/openai-go/packages/param"
 	"github.com/openai/openai-go/responses"
+	"github.com/openai/openai-go/shared"
 )
 
 // openaiResponsesProvider speaks the OpenAI Responses API (POST /responses)
@@ -190,6 +191,13 @@ func (p *openaiResponsesProvider) buildParams(req Request) (responses.ResponseNe
 	}
 	if temp := req.Temperature; temp != nil {
 		params.Temperature = param.NewOpt(*temp)
+	}
+	effort := req.ReasoningEffort
+	if effort == "" {
+		effort = p.cfg.ReasoningEffort
+	}
+	if effort != "" {
+		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 	return params, nil
 }

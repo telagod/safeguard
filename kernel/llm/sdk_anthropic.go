@@ -217,6 +217,13 @@ func (p *anthropicProvider) buildParams(req Request) (anthropic.MessageNewParams
 	if temp := req.Temperature; temp != nil {
 		params.Temperature = param.NewOpt(*temp)
 	}
+	effort := req.ReasoningEffort
+	if effort == "" {
+		effort = p.cfg.ReasoningEffort
+	}
+	if effort != "" {
+		params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(effort)}
+	}
 	return params, nil
 }
 

@@ -107,6 +107,10 @@ func TestAnthropicThinkingAndEffort(t *testing.T) {
 	if int(th["budget_tokens"].(float64)) != 3072 {
 		t.Fatalf("unexpected thinking budget: %v", th)
 	}
+	oc, ok := m["output_config"].(map[string]any)
+	if !ok || oc["effort"] != "high" {
+		t.Fatalf("output_config effort not sent: %v", m)
+	}
 
 	req.ThinkingType = "disabled"
 	if _, err := collectAll(t, p, req); err != nil {
@@ -131,6 +135,28 @@ func TestAnthropicThinkingAndEffort(t *testing.T) {
 	mu.Unlock()
 	if _, ok := m["thinking"]; ok {
 		t.Fatalf("thinking should be omitted when empty: %v", m)
+	}
+}
+
+func TestOpenAIResponsesReasoningEffort(t *testing.T) {
+	srv, body, mu := captureBody(t,
+		`{"type":"response.output_text.delta","delta":"ok","output_index":0,"sequence_number":1}`,
+		`{"type":"response.completed","sequence_number":2,"response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`,
+	)
+	p, err := NewProvider(ProviderConfig{Format: FormatOpenAIResponses, BaseURL: srv.URL, APIKey: "k", Model: "m", ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := collectAll(t, p, Request{Model: "m", Messages: []Message{NewTextMessage(RoleUser, "hi")}}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	var m map[string]any
+	_ = json.Unmarshal(*body, &m)
+	mu.Unlock()
+	rc, ok := m["reasoning"].(map[string]any)
+	if !ok || rc["effort"] != "high" {
+		t.Fatalf("reasoning effort not sent: %v", m)
 	}
 }
 
