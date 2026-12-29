@@ -6,6 +6,7 @@ import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, isCurrentSession, publicFetch } from "@/lib/api-fetch";
 import { auth, clearSession } from "@/lib/auth";
 import type {
+  ActivityResponse,
   AgentItem,
   AgentItemEvent,
   AgentMemory,
@@ -110,6 +111,14 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 // as an Authorization header by SSEStream (fetch-based), never in the URL.
 export function sseUrl(runId: string, after = 0): string {
   return `${API_BASE}/runs/${encodeURIComponent(runId)}/stream${after > 0 ? `?after=${after}` : ""}`;
+}
+
+export function activityStreamUrl(botId?: string, kind?: string): string {
+  const qs = new URLSearchParams();
+  if (botId) qs.set("bot_id", botId);
+  if (kind) qs.set("kind", kind);
+  const q = qs.toString();
+  return `${API_BASE}/activity/stream${q ? `?${q}` : ""}`;
 }
 
 export function chatStreamUrl(chatId: string): string {
@@ -264,6 +273,8 @@ export const api = {
   systemQueue: (signal?: AbortSignal) => get<SchedulerInfo>("/system/queue", signal),
   auditLog: (limit = 200, signal?: AbortSignal) => get<{ items: AuditEntry[] }>(`/audit${qs({ limit })}`, signal),
   purgeEgress: () => del<{ deleted: number }>("/egress-events"),
+  activity: (params?: { limit?: number; bot_id?: string; kind?: string }, signal?: AbortSignal) =>
+    get<ActivityResponse>(`/activity${qs(params ?? {})}`, signal),
 
   // --- bots ---
   bots: (signal?: AbortSignal) => get<{ items: BotInfo[]; chief_id: string }>("/bots", signal),

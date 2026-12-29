@@ -110,6 +110,9 @@ type Agents struct {
 	AutoApproveMaxBudgetTokens   int64  `json:"auto_approve_max_budget_tokens"` // per-run max_tokens the supervisor may launch without approval
 	SupervisorAutoReply          bool   `json:"supervisor_auto_reply"`          // forward supervisor summaries into chats
 	SoulOverrides                string `json:"soul_overrides"`
+	// AutonomyMode: "full_auto" (default — bots act immediately, all actions published to the activity feed)
+	// or "supervised" (manual approval cards for over-threshold actions).
+	AutonomyMode string `json:"autonomy_mode"`
 }
 
 // Settings is the full settings document (secrets included, server-side only).
@@ -139,6 +142,7 @@ func Default() Settings {
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},
 		Defaults:  Defaults{MaxRounds: 80, MaxDurationSec: 7200, MaxTokens: 0},
 		Agents: Agents{
+			AutonomyMode: "full_auto",
 			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
 			AutoApproveMaxBudgetTokens: 50_000_000, SupervisorAutoReply: true,
 		},
@@ -295,6 +299,9 @@ func (m *Manager) loadLocked(ctx context.Context) (Settings, error) {
 // withDefaults fills zero/empty mandatory fields from Default.
 func withDefaults(s Settings) Settings {
 	d := Default()
+	if s.Agents.AutonomyMode == "" {
+		s.Agents.AutonomyMode = d.Agents.AutonomyMode
+	}
 	if s.Egress.Mode == "" {
 		s.Egress.Mode = d.Egress.Mode
 	}
@@ -370,6 +377,9 @@ func (m *Manager) Current(ctx context.Context) Settings {
 
 // Validate checks a candidate settings document.
 func Validate(s Settings) error {
+	if s.Agents.AutonomyMode != "" && s.Agents.AutonomyMode != "full_auto" && s.Agents.AutonomyMode != "supervised" {
+		return errors.New("agents.autonomy_mode must be full_auto or supervised")
+	}
 	switch s.Egress.Mode {
 	case "direct", "proxy", "pool", "blocked":
 	default:

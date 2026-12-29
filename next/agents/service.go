@@ -139,6 +139,20 @@ func (s *Service) Start(ctx context.Context) error {
 		if created, err := s.st.EnqueueWakeup(context.Background(), w); err == nil && created {
 			s.Runtime(botID).notifySignal()
 		}
+		// Observable activity feed: every lifecycle transition lands in v2_activities + SSE.
+		kind := "run_event"
+		summary := fmt.Sprintf("任务 %s：%s", ev.RunID, truncRunes(ev.Summary, 300))
+		switch ev.Kind {
+		case "run_finished":
+			kind = "run_finished"
+			summary = fmt.Sprintf("任务 %s 已结束（状态 %s）%s", ev.RunID, ev.Status, suffixIf(ev.Summary))
+		case "run_loot":
+			kind = "run_loot"
+			summary = fmt.Sprintf("任务 %s 产出新战果：%s", ev.RunID, truncRunes(ev.Summary, 300))
+		}
+		s.RecordActivity(context.Background(), botID, kind, summary, ev.RunID, "", map[string]any{
+			"kind": ev.Kind, "status": ev.Status, "target": ev.Target, "summary": truncRunes(ev.Summary, 600), "vuln_type": ev.VulnType,
+		})
 	})
 	go s.recoveryLoop(s.ctx)
 	return nil
@@ -476,4 +490,11 @@ func (s *Service) InstructBot(ctx context.Context, botID, actor, text string, ru
 // NotifyBotEnabled kicks a bot's wakeup loop (used when a bot is re-enabled via HTTP).
 func (s *Service) NotifyBotEnabled(botID string) {
 	s.Runtime(botID).notifySignal()
+}
+
+func suffixIf(summary string) string {
+	if summary == "" {
+		return ""
+	}
+	return "：" + truncRunes(summary, 300)
 }

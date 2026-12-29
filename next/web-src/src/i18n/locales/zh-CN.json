@@ -5011,5 +5011,13 @@
   "Strict Bot dispatch": "严格总管调度模式",
   "Route manual run launches from Home and Runs through the Chief Bot for review before starting.": "开启后，从首页和任务页手动创建的任务也会先交由总管 Bot 评审调度。",
   "Bot chat reports": "Bot 自动会话汇报",
-  "Automatically post progress summaries and approval prompts into each Bot conversation.": "自动将任务进展摘要和审批卡片推送到对应 Bot 的对话窗口中。"
+  "Automatically post progress summaries and approval prompts into each Bot conversation.": "自动将任务进展摘要和审批卡片推送到对应 Bot 的对话窗口中。",
+  "Real-time autonomous Bot actions and run events.": "实时展示 Bot 自主动作与任务生命周期事件。",
+  "No activity yet.": "暂无活动记录。",
+  "Full auto (no human approval; observable activity feed)": "全自动（无需人工审批，动作全部进入活动流）",
+  "Supervised (approval cards for over-threshold actions)": "监督模式（超阈值动作生成审批卡）",
+  "Full auto lets Bots create Bots and launch runs immediately; every action is streamed to the activity feed.": "全自动模式下 Bot 可直接创建 Bot、启动任务，每一步动作实时推送到活动流。",
+  "Full auto": "全自动",
+  "Supervised": "监督模式",
+  "Autonomous actions and decisions are streamed here in real time.": "Bot 的自主动作与决策实时流式显示在这里。"
 }

@@ -606,6 +606,19 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`UPDATE v2_wakeups SET status='done', done_at=now(), dedupe_key='' WHERE dedupe_key <> '' AND id NOT IN (SELECT max(id) FROM v2_wakeups WHERE dedupe_key <> '' GROUP BY agent, dedupe_key)`,
 		`DO $mig$ BEGIN CREATE UNIQUE INDEX v2_wakeups_dedupe_uniq ON v2_wakeups(agent, dedupe_key) WHERE dedupe_key <> ''; EXCEPTION WHEN duplicate_table THEN NULL; END $mig$`,
 		`ALTER TABLE v2_wakeups ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0`,
+		`CREATE TABLE IF NOT EXISTS v2_activities (
+			id TEXT PRIMARY KEY,
+			bot_id TEXT NOT NULL DEFAULT '',
+			bot_name TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			detail TEXT NOT NULL DEFAULT '{}',
+			run_id TEXT NOT NULL DEFAULT '',
+			item_id TEXT NOT NULL DEFAULT '',
+			created_at timestamptz NOT NULL DEFAULT now()
+		)`,
+		`CREATE INDEX IF NOT EXISTS v2_activities_created_idx ON v2_activities(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS v2_activities_bot_idx ON v2_activities(bot_id, created_at DESC)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {

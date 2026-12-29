@@ -107,6 +107,8 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("POST /api/chats/{id}/messages", s.handleSendChatMessage)
 	mux.HandleFunc("GET /api/chats/{id}/stream", s.handleChatStream)
 	mux.HandleFunc("POST /api/chats/{id}/reset", s.handleResetChat)
+	mux.HandleFunc("GET /api/activity", s.handleListActivity)
+	mux.HandleFunc("GET /api/activity/stream", s.handleActivityStream)
 	mux.HandleFunc("GET /api/items", s.handleListItems)
 	mux.HandleFunc("POST /api/items", s.handleCreateItem)
 	mux.HandleFunc("GET /api/items/{n}", s.handleGetItem)

@@ -210,6 +210,20 @@ func TestChatSupervisorHTTPAndSSE(t *testing.T) {
 		t.Fatalf("unexpected supervisor endpoint response: %d %s", resp.StatusCode, string(bodyBytes))
 	}
 
+	// 3a) Observable activity feed endpoint returns autonomy_mode + items list.
+	actResp, err := http.Get(ts.URL + "/api/activity?limit=10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actBody, _ := io.ReadAll(actResp.Body)
+	actResp.Body.Close()
+	if actResp.StatusCode != 200 || !bytes.Contains(actBody, []byte(`"autonomy_mode"`)) || !bytes.Contains(actBody, []byte(`"items"`)) {
+		t.Fatalf("unexpected activity endpoint response: %d %s", actResp.StatusCode, string(actBody))
+	}
+	if !bytes.Contains(actBody, []byte(`"full_auto"`)) {
+		t.Fatalf("default autonomy_mode should be full_auto: %s", string(actBody))
+	}
+
 	// 3b) Multi-Bot HTTP endpoints.
 	resp, err = http.Get(ts.URL + "/api/bots")
 	if err != nil {

@@ -15,6 +15,7 @@ import {
   ShieldCheckIcon,
 } from "lucide-react";
 
+import { ActivityFeed } from "@/components/home/activity-feed";
 import { RunLaunchCard } from "@/components/home/run-launch-card";
 import { PageHeader } from "@/components/shell/app-shell";
 import { StatusBadge } from "@/components/status-badge";
@@ -182,6 +183,9 @@ export default function HomePage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Real-time autonomous activity feed */}
+      <ActivityFeed />
 
       {/* Active & Recent runs */}
       <Card>

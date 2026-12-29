@@ -177,33 +177,31 @@ func TestChiefBotProposesCreateBotAndOperatorApproves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executeTurn: %v (reply=%s)", err, reply)
 	}
+	// Default autonomy_mode is full_auto: create_bot creates the bot immediately (no approval card).
 	botsMid, _ := st.ListBots(ctx)
-	if len(botsMid) != 1 {
-		t.Fatalf("bot must NOT be created before owner approval, got %d bots", len(botsMid))
+	if len(botsMid) != 2 {
+		t.Fatalf("full_auto should create the bot immediately, got %d bots", len(botsMid))
 	}
-	pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 10)
-	if len(pending) != 1 || pending[0].Question.Action != "create_bot" {
-		t.Fatalf("expected one create_bot needs_you item, got %+v", pending)
-	}
-	// Approve.
-	_, err = svc.AnswerItem(ctx, "operator", pending[0].ID, "", true)
-	if err != nil {
-		t.Fatal(err)
+	if pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 10); len(pending) != 0 {
+		t.Fatalf("full_auto must not create needs_you cards, got %+v", pending)
 	}
 	nb, err := st.GetBot(ctx, "recon1")
 	if err != nil {
-		t.Fatalf("bot recon1 not created after approval: %v", err)
+		t.Fatalf("bot recon1 not created in full_auto: %v", err)
 	}
 	if nb.HomeChatID == "" || nb.IsChief {
 		t.Fatalf("bad created bot: %+v", nb)
 	}
-	// Second AnswerItem on non-needs_you item must fail (idempotent guard).
-	if _, err := svc.AnswerItem(ctx, "operator", pending[0].ID, "", true); err == nil {
-		t.Fatal("expected second approval to be rejected as not needs_you")
+	// Creation is observable in the activity feed.
+	acts, _ := st.ListActivities(ctx, "", "", 20)
+	foundCreated := false
+	for _, a := range acts {
+		if a.Kind == "bot_created" {
+			foundCreated = true
+		}
 	}
-	botsAfter, _ := st.ListBots(ctx)
-	if len(botsAfter) != 2 {
-		t.Fatalf("expected 2 bots after approval, got %d", len(botsAfter))
+	if !foundCreated {
+		t.Fatalf("expected bot_created activity in feed, got %+v", acts)
 	}
 
 	// Verify expert bot does NOT have create_bot in its tool registry, and chief DOES.
@@ -264,22 +262,26 @@ func TestBotLaunchBudgetGateAndDeterministicApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 10)
-	if len(pending) != 1 {
-		t.Fatalf("expected approval item, got %d", len(pending))
-	}
-	if pending[0].OriginBot != expert.ID {
-		t.Fatalf("approval origin_bot expected %s, got %s", expert.ID, pending[0].OriginBot)
-	}
-	if _, err := svc.AnswerItem(ctx, "operator", pending[0].ID, "", true); err != nil {
-		t.Fatal(err)
+	// Default mode is full_auto: launch happens immediately without an approval card.
+	if pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 10); len(pending) != 0 {
+		t.Fatalf("full_auto should not create approval cards, got %d", len(pending))
 	}
 	runs, _ := st.ListRuns(ctx, 10)
 	if len(runs) != 1 {
-		t.Fatalf("expected 1 run after approval, got %d", len(runs))
+		t.Fatalf("expected 1 run created directly in full_auto, got %d", len(runs))
 	}
 	if runs[0].BotID != expert.ID || runs[0].Origin != "bot" {
 		t.Fatalf("expected run bot_id=%s origin=bot, got %+v", expert.ID, runs[0])
+	}
+	acts, _ := st.ListActivities(ctx, "", "", 20)
+	foundLaunch := false
+	for _, a := range acts {
+		if a.Kind == "run_launched" {
+			foundLaunch = true
+		}
+	}
+	if !foundLaunch {
+		t.Fatalf("expected run_launched activity, got %+v", acts)
 	}
 }
 
@@ -291,6 +293,10 @@ func TestBotLaunchBudgetGateAndDeterministicApproval(t *testing.T) {
 func TestBotMailHandoffLoopGuardAndNonActionReply(t *testing.T) {
 	svc, _, st := testSetup(t, nil)
 	ctx := context.Background()
+	// Supervised mode keeps the legacy behavior: 9th handoff escalates to needs_you.
+	if _, err := svc.mgr.Settings().Update(ctx, []byte(`{"agents":{"autonomy_mode":"supervised"}}`)); err != nil {
+		t.Fatal(err)
+	}
 	recon, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "rbot", Title: "侦察 Bot", RoleTemplate: "recon"})
 	vuln, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "vbot", Title: "漏洞 Bot", RoleTemplate: "vuln"})
 
@@ -338,6 +344,65 @@ func TestBotMailHandoffLoopGuardAndNonActionReply(t *testing.T) {
 	finalIt, _ := st.GetItem(ctx, it.ID)
 	if finalIt.Status != store.ItemStatusNeedsYou {
 		t.Fatalf("loop-break item must become needs_you, got %s", finalIt.Status)
+	}
+}
+
+// TestHandoffLoopBreakerFullAutoNeverCreatesApprovalCard verifies that in the default
+// full_auto mode the handoff loop breaker converges on the Chief Bot without creating any
+// needs_you card — including when the Chief itself is the sender (must not fall through
+// to the supervised escalation branch) — and resets the counter so it cannot re-trip.
+func TestHandoffLoopBreakerFullAutoNeverCreatesApprovalCard(t *testing.T) {
+	svc, _, st := testSetup(t, nil)
+	ctx := context.Background()
+	chief, err := svc.EnsureChiefBot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recon, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "rbot2", Title: "侦察 Bot", RoleTemplate: "recon"})
+	vuln, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "vbot2", Title: "漏洞 Bot", RoleTemplate: "vuln"})
+	it := &store.Item{Title: "熔断测试", DoneMeans: "收敛", Kind: "goal", BotID: recon.ID, Status: store.ItemStatusInProgress, Origin: "operator"}
+	if err := st.CreateItem(ctx, it); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= maxItemHandoffs; i++ {
+		if _, err := st.IncrementItemHandoff(ctx, it.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rr := svc.Runtime(recon.ID)
+
+	// Case 1: expert → 9th handoff redirects to Chief, no needs_you card, counter reset.
+	out := rr.handleHandoff(ctx, recon, json.RawMessage(fmt.Sprintf(`{"to_bot":%q,"item_id":%q,"task_summary":"第 9 棒"}`, vuln.Name, it.ID)))
+	if !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("full_auto loop breaker should redirect to chief and succeed, got %s", out)
+	}
+	got, _ := st.GetItem(ctx, it.ID)
+	if got.BotID != chief.ID || got.Status != store.ItemStatusInProgress || got.HandoffCount != 0 {
+		t.Fatalf("after full_auto breaker: bot=%s status=%s count=%d, want chief/in_progress/0", got.BotID, got.Status, got.HandoffCount)
+	}
+	pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 50)
+	if len(pending) != 0 {
+		t.Fatalf("full_auto must not create needs_you cards, got %d", len(pending))
+	}
+
+	// Case 2: the Chief itself trips the breaker → must NOT fall through to needs_you.
+	for i := 1; i <= maxItemHandoffs; i++ {
+		if _, err := st.IncrementItemHandoff(ctx, it.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chiefRT := svc.Runtime(chief.ID)
+	out2 := chiefRT.handleHandoff(ctx, chief, json.RawMessage(fmt.Sprintf(`{"to_bot":%q,"item_id":%q,"task_summary":"总管再转"}`, vuln.Name, it.ID)))
+	if !strings.Contains(out2, `"ok":false`) {
+		t.Fatalf("chief-initiated overflow should be refused with guidance, got %s", out2)
+	}
+	pending2, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 50)
+	if len(pending2) != 0 {
+		t.Fatalf("chief-initiated full_auto breaker must not create needs_you cards, got %d", len(pending2))
+	}
+	got2, _ := st.GetItem(ctx, it.ID)
+	if got2.HandoffCount != 0 {
+		t.Fatalf("counter must be reset after chief breaker, got %d", got2.HandoffCount)
 	}
 }
 
@@ -441,5 +506,40 @@ func TestManagerTargetHostLeaseAndBotQuota(t *testing.T) {
 		if r.Status == store.RunStatusRunning {
 			_ = mgr.Stop(context.Background(), id)
 		}
+	}
+}
+
+// TestSupervisedModeStillCreatesApprovalCards verifies the legacy approval card flow stays
+// intact when the operator switches agents.autonomy_mode to "supervised".
+func TestSupervisedModeStillCreatesApprovalCards(t *testing.T) {
+	script := &scriptedLLM{steps: []func(llm.Request) (string, string, string){
+		toolOnce("create_bot", `{"name":"recon_sup","title":"侦察监督","role_template":"recon","reason":"监督模式验证"}`),
+		textReply("已提交审批卡等待主人批准。"),
+	}}
+	svc, _, st := testSetup(t, func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
+		return script, "fake-model", nil
+	})
+	ctx := context.Background()
+	if _, err := svc.mgr.Settings().Update(ctx, []byte(`{"agents":{"autonomy_mode":"supervised"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	chief, _ := svc.EnsureChiefBot(ctx)
+	rt := svc.Runtime(chief.ID)
+	reply, _, err := rt.executeTurn(ctx, chief, chief.HomeChatID, svc.botSessionPath(chief, chief.HomeChatID), "建一个侦察 bot", "", "bot:test", "turn-sup-1", false)
+	if err != nil {
+		t.Fatalf("executeTurn: %v (reply=%s)", err, reply)
+	}
+	if _, gerr := st.GetBot(ctx, "recon_sup"); gerr == nil {
+		t.Fatal("supervised mode must NOT create the bot before owner approval")
+	}
+	pending, _ := st.ListItemsFiltered(ctx, store.ItemStatusNeedsYou, "", 10)
+	if len(pending) != 1 || pending[0].Question.Action != "create_bot" {
+		t.Fatalf("expected one create_bot needs_you card, got %+v", pending)
+	}
+	if _, err := svc.AnswerItem(ctx, "operator", pending[0].ID, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, gerr := st.GetBot(ctx, "recon_sup"); gerr != nil {
+		t.Fatalf("bot must exist after approval: %v", gerr)
 	}
 }

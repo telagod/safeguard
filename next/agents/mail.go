@@ -19,6 +19,10 @@ const (
 // Handoff/Item transfer limits and mail-loop prevention are enforced here.
 // Returns JSON-encoded result map (as string) or an error string.
 func (rt *BotRuntime) sendBotMail(ctx context.Context, from *store.Bot, toBotID, kind, itemID, body string, refs []string, requiresAction bool) string {
+	return rt.sendBotMailInternal(ctx, from, toBotID, kind, itemID, body, refs, requiresAction, false)
+}
+
+func (rt *BotRuntime) sendBotMailInternal(ctx context.Context, from *store.Bot, toBotID, kind, itemID, body string, refs []string, requiresAction, skipHandoffLimit bool) string {
 	ob, err := rt.svc.st.GetBot(ctx, toBotID)
 	if err != nil {
 		return errJSON("target bot not found")
@@ -40,10 +44,29 @@ func (rt *BotRuntime) sendBotMail(ctx context.Context, from *store.Bot, toBotID,
 	if itemID != "" {
 		if it, ierr := rt.svc.st.GetItem(ctx, itemID); ierr == nil {
 			itemID = it.ID
-			if kind == "handoff" {
+			if kind == "handoff" && !skipHandoffLimit {
 				hc, herr := rt.svc.st.IncrementItemHandoff(ctx, itemID)
 				if herr == nil && hc > maxItemHandoffs {
-					// Escalate to owner instead of forwarding indefinitely.
+					if rt.svc.IsFullAuto(ctx) {
+						// full_auto: no blocking approval card, and never fall through to the
+						// supervised needs_you branch (even when the Chief itself initiated).
+						// Converge on the Chief and reset the counter so it cannot re-trip at once.
+						chief, cerr := rt.svc.EnsureChiefBot(ctx)
+						if cerr == nil {
+							rt.svc.RecordActivity(ctx, from.ID, "circuit_breaker", fmt.Sprintf("事项交接已达 %d 次上限，%s 改为直接收敛处理", hc, chief.Title), "", itemID, map[string]any{"handoff_count": hc, "item_id": itemID})
+							_ = rt.svc.st.SetItemBot(ctx, itemID, chief.ID)
+							_ = rt.svc.st.ResetItemHandoffCount(ctx, itemID)
+							q := it.Question
+							_, _ = rt.svc.st.UpdateItem(ctx, itemID, store.ItemStatusInProgress, &q,
+								fmt.Sprintf("跨 Bot 交接已达 %d 次上限（全自动模式），自动改由总管 Bot 收敛处理。", hc), nil, "system")
+							if from.ID == chief.ID {
+								return errJSON(fmt.Sprintf("该事项交接已达 %d 次上限（全自动模式）。你已是总管 Bot，请直接收敛完成或停止，不要再转交其他 Bot。", hc))
+							}
+							return rt.sendBotMailInternal(ctx, from, chief.ID, "handoff", itemID, "该事项跨 Bot 交接已达上限，请你直接收敛完成或停止，不要再转交其他 Bot。", nil, true, true)
+						}
+						return errJSON(fmt.Sprintf("该事项交接已达 %d 次上限，停止继续转交，请直接收敛处理。", hc))
+					}
+					// supervised: escalate to owner instead of forwarding indefinitely.
 					q := it.Question
 					_, _ = rt.svc.st.UpdateItem(ctx, itemID, store.ItemStatusNeedsYou, &q,
 						fmt.Sprintf("跨 Bot 交接已达 %d 次上限，停止自动流转，请主人指定由哪个 Bot 负责或如何处理。", hc), nil, "system")

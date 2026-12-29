@@ -118,7 +118,17 @@ func (f *Facade) ExtendRun(ctx context.Context, actor, id string, seconds int) (
 
 func (f *Facade) AddScope(ctx context.Context, actor, id string, domains, cidrs []string, allowPublic bool) (*store.Run, error) {
 	if allowPublic {
-		// Public egress expansion always goes through a human approval card.
+		// full_auto: apply public egress scope directly and record it in the activity feed.
+		if f.svc != nil && f.svc.IsFullAuto(ctx) {
+			r, err := f.ctrl.AddScope(ctx, id, domains, cidrs, true)
+			if err != nil {
+				return nil, err
+			}
+			f.audit(ctx, OperatorActor(actor), "run.scope", id, "public egress direct (full_auto): "+strings.Join(domains, ","))
+			f.svc.RecordActivity(ctx, "", "run_scope", fmt.Sprintf("为任务 %s 扩展 scope 并开启公网出站", id), id, "", map[string]any{"domains": domains, "cidrs": cidrs, "allow_public": true})
+			return r, nil
+		}
+		// supervised: public egress expansion goes through a human approval card.
 		if f.svc == nil {
 			return nil, errors.New("public egress expansion requires approval workflow")
 		}

@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import type { AgentsSettings, LLMProfile } from "@/lib/types";
 
 const DEFAULT_AGENTS: AgentsSettings = {
+  autonomy_mode: "full_auto",
   chat_profile_id: 0,
   supervisor_profile_id: 0,
   auto_launch_enabled: true,
@@ -43,6 +44,7 @@ export function AgentsSection({
   const [supervisorProfileId, setSupervisorProfileId] = React.useState(String(initial.supervisor_profile_id));
   const [autoLaunch, setAutoLaunch] = React.useState(initial.auto_launch_enabled);
   const [strictDispatch, setStrictDispatch] = React.useState(initial.strict_supervisor_dispatch);
+  const [autonomyMode, setAutonomyMode] = React.useState(initial.autonomy_mode || "full_auto");
   const [maxConc, setMaxConc] = React.useState(String(initial.auto_approve_max_concurrent_runs));
   const [maxBudgetTokens, setMaxBudgetTokens] = React.useState(String(initial.auto_approve_max_budget_tokens));
   const [dailyBudget, setDailyBudget] = React.useState(String(initial.daily_token_budget));
@@ -61,6 +63,7 @@ export function AgentsSection({
     setSupervisorProfileId(String(cur.supervisor_profile_id));
     setAutoLaunch(cur.auto_launch_enabled);
     setStrictDispatch(cur.strict_supervisor_dispatch);
+    setAutonomyMode(cur.autonomy_mode || "full_auto");
     setMaxConc(String(cur.auto_approve_max_concurrent_runs));
     setMaxBudgetTokens(String(cur.auto_approve_max_budget_tokens));
     setDailyBudget(String(cur.daily_token_budget));
@@ -95,6 +98,7 @@ export function AgentsSection({
           chat_profile_id: Number(chatProfileId) || 0,
           supervisor_profile_id: Number(supervisorProfileId) || 0,
           auto_launch_enabled: autoLaunch,
+          autonomy_mode: autonomyMode,
           strict_supervisor_dispatch: strictDispatch,
           auto_approve_max_concurrent_runs: conc,
           auto_approve_max_budget_tokens: budgetTok,
@@ -170,6 +174,29 @@ export function AgentsSection({
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+
+            {/* Autonomy mode */}
+            <div className="grid gap-1.5">
+              <Label htmlFor="agents-autonomy-mode">{t("Autonomy mode")}</Label>
+              <Select value={autonomyMode} disabled={saving} onValueChange={setAutonomyMode}>
+                <SelectTrigger id="agents-autonomy-mode" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="full_auto">
+                    {t("Full auto (no human approval; observable activity feed)")}
+                  </SelectItem>
+                  <SelectItem value="supervised">
+                    {t("Supervised (approval cards for over-threshold actions)")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Full auto lets Bots create Bots and launch runs immediately; every action is streamed to the activity feed.",
+                )}
+              </p>
             </div>
 
             {/* Dispatch toggles */}

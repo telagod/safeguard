@@ -434,6 +434,7 @@ export interface DefaultsSettings {
 }
 
 export interface AgentsSettings {
+  autonomy_mode: string;
   chat_profile_id: number;
   supervisor_profile_id: number;
   auto_launch_enabled: boolean;
@@ -882,4 +883,22 @@ export interface SupervisorWakeup {
   status: string;
   created_at: string;
   payload: unknown;
+}
+
+export interface ActivityItem {
+  id: string;
+  bot_id: string;
+  bot_name: string;
+  kind: string;
+  summary: string;
+  detail: string;
+  run_id?: string;
+  item_id?: string;
+  created_at: string;
+}
+
+export interface ActivityResponse {
+  items: ActivityItem[];
+  count: number;
+  autonomy_mode: string;
 }

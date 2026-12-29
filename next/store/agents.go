@@ -361,6 +361,12 @@ func (s *Store) IncrementItemHandoff(ctx context.Context, id string) (int, error
 	return n, err
 }
 
+// ResetItemHandoffCount clears the handoff counter after the breaker converges.
+func (s *Store) ResetItemHandoffCount(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_items SET handoff_count=0, last_activity_at=now() WHERE id=$1`, id)
+	return err
+}
+
 // SetItemBot updates the owning bot of an item.
 func (s *Store) SetItemBot(ctx context.Context, id, botID string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE v2_items SET bot_id=$2, last_activity_at=now() WHERE id=$1`, id, botID)
