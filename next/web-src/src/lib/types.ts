@@ -245,6 +245,10 @@ export interface Loot {
   kind: string; // credential | vuln
   target: string;
   vuln_class?: string;
+  title?: string;
+  category?: string;
+  severity: string;
+  severity_source?: string; // auto | manual
   plain: string;
   fix?: string;
   evidence?: string;
@@ -906,4 +910,39 @@ export interface ActivityResponse {
   items: ActivityItem[];
   count: number;
   autonomy_mode: string;
+}
+
+// --- Findings severity & category policy ---
+
+export interface SeverityLevelSpec {
+  key: string;
+  label: string;
+  criteria: string;
+  cvss_min: number;
+  cvss_max: number;
+}
+
+export interface SeverityCategorySpec {
+  key: string;
+  label: string;
+  group: string;
+  vuln_classes: string[];
+  default_severity: string;
+  enabled: boolean;
+}
+
+export interface FindingsPolicy {
+  preset: string;
+  levels: SeverityLevelSpec[];
+  categories: SeverityCategorySpec[];
+}
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  group: string;
+  enabled: boolean;
+  origin: string;
+  size_bytes: number;
+  file_count: number;
 }

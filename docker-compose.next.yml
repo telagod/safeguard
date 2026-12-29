@@ -99,7 +99,8 @@ services:
       DATA_DIR: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/artifacts
       WORKSPACE_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/tasks
       AUDIT_ROOT: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit
-      SKILLS_DIR: /opt/next-skills
+      SKILLS_DIR: ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/skills-library
+      SKILLS_BUILTIN_DIR: /opt/next-skills-builtin
       SAFEGUARD_NEXT_MASTER_KEY: ${SAFEGUARD_NEXT_MASTER_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

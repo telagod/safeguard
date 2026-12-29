@@ -47,7 +47,7 @@ func TestDefaultsAndPublicView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cur.Autoscale.MaxConcurrent != 3 || cur.Egress.Mode != "direct" || cur.Intel.WebSearch.Provider != "ddgs" {
+	if cur.Autoscale.MaxConcurrent != 32 || cur.Defaults.MaxRounds != 0 || cur.Defaults.MaxDurationSec != 0 || cur.Agents.AutonomyMode != "full_auto" || cur.Egress.Mode != "direct" || cur.Intel.WebSearch.Provider != "ddgs" {
 		t.Fatalf("unexpected defaults: %+v", cur)
 	}
 	pv := m.Public(context.Background())
@@ -125,10 +125,15 @@ func TestValidation(t *testing.T) {
 		t.Fatal("enabled shodan without key should fail")
 	}
 	s = Default()
-	s.Autoscale.MaxConcurrent = 0
-	s = withDefaults(s)
-	if s.Autoscale.MaxConcurrent != 3 {
-		t.Fatal("defaults should fill max_concurrent")
+	s = Default()
+	s.Autoscale.MaxConcurrent = 0 // 0 = unlimited workers
+	s.Defaults.MaxRounds = 0     // 0 = unlimited rounds
+	if err := Validate(s); err != nil {
+		t.Fatalf("zero limits (unlimited) should be valid: %v", err)
+	}
+	s.Agents.AutonomyMode = "supervised"
+	if err := Validate(s); err == nil {
+		t.Fatal("supervised mode must be rejected by full_auto platform policy")
 	}
 }
 
@@ -141,7 +146,7 @@ func TestPartialSectionMergeKeepsOtherFields(t *testing.T) {
 	if cur.Autoscale.Mode != "pressure_aware" || cur.Autoscale.PressureCPUHigh != 70 {
 		t.Fatalf("patch not applied: %+v", cur.Autoscale)
 	}
-	if cur.Autoscale.MaxConcurrent != 3 || cur.Autoscale.PressureMemHigh != 85 {
+	if cur.Autoscale.MaxConcurrent != 32 || cur.Autoscale.PressureMemHigh != 85 {
 		t.Fatalf("untouched autoscale fields were reset: %+v", cur.Autoscale)
 	}
 }

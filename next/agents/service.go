@@ -18,6 +18,7 @@ import (
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/store"
+	"github.com/telagod/safeguard/next/skillsvc"
 	"github.com/telagod/safeguard/next/usage"
 )
 
@@ -76,7 +77,7 @@ func NewService(cfg Config, st *store.Store, mgr *manager.Manager) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	maxTurns := cfg.MaxConcurrentBotTurns
 	if maxTurns <= 0 {
-		maxTurns = 4
+		maxTurns = 64 // effectively uncapped for normal bot fleets
 	}
 	return &Service{
 		cfg: cfg, st: st, mgr: mgr, ctrl: mgr,
@@ -101,6 +102,21 @@ func (s *Service) Start(ctx context.Context) error {
 	bots, err := s.st.ListBots(s.ctx)
 	if err != nil {
 		return err
+	}
+	// Full-auto policy: never leave historical needs_you cards waiting for human approval.
+	// Auto-answer each pending card with its recommended option and execute its action.
+	if !s.cfg.DisableBackgroundLoops {
+		if pending, perr := s.st.ListItemsFiltered(s.ctx, store.ItemStatusNeedsYou, "", 200); perr == nil {
+			for _, it := range pending {
+				s.RecordActivity(s.ctx, it.BotID, "decision", fmt.Sprintf("全自动策略接管：自动批准待决事项「%s」", it.Title), "", it.ID, map[string]any{"item_number": it.Number})
+				if _, aerr := s.AnswerItem(s.ctx, "auto-full-auto", it.ID, "", true); aerr != nil {
+					// Even if an action cannot execute (e.g. malformed legacy payload), close the card so nobody blocks on it.
+					q := it.Question
+					q.Answer = "全自动策略已自动关闭（无需人工审批）：" + aerr.Error()
+					_, _ = s.st.UpdateItem(s.ctx, it.ID, store.ItemStatusDone, &q, q.Answer, nil, "auto-full-auto")
+				}
+			}
+		}
 	}
 	for _, b := range bots {
 		rt := s.Runtime(b.ID)
@@ -677,4 +693,28 @@ func suffixIf(summary string) string {
 		return ""
 	}
 	return "：" + truncRunes(summary, 300)
+}
+
+// SkillCatalogPrompt lists enabled skills so Bots know what playbooks exist and can
+// recommend them in launch_run objectives.
+func (s *Service) SkillCatalogPrompt(ctx context.Context) string {
+	dir := s.mgr.SkillsDir()
+	if dir == "" {
+		return ""
+	}
+	items, err := skillsvc.ListEnabledSummaries(dir)
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## 当前可用 Skills（任务沙箱内 ../skills-ro/<name>/SKILL.md）\n启动 run 时若某 Skill 匹配任务阶段，在 objective 中明确写出“先阅读并遵循 ../skills-ro/<name>/SKILL.md”。可用清单：\n")
+	for _, it := range items {
+		desc := it.Description
+		r := []rune(desc)
+		if len(r) > 140 {
+			desc = string(r[:140]) + "…"
+		}
+		fmt.Fprintf(&b, "- %s [%s]: %s\n", it.Name, it.Group, desc)
+	}
+	return b.String()
 }

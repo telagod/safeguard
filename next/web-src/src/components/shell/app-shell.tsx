@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { ChevronRight, KeyRound, LogOut, MenuIcon, Plus, Search, ShieldCheck, UserRound } from "lucide-react";
+import { ChevronRight, KeyRound, LogOut, MenuIcon, MessageSquare, Search, UserRound } from "lucide-react";
 
 import { ChangePasswordDialog } from "@/components/shell/change-password-dialog";
 import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
@@ -92,7 +92,7 @@ function subscribeWindowSearch(cb: () => void) {
 function AppSidebar() {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
-  const { approvalsCount, openNewRun, openApprovals } = useWorkspace();
+  const { openPalette } = useWorkspace();
   const path = normalizePath(pathname);
   const [pwdOpen, setPwdOpen] = React.useState(false);
   const [user, setUser] = React.useState(() => auth.getCurrentUser());
@@ -131,11 +131,12 @@ function AppSidebar() {
             type="button"
             size="sm"
             className="w-full justify-start gap-2 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:justify-center! group-data-[collapsible=icon]:p-0!"
-            onClick={openNewRun}
-            aria-label={t("New run")}
+            asChild
           >
-            <Plus className="size-4 shrink-0" />
-            <span className="group-data-[collapsible=icon]:hidden">{t("New run")}</span>
+            <Link prefetch={false} href="/chat" aria-label={t("Talk to a Bot")}>
+              <MessageSquare className="size-4 shrink-0" />
+              <span className="group-data-[collapsible=icon]:hidden">{t("指挥总管 Bot")}</span>
+            </Link>
           </Button>
         </div>
       </SidebarHeader>
@@ -151,26 +152,17 @@ function AppSidebar() {
                   {group.items.map((item) => {
                     const Icon = item.icon;
                     const isActive = path === item.url || (item.url !== "/" && path.startsWith(`${item.url}/`));
-                    const showApprovalsBadge = item.id === "chat" && approvalsCount > 0;
                     return (
                       <SidebarMenuItem key={item.id}>
                         <SidebarMenuButton asChild isActive={isActive} tooltip={item.title} className="h-9">
                           <Link
                             prefetch={false}
-                            href={showApprovalsBadge ? `/chat?items=approvals` : item.url}
+                            href={item.url}
                             aria-current={isActive ? "page" : undefined}
-                            onClick={() => {
-                              if (showApprovalsBadge && isMobile) setOpenMobile(false);
-                            }}
                             className="font-medium"
                           >
                             <Icon className="size-4" aria-hidden="true" />
                             <span>{item.title}</span>
-                            {showApprovalsBadge && (
-                              <span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold text-amber-700 group-data-[collapsible=icon]:hidden dark:text-amber-400">
-                                {approvalsCount > 99 ? "99+" : approvalsCount}
-                              </span>
-                            )}
                           </Link>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
@@ -184,20 +176,6 @@ function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="gap-2">
-        {approvalsCount > 0 && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={openApprovals}
-            className="border-amber-500/30 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:justify-center! group-data-[collapsible=icon]:p-0!"
-          >
-            <ShieldCheck className="size-4 shrink-0 text-amber-500" />
-            <span className="flex-1 truncate text-left group-data-[collapsible=icon]:hidden">
-              {t("{count} pending approvals", { count: approvalsCount })}
-            </span>
-          </Button>
-        )}
         <SidebarSeparator />
         <SidebarMenu>
           <SidebarMenuItem>
@@ -246,15 +224,8 @@ function AppSidebar() {
 function MobileBottomNav() {
   const pathname = usePathname();
   const { toggleSidebar, openMobile } = useSidebar();
-  const { approvalsCount, openNewRun } = useWorkspace();
   const path = normalizePath(pathname);
   const anyActive = mobilePrimaryItems.some((item) => isItemActive(path, item.url));
-
-  // 5-slot bar: Overview · Chat (badge) · New (+ action) · Runs · More
-  const overview = mobilePrimaryItems.find((i) => i.id === "overview");
-  const chat = mobilePrimaryItems.find((i) => i.id === "chat");
-  const runs = mobilePrimaryItems.find((i) => i.id === "runs");
-  const leftItems = [overview, chat].filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   return (
     <nav
@@ -262,7 +233,7 @@ function MobileBottomNav() {
       className="bg-background/95 fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
     >
       <div className="mx-auto grid h-14 max-w-md grid-cols-5">
-        {leftItems.map((item) => {
+        {mobilePrimaryItems.map((item) => {
           const Icon = item.icon;
           const active = isItemActive(path, item.url);
           return (
@@ -272,63 +243,17 @@ function MobileBottomNav() {
               href={item.url}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "relative flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
+                "flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
                 active ? "text-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <span
-                className={cn(
-                  "relative flex h-7 w-11 items-center justify-center rounded-full transition-colors",
-                  active && "bg-primary/10",
-                )}
-              >
+              <span className={cn("flex h-7 w-11 items-center justify-center rounded-full", active && "bg-primary/10")}>
                 <Icon className="size-[18px]" aria-hidden="true" />
-                {item.id === "chat" && approvalsCount > 0 && (
-                  <span className="absolute -top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
-                    {approvalsCount > 9 ? "9+" : approvalsCount}
-                  </span>
-                )}
               </span>
               <span className="max-w-full truncate">{item.title}</span>
             </Link>
           );
         })}
-
-        <div className="flex flex-col items-center justify-center">
-          <button
-            type="button"
-            onClick={openNewRun}
-            aria-label={t("New run")}
-            className="bg-primary text-primary-foreground -mt-3 flex size-11 items-center justify-center rounded-full shadow-md transition-transform active:scale-95"
-          >
-            <Plus className="size-5" />
-          </button>
-        </div>
-
-        {runs &&
-          (() => {
-            const Icon = runs.icon;
-            const active = isItemActive(path, runs.url);
-            return (
-              <Link
-                prefetch={false}
-                href={runs.url}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium",
-                  active ? "text-primary" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <span
-                  className={cn("flex h-7 w-11 items-center justify-center rounded-full", active && "bg-primary/10")}
-                >
-                  <Icon className="size-[18px]" aria-hidden="true" />
-                </span>
-                <span className="max-w-full truncate">{runs.title}</span>
-              </Link>
-            );
-          })()}
-
         <button
           type="button"
           onClick={toggleSidebar}
@@ -427,7 +352,7 @@ function AppHeaderBreadcrumbs({ path }: { path: string }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [authed, setAuthed] = React.useState(false);
-  const { approvalsCount, openPalette, openApprovals } = useWorkspace();
+  const { openPalette } = useWorkspace();
 
   React.useEffect(() => {
     const token = auth.getToken();
@@ -511,27 +436,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     </TooltipTrigger>
                     <TooltipContent>{t("Command Palette")}</TooltipContent>
                   </Tooltip>
-
-                  {approvalsCount > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={openApprovals}
-                          className="h-8 gap-1.5 border-amber-500/30 bg-amber-500/10 px-2 text-xs text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                        >
-                          <ShieldCheck className="size-3.5 text-amber-500" />
-                          <span className="hidden sm:inline">{t("Approvals")}</span>
-                          <Badge className="h-4 min-w-4 bg-amber-500 px-1 font-mono text-[10px] text-white hover:bg-amber-500">
-                            {approvalsCount > 99 ? "99+" : approvalsCount}
-                          </Badge>
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{t("Review pending approvals")}</TooltipContent>
-                    </Tooltip>
-                  )}
 
                   <LocaleSwitcher />
                   <ThemeToggleButton />

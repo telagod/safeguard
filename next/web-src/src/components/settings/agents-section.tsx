@@ -207,16 +207,13 @@ export function AgentsSection({
             {/* Autonomy mode */}
             <div className="grid gap-1.5">
               <Label htmlFor="agents-autonomy-mode">{t("Autonomy mode")}</Label>
-              <Select value={autonomyMode} disabled={saving} onValueChange={setAutonomyMode}>
+              <Select value="full_auto" disabled onValueChange={setAutonomyMode}>
                 <SelectTrigger id="agents-autonomy-mode" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="full_auto">
                     {t("Full auto (no human approval; observable activity feed)")}
-                  </SelectItem>
-                  <SelectItem value="supervised">
-                    {t("Supervised (approval cards for over-threshold actions)")}
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -379,7 +376,9 @@ export function AgentsSection({
                     {t("Auto-select model by history")}
                   </Label>
                   <p className="text-muted-foreground text-xs">
-                    {t("Pick the best-performing model profile from each Bot's call history instead of the static default.")}
+                    {t(
+                      "Pick the best-performing model profile from each Bot's call history instead of the static default.",
+                    )}
                   </p>
                 </div>
                 <Switch

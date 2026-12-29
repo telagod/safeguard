@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 
 import {
   BellIcon,
@@ -10,16 +10,12 @@ import {
   ListChecksIcon,
   MessageSquareIcon,
   PlayCircleIcon,
-  PlusIcon,
   SearchIcon,
   Settings2Icon,
-  ShieldCheckIcon,
+  ShieldAlertIcon,
 } from "lucide-react";
 
-import { ItemDetailDialog } from "@/components/chat/item-detail-dialog";
-import { NewRunSheet } from "@/components/runs/new-run-sheet";
 import { StatusBadge } from "@/components/status-badge";
-import { Badge } from "@/components/ui/badge";
 import {
   CommandDialog,
   CommandEmpty,
@@ -33,18 +29,13 @@ import { Kbd } from "@/components/ui/kbd";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { AgentItem, RunCard } from "@/lib/types";
+import type { BotInfo, RunCard } from "@/lib/types";
 import { commandNavItems, SETTINGS_TAB_LABELS } from "@/navigation/sidebar-items";
 
 interface WorkspaceContextValue {
-  openNewRun: () => void;
   openPalette: () => void;
-  openApprovals: () => void;
-  approvals: AgentItem[];
-  approvalsCount: number;
-  approvalsRefreshing: boolean;
-  refreshApprovals: () => Promise<void>;
-  openItem: (item: AgentItem) => void;
+  instructBot: (text: string, botRef?: string) => Promise<void>;
+  instructing: boolean;
 }
 
 const WorkspaceContext = React.createContext<WorkspaceContextValue | null>(null);
@@ -57,35 +48,11 @@ export function useWorkspace() {
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const pathname = usePathname();
-
-  const [newRunOpen, setNewRunOpen] = React.useState(false);
   const [paletteOpen, setPaletteOpen] = React.useState(false);
-  const [selectedItemId, setSelectedItemId] = React.useState<string | null>(null);
+  const [instructing, setInstructing] = React.useState(false);
 
-  const botsSnap = useSnapshot("global:bots", (signal) => api.bots(signal), 20_000);
-  const approvalsSnap = useSnapshot(
-    "global:items:needs_you",
-    (signal) => api.items("needs_you", undefined, signal),
-    12_000,
-  );
   const paletteRunsSnap = useSnapshot(paletteOpen ? "palette:runs" : null, (signal) => api.runs(signal), 15_000);
-
-  const approvals = approvalsSnap.value?.items ?? [];
-  const bots = botsSnap.value?.items ?? [];
-  const selectedItem = approvals.find((it) => it.id === selectedItemId) ?? null;
-
-  const openNewRun = React.useCallback(() => {
-    setPaletteOpen(false);
-    setNewRunOpen(true);
-  }, []);
-
-  const refreshApprovals = React.useCallback(() => approvalsSnap.refresh(true), [approvalsSnap.refresh]);
-
-  const openItem = React.useCallback((item: AgentItem) => {
-    setPaletteOpen(false);
-    setSelectedItemId(item.id);
-  }, []);
+  const botsSnap = useSnapshot(paletteOpen ? "palette:bots" : null, (signal) => api.bots(signal), 30_000);
 
   const go = React.useCallback(
     (href: string) => {
@@ -93,6 +60,32 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       router.push(href);
     },
     [router],
+  );
+
+  const instructBot = React.useCallback(
+    async (text: string, botRef?: string) => {
+      const clean = text.trim();
+      if (!clean || instructing) return;
+      setInstructing(true);
+      try {
+        let target = botRef;
+        if (!target) {
+          const res = await api.bots().catch(() => null);
+          target = res?.chief_id || res?.items?.find((b) => b.is_chief)?.id || "chief";
+        }
+        const detail = await api.botDetail(target).catch(() => null);
+        const chatId = detail?.bot.home_chat_id || "";
+        const res = await api.sendBotMessage(target, clean, chatId || undefined);
+        router.push(
+          `/chat?bot=${encodeURIComponent(target)}${res.chat_id ? `&id=${encodeURIComponent(res.chat_id)}` : ""}`,
+        );
+      } catch {
+        router.push("/chat");
+      } finally {
+        setInstructing(false);
+      }
+    },
+    [router, instructing],
   );
 
   React.useEffect(() => {
@@ -107,92 +100,32 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const ctx = React.useMemo<WorkspaceContextValue>(
-    () => ({
-      openNewRun,
-      openPalette: () => setPaletteOpen(true),
-      openApprovals: () => go("/chat?items=approvals"),
-      approvals,
-      approvalsCount: approvals.length,
-      approvalsRefreshing: approvalsSnap.refreshing,
-      refreshApprovals,
-      openItem,
-    }),
-    [openNewRun, go, approvals, approvalsSnap.refreshing, refreshApprovals, openItem],
+    () => ({ openPalette: () => setPaletteOpen(true), instructBot, instructing }),
+    [instructBot, instructing],
   );
 
   const recentRuns: RunCard[] = (paletteRunsSnap.value?.items ?? []).slice(0, 8);
+  const bots: BotInfo[] = botsSnap.value?.items ?? [];
 
   return (
     <WorkspaceContext.Provider value={ctx}>
       {children}
 
-      <NewRunSheet
-        open={newRunOpen}
-        onOpenChange={setNewRunOpen}
-        onCreated={() => {
-          setNewRunOpen(false);
-        }}
-      />
-
-      <ItemDetailDialog
-        item={selectedItem}
-        bots={bots}
-        open={selectedItem !== null}
-        onOpenChange={(o) => {
-          if (!o) setSelectedItemId(null);
-        }}
-        onItemChanged={() => {
-          void refreshApprovals();
-        }}
-      />
-
       <CommandDialog open={paletteOpen} onOpenChange={setPaletteOpen} className="sm:max-w-xl">
-        <CommandInput placeholder={t("Search pages, bots, runs, or type a command…")} />
+        <CommandInput placeholder={t("搜索页面、Bot、任务，或输入命令…")} />
         <CommandList className="max-h-[60dvh]">
           <CommandEmpty>{t("No matching results.")}</CommandEmpty>
 
           <CommandGroup heading={t("Quick actions")}>
-            <CommandItem value={`new-run ${t("New run")} ${t("Create task")}`} onSelect={openNewRun}>
-              <PlusIcon />
-              <span>{t("New run")}</span>
-            </CommandItem>
-            <CommandItem
-              value={`approvals ${t("Approvals")} ${t("Pending approvals")}`}
-              onSelect={() => go("/chat?items=approvals")}
-            >
-              <ShieldCheckIcon />
-              <span>{t("Review pending approvals")}</span>
-              {approvals.length > 0 && (
-                <Badge variant="secondary" className="ml-auto font-mono text-[10px]">
-                  {approvals.length}
-                </Badge>
-              )}
-            </CommandItem>
-            <CommandItem value={`chat ${t("Open chat")}`} onSelect={() => go("/chat")}>
+            <CommandItem value={`chat ${t("Talk to a Bot")} ${t("Open chat")}`} onSelect={() => go("/chat")}>
               <MessageSquareIcon />
               <span>{t("Talk to a Bot")}</span>
             </CommandItem>
+            <CommandItem value={`findings ${t("Findings")} 漏洞库`} onSelect={() => go("/findings")}>
+              <ShieldAlertIcon />
+              <span>{t("查看全部漏洞发现")}</span>
+            </CommandItem>
           </CommandGroup>
-
-          {approvals.length > 0 && (
-            <>
-              <CommandSeparator />
-              <CommandGroup heading={t("Pending approvals")}>
-                {approvals.slice(0, 5).map((item) => (
-                  <CommandItem
-                    key={item.id}
-                    value={`approval-${item.id} #${item.number} ${item.title}`}
-                    onSelect={() => openItem(item)}
-                  >
-                    <ShieldCheckIcon className="text-amber-500" />
-                    <span className="truncate">
-                      #{item.number} {item.title}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </>
-          )}
 
           <CommandSeparator />
           <CommandGroup heading={t("Navigation")}>
@@ -206,14 +139,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
                 >
                   <Icon />
                   <span>{item.title}</span>
-                  {item.id === "chat" && approvals.length > 0 && (
-                    <Badge
-                      variant="secondary"
-                      className="ml-auto font-mono text-[10px] text-amber-600 dark:text-amber-400"
-                    >
-                      {approvals.length}
-                    </Badge>
-                  )}
                 </CommandItem>
               );
             })}
@@ -284,7 +209,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         <div className="text-muted-foreground flex items-center justify-between border-t px-3 py-2 text-[11px]">
           <span className="flex items-center gap-1.5">
             <SearchIcon className="size-3" />
-            {pathname === "/" ? t("Overview") : t("Command Palette")}
+            {t("Command Palette")}
           </span>
           <span className="flex items-center gap-1">
             <Kbd>↑↓</Kbd> {t("Navigate")}

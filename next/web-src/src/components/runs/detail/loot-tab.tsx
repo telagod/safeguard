@@ -6,6 +6,7 @@ import { Loader2Icon, SaveIcon, ShieldCheckIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { categoryLabel, SeverityBadge } from "@/components/findings-meta";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -75,9 +76,11 @@ function LootItemCard({ item, onSaved }: { item: Loot; onSaved: () => void }) {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="outline" className="font-mono text-[11px]">
-                {item.kind}
+              <SeverityBadge severity={item.severity || "medium"} />
+              <Badge variant="outline" className="text-[11px]">
+                {categoryLabel(item.category, item.kind)}
               </Badge>
+              {item.title && <CardTitle className="text-sm">{item.title}</CardTitle>}
               <Badge
                 variant="outline"
                 className={cn(

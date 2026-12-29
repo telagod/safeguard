@@ -10,6 +10,7 @@ import {
   LayoutDashboardIcon,
   RadarIcon,
   RefreshCwIcon,
+  ShieldAlertIcon,
   SlidersHorizontalIcon,
   UserRoundIcon,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { IntelSection } from "@/components/settings/intel-section";
 import { NetworkSection } from "@/components/settings/network-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { OverviewSection } from "@/components/settings/overview-section";
+import { SeverityPolicySection } from "@/components/settings/severity-policy-section";
 import { TrafficSection } from "@/components/settings/traffic-section";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -39,6 +41,7 @@ const SETTINGS_TABS = [
   "traffic",
   "intel",
   "automation",
+  "severity",
   "notifications",
   "account",
 ] as const;
@@ -54,12 +57,13 @@ export default function SettingsPage() {
     { id: "traffic", label: t("Traffic & forensics"), icon: ActivityIcon },
     { id: "intel", label: t("External intelligence"), icon: RadarIcon },
     { id: "automation", label: t("Automation & scaling"), icon: SlidersHorizontalIcon },
+    { id: "severity", label: t("评级与分类标准"), icon: ShieldAlertIcon },
     { id: "notifications", label: t("Notifications"), icon: BellIcon },
     { id: "account", label: t("Account"), icon: UserRoundIcon },
   ];
 
   const mainSnap = useSnapshot(
-    tab === "notifications" ? null : "settings:main",
+    tab === "notifications" || tab === "severity" ? null : "settings:main",
     async (signal) => {
       const [settingsRes, me, sandbox, proxyPool, queue, profilesRes] = await Promise.all([
         api.settings(signal),
@@ -103,7 +107,8 @@ export default function SettingsPage() {
           "Configure notification channels, egress routing, external intelligence, retention, and account security.",
         )}
         actions={
-          tab !== "notifications" && (
+          tab !== "notifications" &&
+          tab !== "severity" && (
             <Button
               type="button"
               variant="outline"
@@ -157,13 +162,14 @@ export default function SettingsPage() {
         {/* Active section content */}
         <div className="min-w-0">
           {tab === "notifications" && <NotificationsSection />}
-          {tab !== "notifications" && !data && (
+          {tab === "severity" && <SeverityPolicySection />}
+          {tab !== "notifications" && tab !== "severity" && !data && (
             <div className="grid gap-4">
               <Skeleton className="h-44 w-full rounded-xl" />
               <Skeleton className="h-44 w-full rounded-xl" />
             </div>
           )}
-          {tab !== "notifications" && data && (
+          {tab !== "notifications" && tab !== "severity" && data && (
             <>
               {tab === "overview" && (
                 <OverviewSection

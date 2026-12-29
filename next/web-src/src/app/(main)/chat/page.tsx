@@ -72,7 +72,7 @@ function detectMention(text: string, cursorPos: number): MentionMatch | null {
 }
 
 export default function ChatPage() {
-  const { openPalette, openNewRun } = useWorkspace();
+  const { openPalette } = useWorkspace();
   const [queryItems, setQueryItems] = useQueryState("items", "");
   const [queryItem, setQueryItem] = useQueryState("item", "");
   const [queryBotId, setQueryBotId] = useQueryState("bot", "");

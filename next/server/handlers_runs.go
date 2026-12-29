@@ -137,43 +137,6 @@ func (s *Server) handleRunUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"totals": tot, "items": items})
 }
 
-func (s *Server) handleListLoot(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	items, err := s.Store.ListAllLoot(r.Context(), strings.TrimSpace(q.Get("verdict")), strings.TrimSpace(q.Get("disposition")), strings.TrimSpace(q.Get("q")), limit)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if items == nil {
-		items = []*store.Loot{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items})
-}
-
-func (s *Server) handlePatchLoot(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeErr(w, 400, "invalid id")
-		return
-	}
-	var body struct {
-		Disposition string   `json:"disposition"`
-		Note        string   `json:"note"`
-		Tags        []string `json:"tags"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, 400, "invalid json")
-		return
-	}
-	l, err := s.Store.UpdateLootDisposition(r.Context(), id, body.Disposition, body.Note, body.Tags)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	writeJSON(w, 200, l)
-}
-
 // --- usage analytics ---
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {

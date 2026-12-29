@@ -1,13 +1,14 @@
 import {
-  Activity,
+  Bot,
   Brain,
   Coins,
+  FolderKanban,
   Gauge,
+  LibraryBig,
   type LucideIcon,
   MessageSquare,
   Settings2,
-  ShieldCheck,
-  SquareTerminal,
+  ShieldAlert,
 } from "lucide-react";
 
 import { t } from "@/i18n";
@@ -30,9 +31,16 @@ export const workspaceGroup: NavGroup = {
   id: "workspace",
   label: t("Workspace"),
   items: [
-    { id: "overview", title: t("Overview"), url: "/", icon: SquareTerminal, keywords: [t("Home"), t("Dashboard")] },
+    { id: "overview", title: t("作战态势"), url: "/", icon: Bot, keywords: [t("Home"), t("Dashboard"), "态势"] },
     { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare, keywords: [t("Bots"), t("Agent Chat")] },
-    { id: "runs", title: t("Runs"), url: "/runs", icon: Activity, keywords: [t("Tasks"), t("Run history")] },
+    { id: "findings", title: t("Findings"), url: "/findings", icon: ShieldAlert, keywords: ["漏洞", "发现", "战果"] },
+    {
+      id: "runs",
+      title: t("Runs"),
+      url: "/runs",
+      icon: FolderKanban,
+      keywords: [t("Tasks"), t("Run history"), "任务运行"],
+    },
   ],
 };
 
@@ -40,6 +48,7 @@ export const resourcesGroup: NavGroup = {
   id: "resources",
   label: t("Resources"),
   items: [
+    { id: "skills", title: "Skills", url: "/skills", icon: LibraryBig, keywords: ["技能", "playbooks"] },
     { id: "models", title: t("Models"), url: "/models", icon: Brain, keywords: [t("LLM"), t("Model channels")] },
     { id: "usage", title: t("Usage"), url: "/usage", icon: Coins, keywords: [t("LLM Usage"), t("Tokens")] },
   ],
@@ -58,22 +67,25 @@ export const navGroups: NavGroup[] = [workspaceGroup, resourcesGroup, systemGrou
 
 export const sidebarItems: NavItem[] = navGroups.flatMap((g) => g.items);
 
-// Mobile bottom bar: daily work destinations first; Settings, Models, Usage live under "More".
-export const mobilePrimaryItems: NavItem[] = workspaceGroup.items.filter((item) =>
-  ["overview", "chat", "runs"].includes(item.id),
-);
-mobilePrimaryItems.push(systemGroup.items[0]);
+// Mobile bottom bar: 态势 · 对话 · 发现 · 运行 + 更多 (no manual new-task button).
+export const mobilePrimaryItems: NavItem[] = [
+  workspaceGroup.items[0],
+  workspaceGroup.items[1],
+  workspaceGroup.items[2],
+  workspaceGroup.items[3],
+];
 
 export const commandNavItems: (NavItem & { group: string })[] = navGroups.flatMap((g) =>
   g.items.map((item) => ({ ...item, group: g.label })),
 );
 
-// Sub-page labels used for breadcrumbs (longest url/query match wins).
 export const sectionLabels: Record<string, string> = {
-  "/": t("Overview"),
+  "/": t("作战态势"),
   "/chat": t("Chat"),
+  "/findings": t("Findings"),
   "/runs": t("Runs"),
   "/runs/detail": t("Run details"),
+  "/skills": "Skills",
   "/models": t("Models"),
   "/usage": t("Usage"),
   "/system": t("System"),
@@ -87,10 +99,7 @@ export const SETTINGS_TAB_LABELS: Record<string, string> = {
   traffic: t("Traffic & forensics"),
   intel: t("External intelligence"),
   automation: t("Automation & scaling"),
+  severity: t("评级与分类标准"),
   notifications: t("Notifications"),
   account: t("Account"),
-};
-
-export const QUICK_ACTION_ICONS = {
-  approvals: ShieldCheck,
 };

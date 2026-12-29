@@ -16,9 +16,11 @@ import (
 	"github.com/telagod/safeguard/kernel/orch"
 	"github.com/telagod/safeguard/next/agents"
 	"github.com/telagod/safeguard/next/auth"
+	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
+	"github.com/telagod/safeguard/next/skillsvc"
 	"github.com/telagod/safeguard/next/store"
 )
 
@@ -41,10 +43,25 @@ type Server struct {
 	// Optional: when nil, chat/supervisor routes return 503 and run handlers use Manager directly.
 	Agents *agents.Service
 	Facade *agents.Facade
+	// Skills is the persistent skill library manager (optional).
+	Skills *skillsvc.Library
 }
 
 // New builds the http.Handler with all routes registered.
 func New(s *Server) http.Handler {
+	if s.Store != nil {
+		go func() {
+			p := findings.LoadPolicy(context.Background(), s.Store)
+			_, _ = s.Store.ClassifyUncategorizedLoot(context.Background(), 5000, func(l *store.Loot) (string, string, string) {
+				cat, sev := p.Classify(l.Kind, l.VulnClass, l.Title, l.Plain, "")
+				title := l.Title
+				if title == "" {
+					title = shortTitleFromPlain(l.Plain, l.VulnClass)
+				}
+				return cat, sev, title
+			})
+		}()
+	}
 	if s.Guard == nil {
 		s.Guard = netguard.New()
 		if s.Manager != nil {
@@ -141,6 +158,22 @@ func New(s *Server) http.Handler {
 	// Loot triage
 	mux.HandleFunc("GET /api/loot", s.handleListLoot)
 	mux.HandleFunc("PATCH /api/loot/{id}", s.handlePatchLoot)
+	mux.HandleFunc("GET /api/findings/policy", s.handleGetFindingsPolicy)
+	mux.HandleFunc("PUT /api/findings/policy", s.handlePutFindingsPolicy)
+	mux.HandleFunc("POST /api/findings/policy/preset", s.handleApplyFindingsPreset)
+	mux.HandleFunc("POST /api/findings/reclassify", s.handleReclassifyFindings)
+
+	// Skills library management
+	mux.HandleFunc("GET /api/skills", s.handleListSkills)
+	mux.HandleFunc("POST /api/skills", s.handleCreateSkill)
+	mux.HandleFunc("POST /api/skills/upload", s.handleUploadSkillZip)
+	mux.HandleFunc("PATCH /api/skills/{name}/meta", s.handlePatchSkillMeta)
+	mux.HandleFunc("DELETE /api/skills/{name}", s.handleDeleteSkill)
+	mux.HandleFunc("GET /api/skills/{name}/files", s.handleListSkillFiles)
+	mux.HandleFunc("GET /api/skills/{name}/file", s.handleReadSkillFile)
+	mux.HandleFunc("PUT /api/skills/{name}/file", s.handleWriteSkillFile)
+	mux.HandleFunc("POST /api/skills/{name}/dirs", s.handleMkdirSkillDir)
+	mux.HandleFunc("DELETE /api/skills/{name}/file", s.handleDeleteSkillPath)
 
 	// Usage analytics
 	mux.HandleFunc("GET /api/usage/summary", s.handleUsageSummary)

@@ -134,10 +134,10 @@ export function NewRunSheet({
     const cidrs = parseListInput(scopeCidrs);
     if (cidrs.length > 0) input.scope_cidrs = cidrs;
 
-    const rounds = Math.trunc(Number(maxRounds));
-    if (maxRounds.trim() && Number.isFinite(rounds) && rounds > 0) input.max_rounds = rounds;
-    const dur = Math.trunc(Number(maxDurationSec));
-    if (maxDurationSec.trim() && Number.isFinite(dur) && dur > 0) input.max_duration_sec = dur;
+    const rounds = maxRounds.trim() ? Math.trunc(Number(maxRounds)) : 0;
+    if (Number.isFinite(rounds) && rounds >= 0) input.max_rounds = rounds;
+    const dur = maxDurationSec.trim() ? Math.trunc(Number(maxDurationSec)) : 0;
+    if (Number.isFinite(dur) && dur >= 0) input.max_duration_sec = dur;
 
     if (selectedProfileIds.length > 0) {
       input.profile_ids = selectedProfileIds;
@@ -293,7 +293,7 @@ export function NewRunSheet({
                 min={0}
                 value={maxRounds}
                 disabled={submitting}
-                placeholder={String(defaults?.max_rounds ?? 200)}
+                placeholder="0（不限）"
                 onChange={(e) => setMaxRounds(e.target.value)}
               />
             </div>
@@ -307,7 +307,7 @@ export function NewRunSheet({
                 min={0}
                 value={maxDurationSec}
                 disabled={submitting}
-                placeholder={String(defaults?.max_duration_sec ?? 14400)}
+                placeholder="0（不限）"
                 onChange={(e) => setMaxDurationSec(e.target.value)}
               />
             </div>

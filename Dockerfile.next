@@ -36,7 +36,7 @@ RUN apk add --no-cache ca-certificates curl tzdata
 # required by strict safeguard-runner Landlock checks. It never mounts docker.sock.
 USER 0:0
 COPY --from=build /out/safeguard-next /usr/local/bin/safeguard-next
-COPY next/skills/ /opt/next-skills/
-RUN chmod -R a+rX /opt/next-skills
+COPY next/skills/ /opt/next-skills-builtin/
+RUN chmod -R a+rX /opt/next-skills-builtin
 EXPOSE 18787
 ENTRYPOINT ["/usr/local/bin/safeguard-next"]

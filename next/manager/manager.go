@@ -23,6 +23,7 @@ import (
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
+	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/notify"
@@ -250,6 +251,7 @@ type LifecycleEvent struct {
 	Status   string    `json:"status,omitempty"`
 	Summary  string    `json:"summary,omitempty"`
 	VulnType string    `json:"vuln_type,omitempty"`
+	Severity string    `json:"severity,omitempty"`
 	At       time.Time `json:"at"`
 }
 
@@ -445,10 +447,18 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		}
 	}
 	st := m.settings.Current(ctx)
-	if in.MaxRounds <= 0 {
+	if in.MaxRounds < 0 {
+		in.MaxRounds = 0
+	}
+	if in.MaxDurationSec < 0 {
+		in.MaxDurationSec = 0
+	}
+	// Explicit values win; 0 means unlimited (defaults are 0 = unlimited). Only fall back to
+	// non-zero settings when defaults themselves are configured as caps.
+	if in.MaxRounds == 0 && st.Defaults.MaxRounds > 0 {
 		in.MaxRounds = st.Defaults.MaxRounds
 	}
-	if in.MaxDurationSec <= 0 {
+	if in.MaxDurationSec == 0 && st.Defaults.MaxDurationSec > 0 {
 		in.MaxDurationSec = st.Defaults.MaxDurationSec
 	}
 	allowPub := false
@@ -513,18 +523,15 @@ func (m *Manager) signalScheduler() {
 	}
 }
 
-// effectiveMaxConcurrent returns the current concurrency cap.
+// effectiveMaxConcurrent returns the current concurrency cap (0 = unlimited).
 func (m *Manager) effectiveMaxConcurrent() int {
 	if m.settings != nil {
 		s := m.settings.Current(context.Background())
-		if s.Autoscale.MaxConcurrent > 0 {
+		if s.Autoscale.MaxConcurrent >= 0 {
 			return s.Autoscale.MaxConcurrent
 		}
 	}
-	if m.cfg.MaxConcurrent > 0 {
-		return m.cfg.MaxConcurrent
-	}
-	return 3
+	return 32
 }
 
 // schedulerLoop admits queued runs while slots are free and pressure allows.
@@ -554,7 +561,8 @@ func (m *Manager) scheduleOnce() {
 	maxC := m.effectiveMaxConcurrent()
 	paused := false
 	reason := ""
-	// Pressure-aware mode: hold new admissions while the host is under pressure.
+	// Pressure-aware mode: hold new admissions while the host is under pressure (always on when unlimitedConcurrent
+	// unless Mode == "off").
 	if s.Autoscale.Mode == "pressure_aware" {
 		cpu, mem := m.monitor.HostPressure()
 		disk := m.monitor.HostDiskPercent()
@@ -568,11 +576,12 @@ func (m *Manager) scheduleOnce() {
 		paused = true
 		reason = "全部模型渠道处于冷却中"
 	}
-	if !paused && s.Autoscale.Mode != "off" && running >= maxC {
+	unlimitedConcurrent := maxC <= 0
+	if !paused && !unlimitedConcurrent && running >= maxC {
 		reason = fmt.Sprintf("并发已满（%d/%d）", running, maxC)
 	}
 	m.mu.Lock()
-	m.paused = paused || running >= maxC
+	m.paused = paused || (!unlimitedConcurrent && running >= maxC)
 	m.pausedReason = reason
 	m.mu.Unlock()
 	if paused {
@@ -599,8 +608,8 @@ func (m *Manager) scheduleOnce() {
 	botActiveCount := map[string]int{}
 	botMaxRuns := map[string]int{}
 	botKnown := map[string]bool{}
-	for running < maxC {
-		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 50)
+	for unlimitedConcurrent || running < maxC {
+		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 100)
 		if err != nil || len(queued) == 0 {
 			return
 		}
@@ -1015,13 +1024,27 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	if contextBudget < 90_000 {
 		contextBudget = 90_000
 	}
+	maxRounds := r.MaxRounds
+	if maxRounds <= 0 {
+		maxRounds = -1 // unlimited rounds
+	}
+	maxDur := time.Duration(r.MaxDurationSec) * time.Second
+	if r.MaxDurationSec <= 0 {
+		maxDur = -1 // unlimited duration
+	}
+	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
 	orchCfg := orch.Config{
+		ExtraPromptTail: polTail,
 		WorkDir:            workDir,
 		Provider:           provider,
 		Model:              modelName,
 		Backend:            backend,
-		MaxRounds:          r.MaxRounds,
-		MaxDuration:        time.Duration(r.MaxDurationSec) * time.Second,
+		MaxRounds:          maxRounds,
+		MaxDuration:        maxDur,
+		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
+		ForkMaxConcurrent:  0,
+		ForkMaxRounds:      0,
+		ForkTimeout:        0,
 		ContextTokenBudget: contextBudget,
 		ModelMaxTokens:     modelMaxTokens,
 		ReasoningEffort:    mc.ReasoningEffort,
@@ -1053,12 +1076,19 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 			} else if v.Status == orch.VerdictSealed {
 				qual = "sealed"
 			}
+			pol := findings.LoadPolicy(context.Background(), m.store)
+			cat, sev := pol.Classify(kind, v.VulnClass, "", v.Plain, v.Severity)
+			title := shortFindingTitle(v.Plain, v.VulnClass)
 			_ = m.store.UpsertLoot(context.Background(), &store.Loot{
 				RunID:         r.ID,
 				DedupKey:      v.Key,
 				Kind:          kind,
 				Target:        v.Target,
 				VulnClass:     v.VulnClass,
+				Title:         title,
+				Category:      cat,
+				Severity:      sev,
+				SeveritySource: "auto",
 				Plain:         v.Plain,
 				Fix:           v.Fix,
 				Evidence:      v.PoCEvidence,
@@ -1070,8 +1100,8 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				Occurrences:   v.Occurrences,
 			})
 			if v.Status == orch.VerdictVerified {
-				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "确认战果：" + v.Plain, Data: map[string]any{"verdict": v.Status, "target": v.Target, "plain": v.Plain}})
-				m.emitLifecycle(LifecycleEvent{Kind: "run_loot", RunID: r.ID, Target: v.Target, VulnType: firstNonEmpty(v.VulnClass, kind), Summary: v.Plain, At: time.Now().UTC()})
+				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "确认战果：" + v.Plain, Data: map[string]any{"verdict": v.Status, "target": v.Target, "plain": v.Plain, "severity": sev, "category": cat}})
+				m.emitLifecycle(LifecycleEvent{Kind: "run_loot", RunID: r.ID, Target: v.Target, VulnType: firstNonEmpty(v.VulnClass, kind), Severity: sev, Summary: v.Plain, At: time.Now().UTC()})
 				m.notify.Emit(context.Background(), notify.Event{Kind: "loot_verified", RunID: r.ID, Title: "新确认战果：" + firstNonEmpty(v.VulnClass, kind), Summary: v.Plain})
 			}
 		},
@@ -1303,7 +1333,7 @@ func (m *Manager) SaveRetryPolicy(ctx context.Context, p models.RetryPolicy) err
 func (m *Manager) startIntelBroker(ctx context.Context, r *store.Run) func(*orch.Config) {
 	return func(cfg *orch.Config) {
 		cfg.ExtraHelpers = map[string]string{"orch-intel": orchIntelHelper}
-		cfg.ExtraPromptTail = intelPromptTail
+		cfg.ExtraPromptTail = strings.TrimSpace(cfg.ExtraPromptTail + "\n\n" + intelPromptTail)
 		if m.cfg.WorkspaceRoot == "" {
 			return
 		}
@@ -1527,3 +1557,25 @@ func clipStr(s string, n int) string {
 	}
 	return string(r[:n]) + "…"
 }
+
+func shortFindingTitle(plain, vulnClass string) string {
+	p := strings.TrimSpace(plain)
+	// Take first sentence/clause up to 48 runes.
+	for _, sep := range []string{"。", "；", "\n", ". "} {
+		if idx := strings.Index(p, sep); idx > 0 {
+			p = p[:idx]
+			break
+		}
+	}
+	r := []rune(p)
+	if len(r) > 48 {
+		p = string(r[:48]) + "…"
+	}
+	if p == "" {
+		return vulnClass
+	}
+	return p
+}
+
+// SkillsDir returns the configured skills library directory.
+func (m *Manager) SkillsDir() string { return m.cfg.SkillsDir }

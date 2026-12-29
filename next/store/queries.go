@@ -450,13 +450,23 @@ func (s *Store) UpsertLoot(ctx context.Context, l *Loot) error {
 			qual = "sealed"
 		}
 	}
+	if l.SeveritySource == "" {
+		l.SeveritySource = "auto"
+	}
+	if l.Severity == "" {
+		l.Severity = "medium"
+	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO v2_loot
-        (run_id, dedup_key, kind, target, vuln_class, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,GREATEST(1,$14),now())
+        (run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,GREATEST(1,$18),now())
         ON CONFLICT (run_id, dedup_key) DO UPDATE SET
             kind = CASE WHEN EXCLUDED.kind <> '' THEN EXCLUDED.kind ELSE v2_loot.kind END,
             target = CASE WHEN EXCLUDED.target <> '' THEN EXCLUDED.target ELSE v2_loot.target END,
             vuln_class = CASE WHEN EXCLUDED.vuln_class <> '' THEN EXCLUDED.vuln_class ELSE v2_loot.vuln_class END,
+            title = CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE v2_loot.title END,
+            category = CASE WHEN EXCLUDED.category <> '' AND v2_loot.severity_source <> 'manual' THEN EXCLUDED.category WHEN EXCLUDED.category <> '' AND v2_loot.category = '' THEN EXCLUDED.category ELSE v2_loot.category END,
+            severity = CASE WHEN v2_loot.severity_source = 'manual' THEN v2_loot.severity ELSE EXCLUDED.severity END,
+            severity_source = CASE WHEN v2_loot.severity_source = 'manual' THEN 'manual' ELSE EXCLUDED.severity_source END,
             plain = CASE WHEN EXCLUDED.plain <> '' THEN EXCLUDED.plain ELSE v2_loot.plain END,
             fix = CASE WHEN EXCLUDED.fix <> '' THEN EXCLUDED.fix ELSE v2_loot.fix END,
             evidence = CASE WHEN EXCLUDED.evidence <> '' THEN EXCLUDED.evidence ELSE v2_loot.evidence END,
@@ -467,27 +477,30 @@ func (s *Store) UpsertLoot(ctx context.Context, l *Loot) error {
             reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE v2_loot.reason END,
             occurrences = v2_loot.occurrences + 1,
             updated_at = now()`,
-		l.RunID, l.DedupKey, l.Kind, l.Target, l.VulnClass, l.Plain, l.Fix, l.Evidence, l.Verdict, qual, l.SpendUSD, l.SpendKnown, l.Reason, maxInt(1, l.Occurrences))
+		l.RunID, l.DedupKey, l.Kind, l.Target, l.VulnClass, l.Title, l.Category, l.Severity, l.SeveritySource, l.Plain, l.Fix, l.Evidence, l.Verdict, qual, l.SpendUSD, l.SpendKnown, l.Reason, maxInt(1, l.Occurrences))
 	return err
 }
 
-const lootCols = `id, run_id, dedup_key, kind, target, vuln_class, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, disposition, note, tags`
+const lootCols = `id, run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, disposition, note, tags`
 
 func scanLoot(row interface{ Scan(...any) error }) (*Loot, error) {
 	var l Loot
 	var tags []byte
-	if err := row.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt, &l.Disposition, &l.Note, &tags); err != nil {
+	if err := row.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Title, &l.Category, &l.Severity, &l.SeveritySource, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt, &l.Disposition, &l.Note, &tags); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	_ = json.Unmarshal(tags, &l.Tags)
+	if l.Severity == "" {
+		l.Severity = "medium"
+	}
 	return &l, nil
 }
 
 func (s *Store) ListLoot(ctx context.Context, runID string) ([]*Loot, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE run_id=$1 ORDER BY (verdict='verified') DESC, id ASC`, runID)
+	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE run_id=$1 ORDER BY (verdict='verified') DESC, CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, id ASC`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -503,14 +516,38 @@ func (s *Store) ListLoot(ctx context.Context, runID string) ([]*Loot, error) {
 	return out, rows.Err()
 }
 
-// ListAllLoot returns loot across all runs (newest first), optionally filtered.
+// LootFilter filters global loot queries (/api/loot).
+type LootFilter struct {
+	Verdict     string // comma-separated allowed
+	Severity    string // comma-separated allowed
+	Category    string
+	Disposition string
+	Q           string
+	Limit       int
+}
+
+// ListAllLoot returns loot across all runs (severity-ordered then newest), filtered.
 func (s *Store) ListAllLoot(ctx context.Context, verdict, disposition, q string, limit int) ([]*Loot, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
+	return s.QueryLoot(ctx, LootFilter{Verdict: verdict, Disposition: disposition, Q: q, Limit: limit})
+}
+
+// QueryLoot runs a filtered, severity-prioritized query over v2_loot.
+func (s *Store) QueryLoot(ctx context.Context, f LootFilter) ([]*Loot, error) {
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 200
 	}
+	csvMatch := `($1='' OR verdict = ANY(string_to_array($1, ',')))`
+	_ = csvMatch
 	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot
-        WHERE ($1='' OR verdict=$1) AND ($2='' OR disposition=$2) AND ($3='' OR plain ILIKE '%'||$3||'%' OR target ILIKE '%'||$3||'%' OR vuln_class ILIKE '%'||$3||'%')
-        ORDER BY updated_at DESC, id DESC LIMIT $4`, verdict, disposition, q, limit)
+        WHERE ($1='' OR verdict = ANY(string_to_array($1, ',')))
+          AND ($2='' OR disposition=$2)
+          AND ($3='' OR plain ILIKE '%'||$3||'%' OR target ILIKE '%'||$3||'%' OR vuln_class ILIKE '%'||$3||'%' OR title ILIKE '%'||$3||'%')
+          AND ($4='' OR severity = ANY(string_to_array($4, ',')))
+          AND ($5='' OR category=$5)
+        ORDER BY (verdict='verified') DESC,
+                 CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+                 updated_at DESC, id DESC
+        LIMIT $6`, f.Verdict, f.Disposition, f.Q, f.Severity, f.Category, f.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +563,25 @@ func (s *Store) ListAllLoot(ctx context.Context, verdict, disposition, q string,
 	return out, rows.Err()
 }
 
-// GetLoot returns one loot row by id.
+// LootSeverityCounts returns counts of verified loot by severity (for dashboard / findings header).
+func (s *Store) LootSeverityCounts(ctx context.Context) (map[string]int64, error) {
+	out := map[string]int64{"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+	rows, err := s.pool.Query(ctx, `SELECT COALESCE(NULLIF(severity,''),'medium'), count(*) FROM v2_loot WHERE verdict='verified' GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int64
+		if err := rows.Scan(&k, &n); err != nil {
+			return nil, err
+		}
+		out[k] = n
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) GetLoot(ctx context.Context, id int64) (*Loot, error) {
 	return scanLoot(s.pool.QueryRow(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE id=$1`, id))
 }
@@ -613,4 +668,67 @@ func (s *Store) AppendRunObjective(ctx context.Context, id, text string) (*Run, 
 	}
 	r.Objective = obj
 	return r, nil
+}
+
+// UpdateLootClassification manually overrides a finding's severity/category (marks severity_source='manual').
+func (s *Store) UpdateLootClassification(ctx context.Context, id int64, category, severity, title string) (*Loot, error) {
+	cur, err := s.GetLoot(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if category == "" {
+		category = cur.Category
+	}
+	if severity == "" {
+		severity = cur.Severity
+	}
+	if title == "" {
+		title = cur.Title
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE v2_loot SET category=$2, severity=$3, severity_source='manual', title=$4 WHERE id=$1`, id, category, severity, title)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetLoot(ctx, id)
+}
+
+// ClassifyUncategorizedLoot updates rows missing category/severity using fn, skipping manual overrides.
+func (s *Store) ClassifyUncategorizedLoot(ctx context.Context, limit int, fn func(*Loot) (category, severity, title string)) (int, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+lootCols+` FROM v2_loot WHERE (severity='' OR category='') AND severity_source <> 'manual' ORDER BY id ASC LIMIT $1`, limit)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var items []*Loot
+	for rows.Next() {
+		l, err := scanLoot(rows)
+		if err != nil {
+			return 0, err
+		}
+		items = append(items, l)
+	}
+	rows.Close()
+	updated := 0
+	for _, l := range items {
+		cat, sev, title := fn(l)
+		if _, err := s.pool.Exec(ctx, `UPDATE v2_loot SET category=$2, severity=$3, title=$4 WHERE id=$1 AND severity_source <> 'manual'`, l.ID, cat, sev, title); err == nil {
+			updated++
+		}
+	}
+	return updated, nil
+}
+
+// ReclassifyLootAuto updates auto-managed rows' category/severity without touching manual overrides.
+func (s *Store) ReclassifyLootAuto(ctx context.Context, id int64, category, severity, title string) (*Loot, error) {
+	if category != "" || severity != "" {
+		_, err := s.pool.Exec(ctx, `UPDATE v2_loot SET
+            category = CASE WHEN $2 <> '' THEN $2 ELSE category END,
+            severity = CASE WHEN $3 <> '' THEN $3 ELSE severity END,
+            title = CASE WHEN title = '' AND $4 <> '' THEN $4 ELSE title END
+            WHERE id=$1 AND severity_source <> 'manual'`, id, category, severity, title)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.GetLoot(ctx, id)
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/server"
+	"github.com/telagod/safeguard/next/skillsvc"
 	"github.com/telagod/safeguard/next/settings"
 	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/web"
@@ -47,7 +48,7 @@ func main() {
 		dataDir      = flag.String("data-dir", envOr("DATA_DIR", "./data-next"), "data directory")
 		wsRoot       = flag.String("workspace-root", envOr("WORKSPACE_ROOT", "/app/data-next/tasks"), "host workspace root mounted by runner")
 		auRoot       = flag.String("audit-root", envOr("AUDIT_ROOT", "/app/data-next/egress-audit"), "host audit root mounted by runner")
-		skillsDir    = flag.String("skills-dir", envOr("SKILLS_DIR", "/opt/next-skills"), "skills library directory (mounted into sandbox)")
+		skillsDir    = flag.String("skills-dir", envOr("SKILLS_DIR", ""), "skills library directory (mounted into sandbox); default <data-dir>/skills-library")
 		origins      = flag.String("allowed-origins", envOr("SAFEGUARD_NEXT_ALLOWED_ORIGINS", ""), "comma-separated CORS origins (empty = same-origin)")
 		version      = flag.String("version", "next-dev", "reported version")
 	)
@@ -86,11 +87,23 @@ func main() {
 		log.Printf("setup token warning: %v", err)
 	}
 
+	builtinSkillsDir := envOr("SKILLS_BUILTIN_DIR", "/opt/next-skills-builtin")
+	effectiveSkillsDir := *skillsDir
+	if effectiveSkillsDir == "" {
+		effectiveSkillsDir = filepath.Join(*dataDir, "skills-library")
+	}
+	skillLib := skillsvc.New(effectiveSkillsDir, builtinSkillsDir)
+	if err := skillLib.Init(); err != nil {
+		log.Printf("skills library init warning: %v", err)
+	} else if items, lerr := skillLib.List(); lerr == nil {
+		log.Printf("[safeguard-next] skills library ready: %d skills in %s", len(items), effectiveSkillsDir)
+	}
+
 	mgr, err := manager.New(manager.Config{
 		DataDir:       filepath.Join(*dataDir, "artifacts"),
 		WorkspaceRoot: *wsRoot,
 		AuditRoot:     *auRoot,
-		SkillsDir:     *skillsDir,
+		SkillsDir:     effectiveSkillsDir,
 		RunnerURL:     *runnerURL,
 		RunnerToken:   *runnerToken,
 		RunIsolation:  *runIsolation,
@@ -138,6 +151,7 @@ func main() {
 	}
 	staticFS := web.FS()
 	h := server.New(&server.Server{
+		Skills: skillLib,
 		Store: st, Models: mm, Manager: mgr, Auth: authSvc, Guard: guard,
 		AllowedOrigins: allowed, Version: *version, StaticFS: staticFS,
 		Agents: agentSvc, Facade: agentFacade,

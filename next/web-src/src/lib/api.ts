@@ -26,6 +26,7 @@ import type {
   DefaultsSettings,
   EgressRule,
   EgressSettings,
+  FindingsPolicy,
   HealthResponse,
   IntelSettings,
   IntelTestResult,
@@ -59,6 +60,7 @@ import type {
   SandboxResponse,
   SchedulerInfo,
   SettingsResponse,
+  SkillSummary,
   SupervisorStatus,
   SupervisorWakeup,
   UpdateBotPatch,
@@ -215,10 +217,60 @@ export const api = {
     get<{ totals: UsageTotals; items: LLMUsage[] }>(`/runs/${encodeURIComponent(id)}/usage${qs({ limit })}`, signal),
 
   // --- loot ---
-  loot: (params: { verdict?: string; disposition?: string; q?: string; limit?: number } = {}, signal?: AbortSignal) =>
-    get<{ items: Loot[] }>(`/loot${qs(params)}`, signal),
-  patchLoot: (id: number, body: { disposition?: string; note?: string; tags?: string[] }) =>
-    patch<Loot>(`/loot/${id}`, body),
+  loot: (
+    params: {
+      verdict?: string;
+      severity?: string;
+      category?: string;
+      disposition?: string;
+      q?: string;
+      limit?: number;
+    } = {},
+    signal?: AbortSignal,
+  ) => get<{ items: Loot[]; severity_counts?: Record<string, number> }>(`/loot${qs(params)}`, signal),
+  patchLoot: (
+    id: number,
+    body: {
+      disposition?: string;
+      note?: string;
+      tags?: string[];
+      severity?: string;
+      category?: string;
+      title?: string;
+    },
+  ) => patch<Loot>(`/loot/${id}`, body),
+  findingsPolicy: (signal?: AbortSignal) =>
+    get<{ policy: FindingsPolicy; presets: Record<string, FindingsPolicy> }>("/findings/policy", signal),
+  saveFindingsPolicy: (policy: FindingsPolicy) => put<{ policy: FindingsPolicy }>("/findings/policy", policy),
+  applyFindingsPreset: (preset: string, reclassifyAll = false) =>
+    post<{ policy: FindingsPolicy }>("/findings/policy/preset", { preset, reclassify_all: reclassifyAll }),
+  reclassifyFindings: () => post<{ ok: boolean; processed: number }>("/findings/reclassify", {}),
+
+  // --- skills ---
+  skills: (signal?: AbortSignal) => get<{ items: SkillSummary[] }>("/skills", signal),
+  createSkill: (body: { name: string; description: string; instructions?: string }) =>
+    post<{ ok: boolean; name: string }>("/skills", body),
+  updateSkillMeta: (name: string, body: { enabled?: boolean; description?: string }) =>
+    patch<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/meta`, body),
+  deleteSkill: (name: string) => del<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}`),
+  skillFiles: (name: string, signal?: AbortSignal) =>
+    get<{ files: string[] }>(`/skills/${encodeURIComponent(name)}/files`, signal),
+  skillFile: (name: string, path: string, signal?: AbortSignal) =>
+    get<{ path: string; content: string }>(`/skills/${encodeURIComponent(name)}/file${qs({ path })}`, signal),
+  saveSkillFile: (name: string, path: string, content: string) =>
+    put<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/file`, { path, content }),
+  createSkillDir: (name: string, path: string) =>
+    post<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/dirs`, { path }),
+  deleteSkillPath: (name: string, path: string) =>
+    del<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}/file${qs({ path })}`),
+  uploadSkillZip: async (file: File, overwrite: boolean) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("overwrite", overwrite ? "true" : "false");
+    const r = await apiFetch(`${API_BASE}/skills/upload`, { method: "POST", body: form });
+    if (!r.ok) throw new ApiError(await errorMessage(r, `upload: ${r.status}`), r.status);
+    return parseJSON<{ ok: boolean; name: string }>(r);
+  },
 
   // --- usage analytics ---
   usageSummary: (days = 30, signal?: AbortSignal) =>

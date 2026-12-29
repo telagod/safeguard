@@ -333,13 +333,12 @@ export function BotDetailSheet({
 
                       <div className="grid gap-1.5">
                         <Label htmlFor="bot-detail-autonomy">{t("Autonomy mode")}</Label>
-                        <Select value={autonomy} disabled={saving} onValueChange={setAutonomy}>
+                        <Select value="bounded" disabled onValueChange={setAutonomy}>
                           <SelectTrigger id="bot-detail-autonomy" className="w-full">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="bounded">{t("Bounded (auto within quotas)")}</SelectItem>
-                            <SelectItem value="supervised">{t("Supervised (approve every run)")}</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>

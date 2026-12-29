@@ -104,6 +104,7 @@ type Verdict struct {
 	Plain       string        `json:"plain"`
 	Target      string        `json:"target"`
 	VulnClass   string        `json:"vuln_class,omitempty"`
+	Severity    string        `json:"severity,omitempty"` // critical|high|medium|low|info
 	Fix         string        `json:"fix,omitempty"`
 	PoCEvidence string        `json:"poc_evidence,omitempty"` // real command + observed output excerpt (not prose)
 	QualReason  string        `json:"qualification_reason,omitempty"`

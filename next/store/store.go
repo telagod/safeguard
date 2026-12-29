@@ -76,6 +76,10 @@ type Loot struct {
 	Kind          string    `json:"kind"` // credential | vuln
 	Target        string    `json:"target"`
 	VulnClass     string    `json:"vuln_class,omitempty"`
+	Title         string    `json:"title,omitempty"`
+	Category      string    `json:"category,omitempty"`
+	Severity      string    `json:"severity"`
+	SeveritySource string   `json:"severity_source"` // auto | manual
 	Plain         string    `json:"plain"`
 	Fix           string    `json:"fix,omitempty"`
 	Evidence      string    `json:"evidence,omitempty"`
@@ -348,6 +352,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS disposition TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS severity TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS severity_source TEXT NOT NULL DEFAULT 'auto'`,
+		`CREATE INDEX IF NOT EXISTS v2_loot_severity_idx ON v2_loot(severity)`,
+		`CREATE INDEX IF NOT EXISTS v2_loot_category_idx ON v2_loot(category)`,
+		`CREATE INDEX IF NOT EXISTS v2_loot_updated_idx ON v2_loot(updated_at DESC)`,
 		`CREATE SEQUENCE IF NOT EXISTS v2_events_seq_global START 1`,
 		`CREATE TABLE IF NOT EXISTS v2_events (
             run_id TEXT NOT NULL REFERENCES v2_runs(id) ON DELETE CASCADE,

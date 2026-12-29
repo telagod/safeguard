@@ -120,6 +120,21 @@ func EnsureSkills(leafDir, srcSkillsDir string) (int, error) {
 		if rerr != nil || rel == "." {
 			return rerr
 		}
+		// Skip disabled skills (top-level dir containing .disabled) and internal marker files.
+		parts := strings.Split(rel, string(os.PathSeparator))
+		if strings.HasPrefix(parts[0], ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		skillRoot := filepath.Join(srcSkillsDir, parts[0])
+		if _, err := os.Stat(filepath.Join(skillRoot, ".disabled")); err == nil {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		// Never follow symlinks out of skills tree.
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil

@@ -32,24 +32,35 @@ func (o *Orch) SpawnFork(question string) bool {
 	if o.forksSem == nil {
 		return false
 	}
-	// Non-blocking slot acquisition: if 2 forks are already running, skip.
-	select {
-	case o.forksSem <- struct{}{}:
-	default:
-		return false
+	unbounded := o.cfg.ForkMaxConcurrent <= 0
+	if !unbounded {
+		// Non-blocking slot acquisition when a cap is configured.
+		select {
+		case o.forksSem <- struct{}{}:
+		default:
+			return false
+		}
 	}
 
 	o.forkMu.Lock()
 	if o.shuttingDown {
 		o.forkMu.Unlock()
-		<-o.forksSem
+		if !unbounded {
+			<-o.forksSem
+		}
 		return false
 	}
 	parent := o.runCtx
 	if parent == nil {
 		parent = context.Background()
 	}
-	forkCtx, cancel := context.WithTimeout(llm.WithPurpose(parent, "fork"), o.cfg.ForkTimeout)
+	var forkCtx context.Context
+	var cancel context.CancelFunc
+	if o.cfg.ForkTimeout > 0 {
+		forkCtx, cancel = context.WithTimeout(llm.WithPurpose(parent, "fork"), o.cfg.ForkTimeout)
+	} else {
+		forkCtx, cancel = context.WithCancel(llm.WithPurpose(parent, "fork"))
+	}
 	o.forkSeq++
 	id := o.forkSeq
 	o.forkCancels = append(o.forkCancels, cancel)
@@ -61,7 +72,9 @@ func (o *Orch) SpawnFork(question string) bool {
 	go func() {
 		defer func() {
 			cancel()
-			<-o.forksSem
+			if !unbounded {
+				<-o.forksSem
+			}
 		}()
 		summary := o.runFork(forkCtx, id, question)
 		_, _ = o.journal.Append(JForkEnd, map[string]any{"fork": id, "summary": summary})
@@ -118,7 +131,7 @@ func (o *Orch) runFork(ctx context.Context, id int, question string) string {
 
 	rounds := 0
 	prompt := question
-	for rounds < o.cfg.ForkMaxRounds {
+	for o.cfg.ForkMaxRounds <= 0 || rounds < o.cfg.ForkMaxRounds {
 		if ctx.Err() != nil {
 			return "支线超时或已取消（部分结果见主线已有侦察）"
 		}

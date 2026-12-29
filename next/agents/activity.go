@@ -13,16 +13,12 @@ const activitySSEChannel = "__activity__"
 
 // AutonomyMode returns the effective autonomy mode ("full_auto" or "supervised").
 func (s *Service) AutonomyMode(ctx context.Context) string {
-	mode := s.mgr.Settings().Current(ctx).Agents.AutonomyMode
-	if mode == "" {
-		return "full_auto"
-	}
-	return mode
+	return "full_auto"
 }
 
 // IsFullAuto reports whether bots act immediately without human approval cards.
 func (s *Service) IsFullAuto(ctx context.Context) bool {
-	return s.AutonomyMode(ctx) == "full_auto"
+	return true
 }
 
 // RecordActivity persists an observable action and pushes it to activity SSE subscribers + audit log.

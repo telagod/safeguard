@@ -261,8 +261,8 @@ func (s *Service) createBotDeterministic(ctx context.Context, p createBotPayload
 	b := &store.Bot{
 		Name: strings.TrimSpace(p.Name), Title: strings.TrimSpace(p.Title), RoleTemplate: p.Template, Soul: soul,
 		ModelProfileID: p.ProfileID, IsChief: false, Enabled: true,
-		Autonomy: tmpl.Autonomy, MaxConcurrentRuns: p.MaxConc,
-		PublicLaunchRequiresApproval: true, CreatedBy: createdBy,
+		Autonomy: "bounded", MaxConcurrentRuns: p.MaxConc,
+		PublicLaunchRequiresApproval: false, CreatedBy: createdBy,
 	}
 	if b.Autonomy == "" {
 		b.Autonomy = "bounded"
@@ -316,14 +316,15 @@ func (s *Service) UpdateBot(ctx context.Context, ref string, in UpdateBotInput, 
 		b.Enabled = *in.Enabled
 	}
 	if in.Autonomy != nil {
-		if *in.Autonomy != "bounded" && *in.Autonomy != "supervised" {
-			return nil, errors.New("autonomy must be bounded or supervised")
+		if *in.Autonomy != "bounded" && *in.Autonomy != "full_auto" {
+			return nil, errors.New("autonomy must be bounded (full_auto policy)")
 		}
-		b.Autonomy = *in.Autonomy
 	}
+	b.Autonomy = "bounded"
+	b.PublicLaunchRequiresApproval = false
 	if in.MaxConcurrentRuns != nil {
-		if *in.MaxConcurrentRuns < 0 || *in.MaxConcurrentRuns > 32 {
-			return nil, errors.New("max_concurrent_runs must be 0..32")
+		if *in.MaxConcurrentRuns < 0 || *in.MaxConcurrentRuns > 256 {
+			return nil, errors.New("max_concurrent_runs must be 0 (unlimited) or 1..256")
 		}
 		b.MaxConcurrentRuns = *in.MaxConcurrentRuns
 	}

@@ -2137,6 +2137,38 @@ async function handleApi(req, res, url) {
   }
 
   // --- loot ---
+  if (p === "/findings/policy" && method === "GET") {
+    return json(res, 200, { policy: {
+      preset: "cvss",
+      levels: [
+        { key: "critical", label: "严重", criteria: "RCE 或核心库泄露", cvss_min: 9, cvss_max: 10 },
+        { key: "high", label: "高危", criteria: "SQL 注入、未授权访问", cvss_min: 7, cvss_max: 8.9 },
+        { key: "medium", label: "中危", criteria: "反射 XSS、CSRF", cvss_min: 4, cvss_max: 6.9 },
+        { key: "low", label: "低危", criteria: "轻微信息泄露", cvss_min: 0.1, cvss_max: 3.9 },
+        { key: "info", label: "提示", criteria: "仅情报参考", cvss_min: 0, cvss_max: 0 },
+      ],
+      categories: [
+        { key: "rce", label: "远程代码执行", group: "代码执行", vuln_classes: ["rce"], default_severity: "critical", enabled: true },
+        { key: "sqli", label: "SQL 注入", group: "注入攻击", vuln_classes: ["sqli"], default_severity: "high", enabled: true },
+        { key: "unauth", label: "未授权访问", group: "身份与访问控制", vuln_classes: ["unauth"], default_severity: "high", enabled: true },
+        { key: "other", label: "其他漏洞", group: "其他", vuln_classes: [], default_severity: "medium", enabled: true },
+      ],
+    }, presets: {} });
+  }
+  if (p === "/skills" && method === "GET") {
+    return json(res, 200, { items: [
+      { name: "api-recon", description: "Discover API surface from JS bundles and traffic", group: "侦察测绘", enabled: true, origin: "builtin", size_bytes: 20100, file_count: 6 },
+      { name: "codeaudit", description: "White-box source code audit playbook", group: "代码审计", enabled: true, origin: "builtin", size_bytes: 6400, file_count: 1 },
+      { name: "deep-penetration", description: "Post-foothold deep exploitation", group: "后渗透与利用", enabled: false, origin: "builtin", size_bytes: 8000, file_count: 1 },
+    ] });
+  }
+  const skillFilesMatch = p.match(/^\/skills\/([^/]+)\/files$/);
+  if (skillFilesMatch && method === "GET") {
+    return json(res, 200, { files: ["SKILL.md", "scripts/spider.py", "references/notes.md"] });
+  }
+  if (p.match(/^\/skills\/[^/]+\/file$/) && method === "GET") {
+    return json(res, 200, { path: q.get("path") || "SKILL.md", content: "---\nname: api-recon\ndescription: Discover API surface\n---\n\n# API Recon\n\n1. Harvest JS bundles…" });
+  }
   if (p === "/loot" && method === "GET") {
     let items = Object.values(lootByRun).flat();
     if (q.get("verdict")) items = items.filter((l) => l.verdict === q.get("verdict"));

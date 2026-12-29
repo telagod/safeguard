@@ -67,11 +67,11 @@ type DenyRule struct {
 type Config struct {
 	WorkDir string // host directory for session JSONL, run.jsonl, report.md, open_leads.md, ledger.json
 
-	// MaxRounds bounds total outer-loop turns (each turn = one Prompt call into
+	// MaxRounds bounds total outer-loop turns (0 = library default 150; negative = unlimited)
 	// the active session). Default 150. Distinct from the model's internal tool
 	// steps which run freely inside a single Prompt call.
 	MaxRounds int
-	// MaxDuration caps total wall-clock runtime (default 2h).
+	// MaxDuration caps total wall-clock runtime (0 = default 2h; negative = no wall-clock cap).
 	MaxDuration time.Duration
 
 	// ContextTokenBudget is the input-token threshold that triggers a HOT HANDOFF
@@ -230,10 +230,11 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 		forkNotes: make(chan string, 32),
 		steerCh:   make(chan string, 32),
 	}
-	if cfg.DisableForks || cfg.ForkMaxConcurrent <= 0 {
+	if cfg.DisableForks {
 		o.forksSem = nil
 	} else {
-		o.forksSem = make(chan struct{}, cfg.ForkMaxConcurrent)
+		// Make a large-enough buffered semaphore or nil for unbounded in SpawnFork.
+		o.forksSem = make(chan struct{}, max(1, cfg.ForkMaxConcurrent))
 	}
 
 	backend := cfg.Backend
@@ -341,10 +342,10 @@ func (o *Orch) Close() error {
 }
 
 func (c *Config) defaults() {
-	if c.MaxRounds <= 0 {
+	if c.MaxRounds == 0 {
 		c.MaxRounds = 150
 	}
-	if c.MaxDuration <= 0 {
+	if c.MaxDuration == 0 {
 		c.MaxDuration = 2 * time.Hour
 	}
 	if c.ContextTokenBudget <= 0 {
@@ -368,15 +369,7 @@ func (c *Config) defaults() {
 	if c.InitPassBudget <= 0 {
 		c.InitPassBudget = 20
 	}
-	if c.ForkMaxConcurrent <= 0 {
-		c.ForkMaxConcurrent = 2
-	}
-	if c.ForkMaxRounds <= 0 {
-		c.ForkMaxRounds = 10
-	}
-	if c.ForkTimeout <= 0 {
-		c.ForkTimeout = 3 * time.Minute
-	}
+	// Fork limits (ForkMaxConcurrent / ForkMaxRounds / ForkTimeout): <=0 means unlimited.
 	if c.Persona == "" {
 		c.Persona = DefaultPersona
 	}
@@ -423,7 +416,7 @@ Core doctrine:
    - RUN that script with bash yourself and verify its real output contains the marker.
    - For unauth/IDOR/auth-bypass/access-control vulns, ALSO write and run a baseline script (baseline_x.sh: the SAME request WITHOUT credentials/cookies or with a benign control parameter) proving the baseline does NOT return the sensitive marker.
    - Then output a line:
-CLAIM: {"kind":"vuln","target":"https://target-host:port","vuln_class":"idor|unauth|sqli|rce|...","location":"/path-or-param","title":"简短标题","plain":"一句大白话说清拿到了什么（不少于10个字）","fix":"一句大白话修复建议","poc_script":"脚本路径","baseline_script":"对照脚本路径（越权/未授权类必填）","expect_contains":"具体特征串（≥6字符，不能是200/OK）"}
+CLAIM: {"kind":"vuln","target":"https://target-host:port","vuln_class":"idor|unauth|sqli|rce|...","severity":"critical|high|medium|low|info","location":"/path-or-param","title":"简短标题","plain":"一句大白话说清拿到了什么（不少于10个字）","fix":"一句大白话修复建议","poc_script":"脚本路径","baseline_script":"对照脚本路径（越权/未授权类必填）","expect_contains":"具体特征串（≥6字符，不能是200/OK）"}
    Host hard gates: (a) your bash history before this message must show you actually ran poc_script and got expect_contains in its output; (b) host re-runs poc_script in sandbox and requires expect_contains in fresh output; (c) baseline output must NOT contain expect_contains; (d) script must make real network requests (echoing the marker locally = rejected).
    For suspected credentials/keys, submit a CLAIM (include base_url for self-hosted gateways). Put the raw value only in the secret field, never in prose, notes or reports. By default the host records only a redacted suspected leak and sends no requests to third parties. Only the host may verify a key, and only when external credential verification is explicitly enabled:
 CLAIM: {"kind":"credential","target":"provider","provider":"openai|gemini|litellm|...","secret":"完整Key原文","base_url":"自建网关根地址(如有)","plain":"一句大白话说明这是什么Key、能干什么","fix":"一句大白话修复建议"}

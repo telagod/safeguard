@@ -94,7 +94,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 			stopReason = o.stopReasonForCtx(ctx)
 			break
 		}
-		if res.Rounds >= o.cfg.MaxRounds {
+		if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
 			stopReason = "max_rounds"
 			break
 		}

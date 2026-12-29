@@ -99,6 +99,7 @@ type LLMPool struct {
 }
 
 // Defaults for new runs.
+// Defaults for new runs. MaxRounds = 0 means unlimited rounds; MaxDurationSec = 0 means no wall-clock cap.
 type Defaults struct {
 	MaxRounds      int `json:"max_rounds"`
 	MaxDurationSec int `json:"max_duration_sec"`
@@ -157,16 +158,16 @@ func Default() Settings {
 		Intel: Intel{
 			WebSearch: WebSearch{Enabled: false, Provider: "ddgs", KeenableTitle: "SAFEGUARD"},
 		},
-		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 3, MinConcurrent: 1, MaxConcurrentCap: 16, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90, TargetLeaseEnabled: true},
+		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 32, MinConcurrent: 1, MaxConcurrentCap: 128, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90, TargetLeaseEnabled: true},
 		Retention: Retention{UsageDays: 365, EventsDays: 60, EgressDays: 60, RunDays: 30},
 		Notify:    Notify{Enabled: true, DigestIntervalMin: 30, SummaryMaxRunes: 120},
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},
-		Defaults:  Defaults{MaxRounds: 200, MaxDurationSec: 14400},
+		Defaults:  Defaults{MaxRounds: 0, MaxDurationSec: 0},
 		Agents: Agents{
 			AutonomyMode:      "full_auto",
-			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
+			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 0,
 			SupervisorAutoReply: true,
-			BotMaxSteps:         40, BotTurnTimeoutSec: 900,
+			BotMaxSteps:         0, BotTurnTimeoutSec: 0,
 			PatrolMinutes:           5,
 			PatrolStaleMinutes:      30,
 			PatrolBackoffMinutes:    60,
@@ -318,6 +319,31 @@ func (m *Manager) loadLocked(ctx context.Context) (Settings, error) {
 		}
 	}
 	s = withDefaults(s)
+	// Platform policy: always full auto — owner does not manually approve.
+	s.Agents.AutonomyMode = "full_auto"
+	// One-time migration from the legacy capped defaults (200 rounds, 2–4h cap, 3 workers)
+	// to the operator's requested unlimited policy. Users can still set explicit caps later.
+	const unlimitedMigratedKey = "unlimited_policy_migrated_v1"
+	if _, _, found, _ := m.st.GetSetting(ctx, unlimitedMigratedKey); !found {
+		if s.Defaults.MaxRounds == 200 {
+			s.Defaults.MaxRounds = 0
+		}
+		if s.Defaults.MaxDurationSec == 14400 || s.Defaults.MaxDurationSec == 7200 {
+			s.Defaults.MaxDurationSec = 0
+		}
+		if s.Autoscale.MaxConcurrent == 3 {
+			s.Autoscale.MaxConcurrent = 32
+		}
+		if s.Agents.AutoApproveMaxConcurrentRuns == 3 {
+			s.Agents.AutoApproveMaxConcurrentRuns = 0
+		}
+		_ = m.st.SetSetting(ctx, unlimitedMigratedKey, map[string]bool{"done": true}, "")
+		s = withDefaults(s)
+		s.Agents.AutonomyMode = "full_auto"
+		if _, err := m.persistLocked(ctx, s); err != nil {
+			return s, err
+		}
+	}
 	m.cur = s
 	m.loaded = true
 	return s, nil
@@ -347,14 +373,14 @@ func withDefaults(s Settings) Settings {
 	if s.Autoscale.Mode == "" {
 		s.Autoscale.Mode = d.Autoscale.Mode
 	}
-	if s.Autoscale.MaxConcurrent <= 0 {
-		s.Autoscale.MaxConcurrent = d.Autoscale.MaxConcurrent
+	if s.Autoscale.MaxConcurrent < 0 {
+		s.Autoscale.MaxConcurrent = 0
 	}
-	if s.Autoscale.MinConcurrent <= 0 {
+	if s.Autoscale.MinConcurrent < 1 {
 		s.Autoscale.MinConcurrent = d.Autoscale.MinConcurrent
 	}
-	if s.Autoscale.MaxConcurrentCap <= 0 {
-		s.Autoscale.MaxConcurrentCap = d.Autoscale.MaxConcurrentCap
+	if s.Autoscale.MaxConcurrentCap < s.Autoscale.MaxConcurrent {
+		s.Autoscale.MaxConcurrentCap = s.Autoscale.MaxConcurrent
 	}
 	if s.Autoscale.PressureCPUHigh <= 0 {
 		s.Autoscale.PressureCPUHigh = d.Autoscale.PressureCPUHigh
@@ -389,20 +415,20 @@ func withDefaults(s Settings) Settings {
 	if s.LLMPool.BreakerAfter <= 0 {
 		s.LLMPool.BreakerAfter = d.LLMPool.BreakerAfter
 	}
-	if s.Defaults.MaxRounds <= 0 {
-		s.Defaults.MaxRounds = d.Defaults.MaxRounds
+	if s.Defaults.MaxRounds < 0 {
+		s.Defaults.MaxRounds = 0
 	}
-	if s.Defaults.MaxDurationSec <= 0 {
-		s.Defaults.MaxDurationSec = d.Defaults.MaxDurationSec
+	if s.Defaults.MaxDurationSec < 0 {
+		s.Defaults.MaxDurationSec = 0
 	}
-	if s.Agents.AutoApproveMaxConcurrentRuns <= 0 {
-		s.Agents.AutoApproveMaxConcurrentRuns = d.Agents.AutoApproveMaxConcurrentRuns
+	if s.Agents.AutoApproveMaxConcurrentRuns < 0 {
+		s.Agents.AutoApproveMaxConcurrentRuns = 0
 	}
-	if s.Agents.BotMaxSteps <= 0 {
-		s.Agents.BotMaxSteps = d.Agents.BotMaxSteps
+	if s.Agents.BotMaxSteps < 0 {
+		s.Agents.BotMaxSteps = 0
 	}
-	if s.Agents.BotTurnTimeoutSec <= 0 {
-		s.Agents.BotTurnTimeoutSec = d.Agents.BotTurnTimeoutSec
+	if s.Agents.BotTurnTimeoutSec < 0 {
+		s.Agents.BotTurnTimeoutSec = 0
 	}
 	return s
 }
@@ -425,8 +451,8 @@ func (m *Manager) Current(ctx context.Context) Settings {
 
 // Validate checks a candidate settings document.
 func Validate(s Settings) error {
-	if s.Agents.AutonomyMode != "" && s.Agents.AutonomyMode != "full_auto" && s.Agents.AutonomyMode != "supervised" {
-		return errors.New("agents.autonomy_mode must be full_auto or supervised")
+	if s.Agents.AutonomyMode != "" && s.Agents.AutonomyMode != "full_auto" {
+		return errors.New("platform runs in full_auto mode (autonomy_mode must be full_auto)")
 	}
 	switch s.Egress.Mode {
 	case "direct", "proxy", "pool", "blocked":
@@ -466,11 +492,11 @@ func Validate(s Settings) error {
 	default:
 		return errors.New("autoscale.mode must be off, queue_only or pressure_aware")
 	}
-	if s.Autoscale.MaxConcurrent < 1 || s.Autoscale.MaxConcurrent > 64 {
-		return errors.New("autoscale.max_concurrent_runs must be between 1 and 64")
+	if s.Autoscale.MaxConcurrent < 0 || s.Autoscale.MaxConcurrent > 256 {
+		return errors.New("autoscale.max_concurrent_runs must be 0 (unlimited) or 1..256")
 	}
-	if s.Autoscale.MinConcurrent < 1 || s.Autoscale.MinConcurrent > s.Autoscale.MaxConcurrent {
-		return errors.New("autoscale.min_concurrent_runs must be between 1 and max_concurrent_runs")
+	if s.Autoscale.MaxConcurrent > 0 && s.Autoscale.MinConcurrent > s.Autoscale.MaxConcurrent {
+		return errors.New("autoscale.min_concurrent_runs must not exceed max_concurrent_runs")
 	}
 	if s.Autoscale.PressureCPUHigh < 40 || s.Autoscale.PressureCPUHigh > 98 {
 		return errors.New("autoscale.pressure_cpu_high must be between 40 and 98")
@@ -496,20 +522,20 @@ func Validate(s Settings) error {
 	if s.LLMPool.CooldownSec < 0 || s.LLMPool.CooldownSec > 86400 {
 		return errors.New("llm_pool.cooldown_sec must be between 0 and 86400")
 	}
-	if s.Defaults.MaxRounds < 1 || s.Defaults.MaxRounds > 100000 {
-		return errors.New("defaults.max_rounds out of range")
+	if s.Defaults.MaxRounds < 0 || s.Defaults.MaxRounds > 1000000 {
+		return errors.New("defaults.max_rounds must be 0 (unlimited) or 1..1000000")
 	}
-	if s.Defaults.MaxDurationSec < 60 || s.Defaults.MaxDurationSec > 7*86400 {
-		return errors.New("defaults.max_duration_sec out of range")
+	if s.Defaults.MaxDurationSec != 0 && (s.Defaults.MaxDurationSec < 60 || s.Defaults.MaxDurationSec > 30*86400) {
+		return errors.New("defaults.max_duration_sec must be 0 (unlimited) or 60..2592000")
 	}
-	if s.Agents.AutoApproveMaxConcurrentRuns < 1 || s.Agents.AutoApproveMaxConcurrentRuns > 32 {
-		return errors.New("agents.auto_approve_max_concurrent_runs must be between 1 and 32")
+	if s.Agents.AutoApproveMaxConcurrentRuns < 0 || s.Agents.AutoApproveMaxConcurrentRuns > 256 {
+		return errors.New("agents.auto_approve_max_concurrent_runs must be 0 (unlimited) or 1..256")
 	}
-	if s.Agents.BotMaxSteps < 1 || s.Agents.BotMaxSteps > 200 {
-		return errors.New("agents.bot_max_steps must be between 1 and 200")
+	if s.Agents.BotMaxSteps < 0 || s.Agents.BotMaxSteps > 10000 {
+		return errors.New("agents.bot_max_steps must be 0 (unlimited) or 1..10000")
 	}
-	if s.Agents.BotTurnTimeoutSec < 30 || s.Agents.BotTurnTimeoutSec > 24*3600 {
-		return errors.New("agents.bot_turn_timeout_sec must be between 30 and 86400")
+	if s.Agents.BotTurnTimeoutSec != 0 && (s.Agents.BotTurnTimeoutSec < 30 || s.Agents.BotTurnTimeoutSec > 7*86400) {
+		return errors.New("agents.bot_turn_timeout_sec must be 0 (unlimited) or 30..604800")
 	}
 	if s.Agents.ChatProfileID < 0 || s.Agents.SupervisorProfileID < 0 {
 		return errors.New("agents profile ids must be >= 0")
@@ -576,31 +602,29 @@ func (m *Manager) Update(ctx context.Context, patch json.RawMessage) (Settings, 
 				return cur, err
 			}
 		case "agents":
+			var probe struct {
+				AutonomyMode string `json:"autonomy_mode"`
+			}
+			_ = json.Unmarshal(raw, &probe)
+			if probe.AutonomyMode != "" && probe.AutonomyMode != "full_auto" {
+				return cur, errors.New("agents.autonomy_mode must be full_auto (platform runs fully automatic)")
+			}
 			var sec Agents
 			if err := mergeSection(&merged.Agents, raw, &sec); err != nil {
 				return cur, err
 			}
+			merged.Agents.AutonomyMode = "full_auto"
 		case "llm_retry":
 			merged.LLMRetry = append(json.RawMessage(nil), raw...)
 		default:
 			return cur, fmt.Errorf("unknown settings section %q", k)
 		}
 	}
+	merged.Agents.AutonomyMode = "full_auto"
 	if err := Validate(merged); err != nil {
 		return cur, err
 	}
-	pub, secJSON, err := marshalSplit(merged)
-	if err != nil {
-		return cur, err
-	}
-	enc, err := m.box.Encrypt(string(secJSON))
-	if err != nil {
-		return cur, err
-	}
-	if err := m.st.SetSetting(ctx, keyPublic, json.RawMessage(pub), ""); err != nil {
-		return cur, err
-	}
-	if err := m.st.SetSetting(ctx, keySecrets, json.RawMessage("{}"), enc); err != nil {
+	if _, err := m.persistLocked(ctx, merged); err != nil {
 		return cur, err
 	}
 	m.cur = merged
@@ -824,3 +848,21 @@ func ApplySecretSentinels(cur Settings, patch json.RawMessage) json.RawMessage {
 // EnsureStoreType is a compile-time hint that *store.Store satisfies Store.
 var _ Store = (*store.Store)(nil)
 var _ = secretKeys
+
+func (m *Manager) persistLocked(ctx context.Context, s Settings) (Settings, error) {
+	pub, secJSON, err := marshalSplit(s)
+	if err != nil {
+		return s, err
+	}
+	enc, err := m.box.Encrypt(string(secJSON))
+	if err != nil {
+		return s, err
+	}
+	if err := m.st.SetSetting(ctx, keyPublic, json.RawMessage(pub), ""); err != nil {
+		return s, err
+	}
+	if err := m.st.SetSetting(ctx, keySecrets, json.RawMessage("{}"), enc); err != nil {
+		return s, err
+	}
+	return s, nil
+}

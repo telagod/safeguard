@@ -121,12 +121,12 @@ export function AutomationSection({
     e.preventDefault();
     const rounds = Math.trunc(Number(maxRounds));
     const dur = Math.trunc(Number(maxDuration));
-    if (!Number.isFinite(rounds) || rounds < 1 || rounds > 100000) {
-      setDefaultsError(t("Max rounds must be between 1 and 100000"));
+    if (!Number.isFinite(rounds) || rounds < 0 || rounds > 1000000) {
+      setDefaultsError(t("最大轮数须为 0（不限）或 1–1000000"));
       return;
     }
-    if (!Number.isFinite(dur) || dur < 60 || dur > 604800) {
-      setDefaultsError(t("Max duration must be between 60 and 604800 seconds"));
+    if (!Number.isFinite(dur) || (dur !== 0 && (dur < 60 || dur > 2592000))) {
+      setDefaultsError(t("最长秒数须为 0（不限）或 60–2592000"));
       return;
     }
     setSavingDefaults(true);
@@ -328,7 +328,7 @@ export function AutomationSection({
                   disabled={savingDefaults}
                   onChange={(e) => setMaxRounds(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("1–100000")}</p>
+                <p className="text-muted-foreground text-xs">{t("0 = 不限轮次（默认无限，跑到目标达成为止）")}</p>
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="def-max-duration">{t("Max duration (seconds)")}</Label>
@@ -339,7 +339,7 @@ export function AutomationSection({
                   disabled={savingDefaults}
                   onChange={(e) => setMaxDuration(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("60–604800s")}</p>
+                <p className="text-muted-foreground text-xs">{t("0 = 不限时长（默认无限，跑到 Bot 主动结束）")}</p>
               </div>
             </div>
             <div>

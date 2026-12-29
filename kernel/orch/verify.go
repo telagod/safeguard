@@ -331,6 +331,7 @@ func (v *HostVerifier) verifyOne(ctx context.Context, c CandidateClaim, sess *se
 		Key:       c.DedupKey,
 		Target:    c.Target,
 		VulnClass: c.VulnClass,
+		Severity:  strings.ToLower(strings.TrimSpace(c.Severity)),
 		Plain:     strings.TrimSpace(c.Plain),
 		Fix:       strings.TrimSpace(c.Fix),
 		Status:    VerdictUnverified,
