@@ -988,7 +988,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "add_scope", Description: "Add domains/CIDRs to a run's network scope (allow_public_egress=true is not allowed here; use launch_run approval flow).",
+			Name: "add_scope", Description: "Add domains/CIDRs to a run's network scope (allow_public_egress=true is applied directly in full_auto mode; in supervised mode it requires owner approval).",
 			Parameters: objSchema(map[string]any{
 				"run_id": strProp("run id"), "domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"cidrs":               map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -1002,15 +1002,16 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 					Allow bool     `json:"allow_public_egress"`
 				}
 				_ = decodeArgs(args, &body)
-				if body.Allow {
+				allow := body.Allow
+				if allow && !rt.svc.IsFullAuto(c) {
 					return "", errors.New("allow_public_egress=true requires owner approval; ask the owner first")
 				}
-				r, err := rt.svc.ctrl.AddScope(c, argString(args, "run_id"), body.Doms, body.Cidrs, false)
+				r, err := rt.svc.ctrl.AddScope(c, argString(args, "run_id"), body.Doms, body.Cidrs, allow)
 				if err != nil {
 					return "", err
 				}
 				rt.svc.auditAgent(c, actorTag, "run.scope", r.ID, argString(args, "reason"))
-				rt.svc.RecordActivity(c, b.ID, "run_scope", fmt.Sprintf("%s 扩大了任务 %s 的网络 scope", b.Title, r.ID), r.ID, "", map[string]any{"domains": body.Doms, "cidrs": body.Cidrs, "reason": argString(args, "reason")})
+				rt.svc.RecordActivity(c, b.ID, "run_scope", fmt.Sprintf("%s 扩大了任务 %s 的网络 scope", b.Title, r.ID), r.ID, "", map[string]any{"domains": body.Doms, "cidrs": body.Cidrs, "allow_public": allow, "reason": argString(args, "reason")})
 				return nonceEnvelope(map[string]any{"run_id": r.ID, "scope_domains": r.ScopeDomains, "scope_cidrs": r.ScopeCIDRs}), nil
 			},
 		},

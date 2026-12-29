@@ -99,7 +99,7 @@ export function ActivityFeed() {
                   <p className="text-muted-foreground mt-0.5 break-words">{item.summary}</p>
                   {item.run_id && (
                     <Link
-                      href={`/runs/${item.run_id}`}
+                      href={`/runs/detail?id=${encodeURIComponent(item.run_id)}`}
                       className="text-primary inline-flex items-center gap-1 text-xs hover:underline"
                     >
                       {item.run_id}

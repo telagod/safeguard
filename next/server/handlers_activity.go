@@ -10,6 +10,9 @@ import (
 
 // GET /api/activity?limit=&bot_id=&kind=
 func (s *Server) handleListActivity(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgents(w) {
+		return
+	}
 	limit := 100
 	if v := r.URL.Query().Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -34,6 +37,9 @@ func (s *Server) handleListActivity(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/activity/stream  (SSE realtime activities)
 func (s *Server) handleActivityStream(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgents(w) {
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
