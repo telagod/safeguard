@@ -85,6 +85,35 @@ export function useChatStream(
 
   const toolSeqRef = React.useRef(1);
 
+  // Streamed deltas arrive token-by-token (~hundreds per turn). Accumulate them
+  // per turn and flush once per animation frame so the growing Markdown is
+  // re-parsed at most ~60/s instead of once per token.
+  const deltaBufRef = React.useRef<Map<string, { botId: string; text: string }>>(new Map());
+  const deltaFrameRef = React.useRef<number | null>(null);
+  const flushDeltas = React.useCallback(() => {
+    deltaFrameRef.current = null;
+    const buf = deltaBufRef.current;
+    if (buf.size === 0) return;
+    const batch = new Map(buf);
+    buf.clear();
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const [turnId, add] of batch) {
+        const cur = next[turnId] ?? { turnId, botId: add.botId, text: "", tools: [], startedAt: Date.now() };
+        next[turnId] = { ...cur, botId: cur.botId || add.botId, text: cur.text + add.text };
+      }
+      return next;
+    });
+  }, []);
+  React.useEffect(
+    () => () => {
+      if (deltaFrameRef.current !== null) cancelAnimationFrame(deltaFrameRef.current);
+      deltaFrameRef.current = null;
+    },
+    [],
+  );
+  // Note: flushDeltas references deltaBufRef so the cleanup above stays valid.
+
   const loadHistory = React.useCallback(async (id: string, signal?: AbortSignal) => {
     try {
       const res = await api.chat(id, 0, 100, signal);
@@ -174,13 +203,12 @@ export function useChatStream(
       if (evType === "chat_delta" && turnId) {
         const delta = typeof parsed.delta === "string" ? parsed.delta : "";
         if (!delta) return;
-        setDrafts((prev) => {
-          const cur = prev[turnId] ?? { turnId, botId, text: "", tools: [], startedAt: Date.now() };
-          return {
-            ...prev,
-            [turnId]: { ...cur, botId: cur.botId ?? botId, text: cur.text + delta },
-          };
+        const pending = deltaBufRef.current.get(turnId);
+        deltaBufRef.current.set(turnId, {
+          botId: pending?.botId ?? botId ?? "",
+          text: (pending?.text ?? "") + delta,
         });
+        deltaFrameRef.current ??= requestAnimationFrame(flushDeltas);
         return;
       }
 
@@ -243,6 +271,8 @@ export function useChatStream(
         } else {
           const clearId = turnId ? turnId : (msg.turn_id ?? "");
           if (clearId) {
+            // Drop any buffered deltas for the finished turn before clearing the draft.
+            deltaBufRef.current.delete(clearId);
             setDrafts((prev) => {
               if (!prev[clearId]) return prev;
               const next = { ...prev };
@@ -258,6 +288,7 @@ export function useChatStream(
       if (evType === "chat_error") {
         const errMsg = typeof parsed.error === "string" ? parsed.error : t("Chat turn failed");
         if (turnId) {
+          deltaBufRef.current.delete(turnId);
           setDrafts((prev) => {
             if (!prev[turnId]) return prev;
             const next = { ...prev };
@@ -303,7 +334,7 @@ export function useChatStream(
       }
       stream.close();
     };
-  }, [chatId, loadHistory]);
+  }, [chatId, loadHistory, flushDeltas]);
 
   const refreshHistory = React.useCallback(() => {
     if (!chatId) return Promise.resolve();

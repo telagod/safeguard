@@ -91,3 +91,33 @@ func TestSPAHandlerServesAssetsWithValidators(t *testing.T) {
 		t.Errorf("HEAD: status=%d bodylen=%d", rec6.Code, rec6.Body.Len())
 	}
 }
+
+// A missing build asset (or any file-like path) must 404, never fall back to
+// index.html: serving HTML with a 200 for /_next/static/*.js breaks caching and
+// masks deploy mismatches.
+func TestSPAHandlerMissingAssetIs404(t *testing.T) {
+	fsys := http.FS(fstest.MapFS{
+		"index.html":               {Data: []byte("<!doctype html><div id=root></div>")},
+		"_next/static/chunks/a.js": {Data: []byte("ok")},
+	})
+	h := spaHandler(fsys)
+
+	for _, p := range []string{"/_next/static/chunks/stale.js", "/logo.webp", "/favicon.ico"} {
+		req := httptest.NewRequest("GET", p, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", p, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "id=root") {
+			t.Errorf("%s leaked index.html on 404", p)
+		}
+	}
+	// Extension-less SPA routes still fall back to index.html.
+	req := httptest.NewRequest("GET", "/runs/abc", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "id=root") {
+		t.Errorf("spa route: status=%d", rec.Code)
+	}
+}

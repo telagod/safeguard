@@ -166,7 +166,12 @@ export function MessageFeed({
   activeBot: BotInfo | null;
 }) {
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
-  const tailKey = `${messages.length}:${optimistic.length}:${drafts.map((d) => `${d.turnId}:${d.text.length}:${d.tools.length}`).join(",")}`;
+  // Structural tail key: only new messages/optimistic rows/draft begin clear the
+  // user's scroll position and deserve a smooth scroll. Text growth while a
+  // draft streams is tracked separately so every token does not restart the
+  // smooth-scroll animation.
+  const tailKey = `${messages.length}:${optimistic.length}:${drafts.map((d) => `${d.turnId}:${d.tools.length}`).join(",")}`;
+  const streamKey = drafts.map((d) => `${d.turnId}:${d.text.length}`).join(",");
 
   const botLookup = React.useMemo(() => {
     const map = new Map<string, BotInfo>();
@@ -179,10 +184,23 @@ export function MessageFeed({
 
   const chiefBot = React.useMemo(() => bots.find((b) => b.is_chief) ?? null, [bots]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll smoothly when new messages or deltas arrive
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the conversation tail changes
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [tailKey]);
+
+  // Streamed text growth: keep the view pinned to the bottom without restarting
+  // a smooth animation on every delta.
+  React.useEffect(() => {
+    if (!streamKey) return;
+    // Only auto-follow while the user is already reading the bottom; never yank
+    // them back if they scrolled up to read history.
+    let el: HTMLElement | null = bottomRef.current?.parentElement ?? null;
+    while (el && el.scrollHeight <= el.clientHeight) el = el.parentElement;
+    const target = el ?? document.documentElement;
+    const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 160;
+    if (nearBottom) bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, [streamKey]);
 
   if (loading && messages.length === 0) {
     return (

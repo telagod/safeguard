@@ -637,6 +637,31 @@ func (s *Store) CountVerifiedLoot(ctx context.Context, runID string) (int64, err
 	return n, err
 }
 
+// CountVerifiedLootByRun returns the verified-loot count per run id in a single
+// grouped query. Callers listing many runs must use this instead of calling
+// CountVerifiedLoot/ListLoot per run (N+1 round-trips per polled request).
+func (s *Store) CountVerifiedLootByRun(ctx context.Context, runIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(runIDs))
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT run_id, count(*) FROM v2_loot
+        WHERE verdict='verified' AND run_id = ANY($1) GROUP BY run_id`, runIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 // Exec runs a raw SQL statement on the pool (used by retention jobs).
 func (s *Store) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
 	tag, err := s.pool.Exec(ctx, sql, args...)

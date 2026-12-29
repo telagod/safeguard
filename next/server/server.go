@@ -274,6 +274,13 @@ func spaHandler(fsys http.FileSystem) http.Handler {
 				return
 			}
 		}
+		// Build assets and other file-like paths must 404 instead of falling back
+		// to index.html: a stale chunk would otherwise be served as HTML with a
+		// 200 (wrong MIME, poisons the immutable cache entry).
+		if strings.HasPrefix(p, "_next/") || path.Ext(p) != "" {
+			http.NotFound(w, r)
+			return
+		}
 		if !serveWebAsset(w, r, fsys, "index.html", false) {
 			http.NotFound(w, r)
 		}
@@ -422,16 +429,16 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		*store.Run
 		VerifiedCount int `json:"verified_count"`
 	}
+	// One grouped query for verified-loot counts (this endpoint is polled by the
+	// home, runs and system pages; a per-run ListLoot loop was N+1 round-trips).
+	ids := make([]string, 0, len(list))
+	for _, run := range list {
+		ids = append(ids, run.ID)
+	}
+	verified, _ := s.Store.CountVerifiedLootByRun(r.Context(), ids)
 	cards := make([]runCard, 0, len(list))
 	for _, run := range list {
-		loot, _ := s.Store.ListLoot(r.Context(), run.ID)
-		vc := 0
-		for _, l := range loot {
-			if l.Verdict == string(orch.VerdictVerified) {
-				vc++
-			}
-		}
-		cards = append(cards, runCard{run, vc})
+		cards = append(cards, runCard{run, verified[run.ID]})
 	}
 	writeJSON(w, 200, map[string]any{"items": cards})
 }
