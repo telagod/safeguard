@@ -147,7 +147,7 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 		&r.MaxRounds, &r.MaxDurationSec, &r.MaxTokens,
 		&r.Rounds, &r.Restarts, &r.TokensUsed, &r.Summary, &r.StopReason, &r.Error,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
-		&r.Origin, &r.ItemID, &r.DispatchKey)
+		&r.Origin, &r.ItemID, &r.DispatchKey, &r.BotID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -163,7 +163,7 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 
 const runCols = `id, run_seq, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
     status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at,
-    origin, item_id, dispatch_key`
+    origin, item_id, dispatch_key, bot_id`
 
 // InsertRun inserts a new run row. run_seq is assigned by BIGSERIAL and read back.
 func (s *Store) InsertRun(ctx context.Context, r *Run) error {
@@ -190,11 +190,11 @@ func (s *Store) InsertRun(ctx context.Context, r *Run) error {
 	err := s.pool.QueryRow(ctx, `INSERT INTO v2_runs
         (id, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
          status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, created_at,
-         origin, item_id, dispatch_key)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING run_seq`,
+         origin, item_id, dispatch_key, bot_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING run_seq`,
 		r.ID, r.Target, r.Objective, dom, cid, r.AllowPublicEgress, deny, r.PolicyRevision,
 		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt,
-		r.Origin, r.ItemID, r.DispatchKey).Scan(&r.RunSeq)
+		r.Origin, r.ItemID, r.DispatchKey, r.BotID).Scan(&r.RunSeq)
 	if err != nil && r.DispatchKey != "" && strings.Contains(err.Error(), "v2_runs_dispatch_key_uniq") {
 		existing, gerr := s.GetRunByDispatchKey(ctx, r.DispatchKey)
 		if gerr == nil {

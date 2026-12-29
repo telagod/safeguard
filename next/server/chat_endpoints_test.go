@@ -35,9 +35,9 @@ func (p *httpScriptProvider) Stream(ctx context.Context, req llm.Request) iter.S
 	p.mu.Unlock()
 	return func(yield func(llm.StreamEvent, error) bool) {
 		if n == 1 {
-			args := `{"instruction":"测试 example.com"}`
-			msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{llm.ToolCallBlock("tc1", "delegate_to_supervisor", args)}}
-			yield(llm.StreamEvent{Kind: llm.EventToolCallStart, ID: "tc1", Name: "delegate_to_supervisor"}, nil)
+			args := `{"title":"探测 example.com","done_means":"确认首页状态"}`
+			msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{llm.ToolCallBlock("tc1", "propose_item", args)}}
+			yield(llm.StreamEvent{Kind: llm.EventToolCallStart, ID: "tc1", Name: "propose_item"}, nil)
 			yield(llm.StreamEvent{Kind: llm.EventStop, StopReason: llm.StopToolUse, Message: msg}, nil)
 			return
 		}
@@ -93,7 +93,7 @@ func TestChatSupervisorHTTPAndSSE(t *testing.T) {
 	prov := &httpScriptProvider{}
 	svc := agents.NewService(agents.Config{
 		DataDir: t.TempDir(),
-		InjectProvider: func(ctx context.Context, role string) (llm.Provider, string, error) {
+		InjectProvider: func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
 			return prov, "m1", nil
 		},
 	}, st, mgr)
@@ -173,7 +173,7 @@ func TestChatSupervisorHTTPAndSSE(t *testing.T) {
 							if strings.Contains(payload, `"chat_delta"`) {
 								out.sawDelta = true
 							}
-							if strings.Contains(payload, `"chat_message"`) && strings.Contains(payload, `"author":"chat"`) {
+							if strings.Contains(payload, `"chat_message"`) && strings.Contains(payload, `"author":"bot"`) {
 								out.sawFinal = true
 							}
 						}
@@ -208,6 +208,56 @@ func TestChatSupervisorHTTPAndSSE(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || !bytes.Contains(bodyBytes, []byte(`"supervisor"`)) {
 		t.Fatalf("unexpected supervisor endpoint response: %d %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	// 3b) Multi-Bot HTTP endpoints.
+	resp, err = http.Get(ts.URL + "/api/bots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var botsList struct {
+		Items   []map[string]any `json:"items"`
+		ChiefID string           `json:"chief_id"`
+	}
+	_ = json.Unmarshal(bb, &botsList)
+	if botsList.ChiefID == "" || len(botsList.Items) < 1 {
+		t.Fatalf("expected chief bot in GET /api/bots: %s", string(bb))
+	}
+	nbResp, err := http.Post(ts.URL+"/api/bots", "application/json", strings.NewReader(`{"name":"httpbot1","title":"HTTP Bot 1","role_template":"recon"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nbBody, _ := io.ReadAll(nbResp.Body)
+	nbResp.Body.Close()
+	if nbResp.StatusCode != 201 {
+		t.Fatalf("POST /api/bots failed: %d %s", nbResp.StatusCode, string(nbBody))
+	}
+	var createdBot map[string]any
+	_ = json.Unmarshal(nbBody, &createdBot)
+	bid, _ := createdBot["id"].(string)
+	if bid == "" || createdBot["home_chat_id"] == "" {
+		t.Fatalf("created bot missing id or home_chat_id: %s", string(nbBody))
+	}
+	bmResp, err := http.Post(ts.URL+"/api/bots/"+bid+"/messages", "application/json", strings.NewReader(`{"text":"你好"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bmBody, _ := io.ReadAll(bmResp.Body)
+	bmResp.Body.Close()
+	if bmResp.StatusCode != 202 {
+		t.Fatalf("POST /api/bots/{id}/messages failed: %d %s", bmResp.StatusCode, string(bmBody))
+	}
+	preq, _ := http.NewRequest("PATCH", ts.URL+"/api/bots/"+bid, strings.NewReader(`{"enabled":false}`))
+	preq.Header.Set("Content-Type", "application/json")
+	presp, err := http.DefaultClient.Do(preq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	presp.Body.Close()
+	if presp.StatusCode != 200 {
+		t.Fatalf("PATCH /api/bots/{id} failed: %d", presp.StatusCode)
 	}
 
 	// 4) HTTP POST /api/runs with Facade creates run with origin=operator; steer endpoint returns 200 (queued append).

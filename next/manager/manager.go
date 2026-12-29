@@ -382,6 +382,7 @@ type CreateInput struct {
 	MaxDurationSec    int                `json:"max_duration_sec,omitempty"`
 	MaxTokens         int64              `json:"max_tokens,omitempty"`
 	Origin            string             `json:"origin,omitempty"`
+	BotID             string             `json:"bot_id,omitempty"`
 	ItemID            string             `json:"item_id,omitempty"`
 	DispatchKey       string             `json:"-"`
 }
@@ -448,6 +449,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		MaxDurationSec:    in.MaxDurationSec,
 		MaxTokens:         in.MaxTokens,
 		Origin:            in.Origin,
+		BotID:             in.BotID,
 		ItemID:            in.ItemID,
 		DispatchKey:       in.DispatchKey,
 	}
@@ -505,6 +507,9 @@ func (m *Manager) schedulerLoop() {
 	}
 }
 
+// ScheduleOnceNow runs one admission pass synchronously (used by tests and admin tools).
+func (m *Manager) ScheduleOnceNow() { m.scheduleOnce() }
+
 func (m *Manager) scheduleOnce() {
 	ctx := context.Background()
 	s := m.settings.Current(ctx)
@@ -537,14 +542,69 @@ func (m *Manager) scheduleOnce() {
 	if paused {
 		return
 	}
-	// Admission loop.
+	// Admission loop with target-host lease and per-Bot concurrency quota.
+	// Target lease prevents two bots from hitting the same host concurrently
+	// (avoiding WAF bans and polluting each other's verification baselines).
+	m.mu.Lock()
+	lockedHosts := map[string]bool{}
+	for _, ar := range m.active {
+		_ = ar
+	}
+	m.mu.Unlock()
+	activeRuns, _ := m.store.ListRunsByStatus(ctx, store.RunStatusRunning, 100)
+	for _, ar := range activeRuns {
+		for _, h := range store.RunTargetKeys(ar) {
+			lockedHosts[h] = true
+		}
+	}
+	botActiveCount := map[string]int{}
+	botMaxRuns := map[string]int{}
+	botKnown := map[string]bool{}
 	for running < maxC {
-		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 20)
+		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 50)
 		if err != nil || len(queued) == 0 {
 			return
 		}
-		// Pick the oldest queued run; mark running and launch.
-		r := queued[0]
+		var chosen *store.Run
+		for _, cand := range queued {
+			// Per-bot concurrent cap (only when bot_id is assigned and exists).
+			if cand.BotID != "" {
+				if !botKnown[cand.BotID] {
+					botKnown[cand.BotID] = true
+					if b, berr := m.store.GetBot(ctx, cand.BotID); berr == nil {
+						botMaxRuns[cand.BotID] = b.MaxConcurrentRuns
+					}
+					cnt, _ := m.store.CountBotActiveRuns(ctx, cand.BotID)
+					botActiveCount[cand.BotID] = cnt
+				}
+				if mx := botMaxRuns[cand.BotID]; mx > 0 && botActiveCount[cand.BotID] >= mx {
+					continue
+				}
+			}
+			// Target host lease: skip candidates sharing a host with a running or already-picked run.
+			conflict := false
+			for _, h := range store.RunTargetKeys(cand) {
+				if lockedHosts[h] {
+					conflict = true
+					break
+				}
+			}
+			if conflict {
+				continue
+			}
+			chosen = cand
+			break
+		}
+		if chosen == nil {
+			return
+		}
+		r := chosen
+		for _, h := range store.RunTargetKeys(r) {
+			lockedHosts[h] = true
+		}
+		if r.BotID != "" {
+			botActiveCount[r.BotID]++
+		}
 		_ = m.store.MarkRunning(ctx, r.ID)
 		m.mu.Lock()
 		_, already := m.active[r.ID]

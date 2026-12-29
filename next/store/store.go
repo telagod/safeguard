@@ -50,6 +50,7 @@ type Run struct {
 	EnableIntel    bool    `json:"enable_intel,omitempty"`
 	Origin         string  `json:"origin,omitempty"`  // operator | supervisor
 	ItemID         string  `json:"item_id,omitempty"` // owning v2_items.id when created for a goal item
+	BotID          string  `json:"bot_id,omitempty"`  // bot that owns/created this run
 	DispatchKey    string  `json:"-"`                 // idempotency key (unique when non-empty)
 
 	MaxRounds      int   `json:"max_rounds"`
@@ -555,6 +556,52 @@ func (s *Store) Migrate(ctx context.Context) error {
             done_at TIMESTAMPTZ
         )`,
 		`CREATE INDEX IF NOT EXISTS v2_wakeups_pending_idx ON v2_wakeups(status, run_at, id)`,
+		`CREATE TABLE IF NOT EXISTS v2_bots (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL DEFAULT '',
+            role_template TEXT NOT NULL DEFAULT 'custom',
+            soul TEXT NOT NULL DEFAULT '',
+            model_profile_id BIGINT NOT NULL DEFAULT 0,
+            is_chief BOOLEAN NOT NULL DEFAULT false,
+            enabled BOOLEAN NOT NULL DEFAULT true,
+            autonomy TEXT NOT NULL DEFAULT 'bounded',
+            max_concurrent_runs INT NOT NULL DEFAULT 2,
+            daily_token_budget BIGINT NOT NULL DEFAULT 5000000,
+            launch_token_cap BIGINT NOT NULL DEFAULT 5000000,
+            public_launch_requires_approval BOOLEAN NOT NULL DEFAULT true,
+            state TEXT NOT NULL DEFAULT 'idle',
+            last_summary TEXT NOT NULL DEFAULT '',
+            last_error TEXT NOT NULL DEFAULT '',
+            turns_total INT NOT NULL DEFAULT 0,
+            home_chat_id TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL DEFAULT 'operator',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS v2_bots_chief_uniq ON v2_bots(is_chief) WHERE is_chief`,
+		`CREATE TABLE IF NOT EXISTS v2_bot_messages (
+            id BIGSERIAL PRIMARY KEY,
+            from_bot TEXT NOT NULL DEFAULT '',
+            to_bot TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL DEFAULT 'handoff',
+            item_id TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+            hops INT NOT NULL DEFAULT 0,
+            requires_action BOOLEAN NOT NULL DEFAULT false,
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            done_at TIMESTAMPTZ
+        )`,
+		`CREATE INDEX IF NOT EXISTS v2_bot_messages_to_idx ON v2_bot_messages(to_bot, id DESC)`,
+		`ALTER TABLE v2_chats ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_chat_messages ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS origin_bot TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS handoff_count INT NOT NULL DEFAULT 0`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS v2_runs_bot_status_idx ON v2_runs(bot_id, status)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {

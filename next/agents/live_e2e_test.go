@@ -208,8 +208,8 @@ func TestLiveSupervisorChatToSandboxE2E(t *testing.T) {
 		t.Fatalf("no terminal run produced within deadline.\nruns=%s\nsupervisor=%s\nchat=%s\nstderr:\n%s", truncStr(string(bb), 1000), truncStr(string(sb), 2500), truncStr(string(cb2), 1500), stderr.String())
 	}
 	t.Logf("final run: status=%v origin=%v rounds=%v summary=%v", finalRun["status"], finalRun["origin"], finalRun["rounds"], finalRun["summary"])
-	if finalRun["origin"] != "supervisor" {
-		t.Fatalf("run origin expected supervisor, got %v", finalRun["origin"])
+	if finalRun["origin"] != "bot" {
+		t.Fatalf("run origin expected bot, got %v", finalRun["origin"])
 	}
 	if finalRun["status"] != "done" {
 		rr, _ := authedGet(base + "/api/runs/" + finalRun["id"].(string) + "/events")
@@ -300,23 +300,15 @@ func llmHandler(w http.ResponseWriter, r *http.Request) {
 
 	toolName, toolArgs, text := "", "", ""
 	switch {
-	case strings.Contains(sysText, "Main Agent"):
-		if !lastIsTool {
-			toolName = "delegate_to_supervisor"
-			toolArgs = `{"instruction":"探测 https://example.com 的连通性并验证结果"}`
-		} else {
-			text = "已转交主管 Agent 处理，请稍候查看主管的执行汇报。"
-		}
-	case strings.Contains(sysText, "Supervisor"):
-		// First supervisor turn (operator instruction): launch a run.
-		// Second supervisor turn (run_finished wakeup): reply summary without tools.
-		if strings.Contains(lastUserText, "kind=run_finished") {
+	case strings.Contains(sysText, "总管 Bot"):
+		// Chief Bot (new unified Bot): launches run directly on chat, and reports on wakeup.
+		if strings.Contains(lastUserText, "【后台唤醒事件】") {
 			text = "主管汇报：刚才启动的 example.com 探测任务已完成，沙箱内连通性测试通过。"
 		} else if !lastIsTool {
 			toolName = "launch_run"
 			toolArgs = `{"target":"https://example.com","objective":"探测 https://example.com 连通性","scope_domains":["example.com"],"max_rounds":20,"max_duration_sec":45,"max_tokens":200000,"reason":"主人通过对话要求探测 example.com"}`
 		} else {
-			text = "主管已创建 1 个针对 https://example.com 的测试任务，等待沙箱执行结果。"
+			text = "已创建针对 https://example.com 的测试任务，沙箱执行完成后我会向你汇报。"
 		}
 	default:
 		// Task agent inside orch: on first user prompt run bash; on tool result close with VERDICT.

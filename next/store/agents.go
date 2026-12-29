@@ -29,6 +29,7 @@ type Chat struct {
 	Kind           string     `json:"kind"` // home | chat
 	Title          string     `json:"title"`
 	ParentID       string     `json:"parent_id,omitempty"`
+	BotID          string     `json:"bot_id,omitempty"`
 	ClosedAt       *time.Time `json:"closed_at,omitempty"`
 	LastActivityAt time.Time  `json:"last_activity_at"`
 	CreatedAt      time.Time  `json:"created_at"`
@@ -39,19 +40,20 @@ type ChatMessage struct {
 	ID        int64           `json:"id"`
 	ChatID    string          `json:"chat_id"`
 	TurnID    string          `json:"turn_id,omitempty"`
+	BotID     string          `json:"bot_id,omitempty"`
 	Role      string          `json:"role"`   // user | assistant
-	Author    string          `json:"author"` // operator | chat | supervisor
+	Author    string          `json:"author"` // operator | bot | chat | supervisor (legacy)
 	Text      string          `json:"text"`
 	ToolCalls json.RawMessage `json:"tool_calls"`
 	Refs      json.RawMessage `json:"refs"`
 	CreatedAt time.Time       `json:"created_at"`
 }
 
-const chatCols = `id, kind, title, parent_id, closed_at, last_activity_at, created_at`
+const chatCols = `id, kind, title, parent_id, bot_id, closed_at, last_activity_at, created_at`
 
 func scanChat(row pgx.Row) (*Chat, error) {
 	var c Chat
-	if err := row.Scan(&c.ID, &c.Kind, &c.Title, &c.ParentID, &c.ClosedAt, &c.LastActivityAt, &c.CreatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.Kind, &c.Title, &c.ParentID, &c.BotID, &c.ClosedAt, &c.LastActivityAt, &c.CreatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -71,8 +73,8 @@ func (s *Store) CreateChat(ctx context.Context, c *Chat) error {
 		c.CreatedAt = time.Now().UTC()
 	}
 	c.LastActivityAt = c.CreatedAt
-	_, err := s.pool.Exec(ctx, `INSERT INTO v2_chats (id, kind, title, parent_id, created_at, last_activity_at)
-        VALUES ($1,$2,$3,$4,$5,$6)`, c.ID, c.Kind, c.Title, c.ParentID, c.CreatedAt, c.LastActivityAt)
+	_, err := s.pool.Exec(ctx, `INSERT INTO v2_chats (id, kind, title, parent_id, bot_id, created_at, last_activity_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)`, c.ID, c.Kind, c.Title, c.ParentID, c.BotID, c.CreatedAt, c.LastActivityAt)
 	return err
 }
 
@@ -80,9 +82,33 @@ func (s *Store) GetChat(ctx context.Context, id string) (*Chat, error) {
 	return scanChat(s.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE id=$1`, id))
 }
 
+// EnsureHomeChatForBot returns a bot's home chat (botID="" returns the legacy/unassigned home chat).
+func (s *Store) EnsureHomeChatForBot(ctx context.Context, botID string) (*Chat, error) {
+	c, err := scanChat(s.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE kind='home' AND bot_id=$1 AND closed_at IS NULL ORDER BY created_at LIMIT 1`, botID))
+	if err == nil {
+		return c, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	c = &Chat{ID: "home-" + newHexID()[:12], Kind: "home", BotID: botID, Title: "Home Chat"}
+	if botID != "" {
+		if b, berr := s.GetBot(ctx, botID); berr == nil {
+			c.Title = b.Title + " 的对话"
+		}
+	}
+	if err := s.CreateChat(ctx, c); err != nil {
+		if c2, e2 := scanChat(s.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE kind='home' AND bot_id=$1 AND closed_at IS NULL ORDER BY created_at LIMIT 1`, botID)); e2 == nil {
+			return c2, nil
+		}
+		return nil, err
+	}
+	return c, nil
+}
+
 // EnsureHomeChat returns the default home chat, creating it on first use.
 func (s *Store) EnsureHomeChat(ctx context.Context) (*Chat, error) {
-	c, err := scanChat(s.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE kind='home' AND closed_at IS NULL ORDER BY created_at LIMIT 1`))
+	c, err := scanChat(s.pool.QueryRow(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE kind='home' AND bot_id='' AND closed_at IS NULL ORDER BY created_at LIMIT 1`))
 	if err == nil {
 		return c, nil
 	}
@@ -107,6 +133,19 @@ func (s *Store) ListChats(ctx context.Context, limit int) ([]*Chat, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanChats(rows)
+}
+
+// ListChatsByBot lists non-closed chats belonging to a bot.
+func (s *Store) ListChatsByBot(ctx context.Context, botID string) ([]*Chat, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+chatCols+` FROM v2_chats WHERE closed_at IS NULL AND bot_id=$1 ORDER BY CASE WHEN kind='home' THEN 0 ELSE 1 END, last_activity_at DESC LIMIT 50`, botID)
+	if err != nil {
+		return nil, err
+	}
+	return scanChats(rows)
+}
+
+func scanChats(rows pgx.Rows) ([]*Chat, error) {
 	defer rows.Close()
 	out := []*Chat{}
 	for rows.Next() {
@@ -145,9 +184,12 @@ func (s *Store) AppendChatMessage(ctx context.Context, m *ChatMessage) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
-	err := s.pool.QueryRow(ctx, `INSERT INTO v2_chat_messages (chat_id, turn_id, role, author, text, tool_calls, refs, created_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at`,
-		m.ChatID, m.TurnID, m.Role, m.Author, m.Text, m.ToolCalls, m.Refs, m.CreatedAt).Scan(&m.ID, &m.CreatedAt)
+	if m.Author == "chat" || m.Author == "supervisor" {
+		m.Author = "bot"
+	}
+	err := s.pool.QueryRow(ctx, `INSERT INTO v2_chat_messages (chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, created_at`,
+		m.ChatID, m.TurnID, m.BotID, m.Role, m.Author, m.Text, m.ToolCalls, m.Refs, m.CreatedAt).Scan(&m.ID, &m.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -160,7 +202,7 @@ func scanChatMessages(rows pgx.Rows) ([]*ChatMessage, error) {
 	out := []*ChatMessage{}
 	for rows.Next() {
 		var m ChatMessage
-		if err := rows.Scan(&m.ID, &m.ChatID, &m.TurnID, &m.Role, &m.Author, &m.Text, &m.ToolCalls, &m.Refs, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChatID, &m.TurnID, &m.BotID, &m.Role, &m.Author, &m.Text, &m.ToolCalls, &m.Refs, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &m)
@@ -172,7 +214,7 @@ func (s *Store) ListChatMessages(ctx context.Context, chatID string, afterID int
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, chat_id, turn_id, role, author, text, tool_calls, refs, created_at
+	rows, err := s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
         FROM v2_chat_messages WHERE chat_id=$1 AND id>$2 ORDER BY id ASC LIMIT $3`, chatID, afterID, limit)
 	if err != nil {
 		return nil, err
@@ -185,8 +227,8 @@ func (s *Store) ListRecentChatMessages(ctx context.Context, chatID string, limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, chat_id, turn_id, role, author, text, tool_calls, refs, created_at FROM (
-        SELECT id, chat_id, turn_id, role, author, text, tool_calls, refs, created_at
+	rows, err := s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at FROM (
+        SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
         FROM v2_chat_messages WHERE chat_id=$1 ORDER BY id DESC LIMIT $2) sub ORDER BY id ASC`, chatID, limit)
 	if err != nil {
 		return nil, err
@@ -226,6 +268,9 @@ type Item struct {
 	Question       ItemQuestion `json:"question"`
 	Links          []string     `json:"links"`
 	Origin         string       `json:"origin"`
+	BotID          string       `json:"bot_id,omitempty"`       // owning bot responsible for this item
+	OriginBot      string       `json:"origin_bot,omitempty"`   // bot that proposed/handed off this item
+	HandoffCount   int          `json:"handoff_count"`          // anti-loop handoff counter
 	Note           string       `json:"note,omitempty"`
 	Version        int          `json:"version"`
 	LastActivityAt time.Time    `json:"last_activity_at"`
@@ -242,12 +287,12 @@ type ItemEvent struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-const itemCols = `id, number, chat_id, title, done_means, status, kind, question, links, origin, note, version, last_activity_at, created_at, closed_at`
+const itemCols = `id, number, chat_id, title, done_means, status, kind, question, links, origin, bot_id, origin_bot, handoff_count, note, version, last_activity_at, created_at, closed_at`
 
 func scanItem(row pgx.Row) (*Item, error) {
 	var it Item
 	var qJSON, linksJSON []byte
-	err := row.Scan(&it.ID, &it.Number, &it.ChatID, &it.Title, &it.DoneMeans, &it.Status, &it.Kind, &qJSON, &linksJSON, &it.Origin, &it.Note, &it.Version, &it.LastActivityAt, &it.CreatedAt, &it.ClosedAt)
+	err := row.Scan(&it.ID, &it.Number, &it.ChatID, &it.Title, &it.DoneMeans, &it.Status, &it.Kind, &qJSON, &linksJSON, &it.Origin, &it.BotID, &it.OriginBot, &it.HandoffCount, &it.Note, &it.Version, &it.LastActivityAt, &it.CreatedAt, &it.ClosedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -299,13 +344,48 @@ func (s *Store) CreateItem(ctx context.Context, it *Item) error {
 		links = []string{}
 	}
 	linksJSON, _ := json.Marshal(links)
-	_, err := s.pool.Exec(ctx, `INSERT INTO v2_item_events (item_id, kind, actor, body)
-        SELECT $1, 'made', $2, $3 FROM (SELECT 1) t`, "pending", "", "")
-	_ = err // written after INSERT below with real item id
-	return s.pool.QueryRow(ctx, `INSERT INTO v2_items
-        (id, chat_id, title, done_means, status, kind, question, links, origin, note, version)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING number, created_at, last_activity_at`,
-		it.ID, it.ChatID, it.Title, it.DoneMeans, it.Status, it.Kind, qJSON, linksJSON, it.Origin, it.Note, it.Version).Scan(&it.Number, &it.CreatedAt, &it.LastActivityAt)
+	if err := s.pool.QueryRow(ctx, `INSERT INTO v2_items
+        (id, chat_id, title, done_means, status, kind, question, links, origin, bot_id, origin_bot, note, version)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING number, created_at, last_activity_at`,
+		it.ID, it.ChatID, it.Title, it.DoneMeans, it.Status, it.Kind, qJSON, linksJSON, it.Origin, it.BotID, it.OriginBot, it.Note, it.Version).Scan(&it.Number, &it.CreatedAt, &it.LastActivityAt); err != nil {
+		return err
+	}
+	_, _ = s.pool.Exec(ctx, `INSERT INTO v2_item_events (item_id, kind, actor, body) VALUES ($1,'made',$2,'created')`, it.ID, it.Origin)
+	return nil
+}
+
+// IncrementItemHandoff bumps handoff_count and returns the new value.
+func (s *Store) IncrementItemHandoff(ctx context.Context, id string) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `UPDATE v2_items SET handoff_count=handoff_count+1, last_activity_at=now() WHERE id=$1 RETURNING handoff_count`, id).Scan(&n)
+	return n, err
+}
+
+// SetItemBot updates the owning bot of an item.
+func (s *Store) SetItemBot(ctx context.Context, id, botID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_items SET bot_id=$2, last_activity_at=now() WHERE id=$1`, id, botID)
+	return err
+}
+
+// ListItemsByBot lists items owned by a bot.
+func (s *Store) ListItemsByBot(ctx context.Context, botID string, limit int) ([]*Item, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+itemCols+` FROM v2_items WHERE bot_id=$1 ORDER BY last_activity_at DESC LIMIT $2`, botID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Item{}
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
 }
 
 // GetItem accepts an internal ID or numeric item number ("12" or "#12").
@@ -325,22 +405,34 @@ func trimHash(s string) string {
 }
 
 func (s *Store) ListItems(ctx context.Context, status string, limit int) ([]*Item, error) {
+	return s.ListItemsFiltered(ctx, status, "", limit)
+}
+
+// ListItemsFiltered lists items by status ("open" for non-terminal) and optional botID.
+func (s *Store) ListItemsFiltered(ctx context.Context, status, botID string, limit int) ([]*Item, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	base := `SELECT ` + itemCols + ` FROM v2_items `
-	var (
-		rows pgx.Rows
-		err  error
-	)
+	cond := ""
+	args := []any{}
+	argIdx := 1
+	if botID != "" {
+		cond += fmt.Sprintf("bot_id=$%d AND ", argIdx)
+		args = append(args, botID)
+		argIdx++
+	}
+	var q string
 	switch {
 	case status == "open":
-		rows, err = s.pool.Query(ctx, base+`WHERE status IN ('planned','in_progress','waiting','needs_you') ORDER BY CASE status WHEN 'needs_you' THEN 0 ELSE 1 END, last_activity_at DESC LIMIT $1`, limit)
+		q = fmt.Sprintf("SELECT %s FROM v2_items WHERE %s status IN ('planned','in_progress','waiting','needs_you') ORDER BY CASE status WHEN 'needs_you' THEN 0 ELSE 1 END, last_activity_at DESC LIMIT $%d", itemCols, cond, argIdx)
 	case status != "":
-		rows, err = s.pool.Query(ctx, base+`WHERE status=$1 ORDER BY last_activity_at DESC LIMIT $2`, status, limit)
+		args = append(args, status)
+		q = fmt.Sprintf("SELECT %s FROM v2_items WHERE %s status=$%d ORDER BY last_activity_at DESC LIMIT $%d", itemCols, cond, argIdx, argIdx+1)
 	default:
-		rows, err = s.pool.Query(ctx, base+`ORDER BY last_activity_at DESC LIMIT $1`, limit)
+		q = fmt.Sprintf("SELECT %s FROM v2_items WHERE %s true ORDER BY last_activity_at DESC LIMIT $%d", itemCols, cond, argIdx)
 	}
+	args = append(args, limit)
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

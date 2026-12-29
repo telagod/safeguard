@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 	"github.com/telagod/safeguard/next/usage"
 )
 
-// RunController is the ONLY set of run-mutating operations in the platform.
-// It is implemented by *manager.Manager and wrapped by Facade / Supervisor.
+// RunController is the set of run-mutating operations in the platform.
+// Implemented by *manager.Manager; only Facade and Bot run creation paths call it.
 type RunController interface {
 	Create(ctx context.Context, in manager.CreateInput) (*store.Run, error)
 	Stop(ctx context.Context, id string) error
@@ -33,15 +34,21 @@ type RunController interface {
 	SteerRun(ctx context.Context, id, text string) error
 }
 
-// Config configures the agent subsystem.
+// Config configures the multi-Bot subsystem.
 type Config struct {
-	DataDir string // root data dir; session logs live under DataDir/agents/
-
-	// InjectProvider lets tests substitute model providers for role ("chat" | "supervisor").
-	InjectProvider func(ctx context.Context, role string) (llm.Provider, string, error)
+	DataDir string
+	// InjectProvider overrides model provider resolution (tests / scripted LLMs).
+	InjectProvider func(ctx context.Context, bot *store.Bot) (llm.Provider, string, error)
+	// MaxConcurrentBotTurns limits how many different bots can be running LLM
+	// turns concurrently (default 4). Each bot additionally serializes its own turns.
+	MaxConcurrentBotTurns int
+	// DisableBackgroundLoops prevents runtime wakeup loops from starting automatically.
+	DisableBackgroundLoops bool
+	// InjectProviderForRole overrides provider by role string ("bot:<id>").
+	InjectProviderForRole func(ctx context.Context, role string) (llm.Provider, string, error)
 }
 
-// Service hosts the main conversational ChatService and the Supervisor.
+// Service hosts all Bot runtimes, chats and wakeups.
 type Service struct {
 	cfg  Config
 	st   *store.Store
@@ -51,122 +58,311 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	chat       *ChatService
-	supervisor *Supervisor
+	mu            sync.Mutex
+	runtimes      map[string]*BotRuntime // bot ID -> runtime
+	chats         map[string]*chatState  // chat ID -> SSE subscribers
+	globalTurnSem chan struct{}
 
-	// mu guards started state and chat idle tracking.
-	mu      sync.Mutex
-	started bool
-	homeID  string
+	// DisableBackgroundLoops prevents runtime wakeup loops and recovery loops from
+	// starting automatically (deterministic tests call drainOnce explicitly).
+	DisableBackgroundLoops bool
+	// InjectProviderForRole overrides provider by string role ("bot:<id>") (legacy tests).
+	InjectProviderForRole func(ctx context.Context, role string) (llm.Provider, string, error)
 }
 
-// NewService constructs the chat and supervisor services. Call Start to run
-// the background loops, and Close on shutdown.
+// NewService constructs the multi-Bot service. Call Start to seed the Chief Bot
+// and start background loops, and Close on shutdown.
 func NewService(cfg Config, st *store.Store, mgr *manager.Manager) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{cfg: cfg, st: st, mgr: mgr, ctrl: mgr, ctx: ctx, cancel: cancel}
-	s.supervisor = newSupervisor(s)
-	s.chat = newChatService(s)
-	// Lifecycle events from runs feed the supervisor wakeup queue. Normal
-	// progress does NOT wake the supervisor (Orca "status never wakes").
-	mgr.AddOnLifecycle(func(ev manager.LifecycleEvent) {
-		switch ev.Kind {
-		case "run_finished":
-			payload, _ := json.Marshal(map[string]any{
-				"run_id": ev.RunID, "target": ev.Target, "status": ev.Status, "summary": truncRunes(ev.Summary, 800),
-			})
-			_ = st.EnqueueWakeup(context.Background(), &store.Wakeup{
-				Agent: "supervisor", Kind: "run_finished", DedupeKey: fmt.Sprintf("run_finished:%s:%d", ev.RunID, time.Now().Unix()), Payload: payload,
-			})
-			s.supervisor.notifySignal()
-		case "run_loot":
-			payload, _ := json.Marshal(map[string]any{
-				"run_id": ev.RunID, "target": ev.Target, "vuln_type": ev.VulnType, "summary": truncRunes(ev.Summary, 600),
-			})
-			_ = st.EnqueueWakeup(context.Background(), &store.Wakeup{
-				Agent: "supervisor", Kind: "run_loot", DedupeKey: fmt.Sprintf("run_loot:%s:%s:%d", ev.RunID, ev.VulnType, time.Now().Unix()), Payload: payload,
-			})
-			s.supervisor.notifySignal()
-		}
-	})
-	return s
+	maxTurns := cfg.MaxConcurrentBotTurns
+	if maxTurns <= 0 {
+		maxTurns = 4
+	}
+	return &Service{
+		cfg: cfg, st: st, mgr: mgr, ctrl: mgr,
+		ctx: ctx, cancel: cancel,
+		runtimes:      map[string]*BotRuntime{},
+		chats:         map[string]*chatState{},
+		globalTurnSem: make(chan struct{}, maxTurns),
+	}
 }
 
-// Start performs crash recovery of claimed wakeups and starts background loops.
+// SetRunController overrides the RunController (used by Facade/tests).
+func (s *Service) SetRunController(rc RunController) { s.ctrl = rc }
+
+// Start seeds the Chief Bot (migrating legacy supervisor chats/wakeups into it)
+// and starts each enabled Bot's runtime loop plus crash recovery.
 func (s *Service) Start(ctx context.Context) error {
-	s.mu.Lock()
-	if s.started {
-		s.mu.Unlock()
+	_ = ctx
+	if _, err := s.EnsureChiefBot(s.ctx); err != nil {
+		return err
+	}
+	_, _ = s.st.RequeueStaleWakeups(s.ctx, time.Second)
+	bots, err := s.st.ListBots(s.ctx)
+	if err != nil {
+		return err
+	}
+	for _, b := range bots {
+		rt := s.Runtime(b.ID)
+		if !s.cfg.DisableBackgroundLoops {
+			rt.ensureLoop(s.ctx)
+		}
+	}
+	if s.cfg.DisableBackgroundLoops {
 		return nil
 	}
-	s.started = true
-	s.mu.Unlock()
-
-	home, err := s.st.EnsureHomeChat(ctx)
-	if err != nil {
-		return fmt.Errorf("ensure home chat: %w", err)
-	}
-	s.mu.Lock()
-	s.homeID = home.ID
-	s.mu.Unlock()
-
-	if _, err := s.st.RequeueStaleWakeups(ctx, 120*time.Second); err != nil {
-		return fmt.Errorf("requeue wakeups: %w", err)
-	}
-	go s.supervisor.loop()
-	go s.supervisor.recoveryLoop()
+	// Wire Manager lifecycle events -> owning bot's wakeup queue (persisted, deduped).
+	s.mgr.AddOnLifecycle(func(ev manager.LifecycleEvent) {
+		botID := ""
+		if r, err := s.st.GetRun(context.Background(), ev.RunID); err == nil {
+			botID = r.BotID
+		}
+		if botID == "" {
+			if chief, cerr := s.EnsureChiefBot(context.Background()); cerr == nil {
+				botID = chief.ID
+			}
+		}
+		if botID == "" {
+			return
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"run_id": ev.RunID, "target": ev.Target, "status": ev.Status,
+			"summary": ev.Summary, "plain": ev.Summary, "kind": ev.VulnType,
+		})
+		dedupe := ""
+		if ev.Kind == "run_finished" {
+			dedupe = "run_finished:" + ev.RunID
+		}
+		w := &store.Wakeup{
+			Agent: "bot:" + botID, Kind: ev.Kind, DedupeKey: dedupe, Payload: payload,
+		}
+		if err := s.st.EnqueueWakeup(context.Background(), w); err == nil {
+			s.Runtime(botID).notifySignal()
+		}
+	})
+	go s.recoveryLoop(s.ctx)
 	return nil
 }
 
-// Close stops background loops and closes open agent sessions.
 func (s *Service) Close() {
 	s.cancel()
-	s.chat.closeAll()
-	s.supervisor.closeSession()
 }
 
-// HomeChatID returns the default Home Chat id (ensuring it exists).
+// HomeChatID returns the Chief Bot's Home Chat ID (ensuring it exists).
 func (s *Service) HomeChatID(ctx context.Context) (string, error) {
-	home, err := s.st.EnsureHomeChat(ctx)
+	c, err := s.ChiefHomeChat(ctx)
 	if err != nil {
 		return "", err
 	}
-	return home.ID, nil
+	return c.ID, nil
 }
 
-// Chat returns the main conversational service.
-func (s *Service) Chat() *ChatService { return s.chat }
+// ChiefHomeChat returns the chief bot's home chat (preferring legacy home chat
+// if it was assigned to the chief).
+func (s *Service) ChiefHomeChat(ctx context.Context) (*store.Chat, error) {
+	chief, err := s.EnsureChiefBot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.EnsureBotHomeChat(ctx, chief)
+}
 
-// Supervisor returns the supervisor service.
-func (s *Service) Supervisor() *Supervisor { return s.supervisor }
+// EnsureChiefBot returns the singleton Chief Bot, creating and migrating on first run.
+func (s *Service) EnsureChiefBot(ctx context.Context) (*store.Bot, error) {
+	b, err := s.st.GetChiefBot(ctx)
+	if err == nil {
+		// Make sure home chat is linked and legacy supervisor wakeups belong to it.
+		_, _ = s.EnsureBotHomeChat(ctx, b)
+		return b, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	t, _ := store.BotTemplateByName("chief")
+	b = &store.Bot{
+		Name: "chief", Title: "总管 Bot", RoleTemplate: "chief", Soul: t.Soul,
+		IsChief: true, Enabled: true, Autonomy: t.Autonomy,
+		MaxConcurrentRuns: t.MaxConcurrentRuns, DailyTokenBudget: t.DailyTokenBudget,
+		LaunchTokenCap: t.LaunchTokenCap, PublicLaunchRequiresApproval: t.PublicLaunchRequiresApproval,
+		CreatedBy: "system",
+	}
+	if err := s.st.CreateBot(ctx, b); err != nil {
+		if existing, gerr := s.st.GetChiefBot(ctx); gerr == nil {
+			return existing, nil
+		}
+		return nil, err
+	}
+	// Reuse legacy home chat if present, else create a new home chat for chief.
+	home, herr := s.st.EnsureHomeChatForBot(ctx, b.ID)
+	if herr != nil {
+		return nil, err
+	}
+	// If a legacy unowned home chat exists with history, claim it for the chief.
+	legacy, lerr := s.st.EnsureHomeChat(ctx)
+	if lerr == nil && legacy.ID != home.ID {
+		msgs, _ := s.st.ListRecentChatMessages(ctx, legacy.ID, 1)
+		if len(msgs) > 0 {
+			_ = s.st.CloseChat(ctx, home.ID)
+			_ = s.st.SetChatBot(ctx, legacy.ID, b.ID)
+			home = legacy
+		}
+	}
+	b.HomeChatID = home.ID
+	_ = s.st.UpdateBot(ctx, b)
+	_, _ = s.st.AssignWakeupAgent(ctx, "supervisor", "bot:"+b.ID)
+	_ = s.st.AssignOrphanRunsToBot(ctx, b.ID)
+	s.auditAgent(ctx, "system", "bot.chief_bootstrap", b.ID, "chief bot initialized and legacy supervisor state migrated")
+	return b, nil
+}
 
-// buildAgentProvider constructs a profile-bound provider with usage recording
-// and purpose tagging for chat / supervisor roles.
-func (s *Service) buildAgentProvider(ctx context.Context, role string) (llm.Provider, string, error) {
+// EnsureBotHomeChat guarantees b has a valid home chat linked in home_chat_id.
+func (s *Service) EnsureBotHomeChat(ctx context.Context, b *store.Bot) (*store.Chat, error) {
+	if b.HomeChatID != "" {
+		if c, err := s.st.GetChat(ctx, b.HomeChatID); err == nil && c.ClosedAt == nil {
+			return c, nil
+		}
+	}
+	hc, err := s.st.EnsureHomeChatForBot(ctx, b.ID)
+	if err != nil {
+		return nil, err
+	}
+	if b.HomeChatID != hc.ID {
+		b.HomeChatID = hc.ID
+		_ = s.st.UpdateBot(ctx, b)
+	}
+	return hc, nil
+}
+
+// Runtime returns (creating and caching) the BotRuntime for botID.
+func (s *Service) Runtime(botID string) *BotRuntime {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rt, ok := s.runtimes[botID]; ok {
+		return rt
+	}
+	rt := newBotRuntime(s, botID)
+	s.runtimes[botID] = rt
+	rt.ensureLoop(s.ctx)
+	return rt
+}
+
+// InvalidateRuntime drops cached runtime state after a Bot is deleted.
+func (s *Service) InvalidateRuntime(botID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.runtimes, botID)
+}
+
+func (s *Service) recoveryLoop(ctx context.Context) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, _ := s.st.RequeueStaleWakeups(ctx, 2*time.Minute); n > 0 {
+				s.wakeAllActiveBots()
+			}
+			// Heartbeat for bots that own non-terminal goal items (15 min cadence, deduped).
+			s.enqueueBotHeartbeats(ctx)
+		}
+	}
+}
+
+func (s *Service) enqueueBotHeartbeats(ctx context.Context) {
+	bots, err := s.st.ListBots(ctx)
+	if err != nil {
+		return
+	}
+	recent, _ := s.st.ListRecentWakeups(ctx, 100)
+	bucket := time.Now().Unix() / 900
+	for _, b := range bots {
+		if !b.Enabled {
+			continue
+		}
+		items, err := s.st.ListItemsByBot(ctx, b.ID, 20)
+		if err != nil {
+			continue
+		}
+		hasOpen := false
+		for _, it := range items {
+			if it.Status == store.ItemStatusInProgress || it.Status == store.ItemStatusPlanned || it.Status == store.ItemStatusWaiting {
+				hasOpen = true
+				break
+			}
+		}
+		if !hasOpen {
+			continue
+		}
+		agentKey := "bot:" + b.ID
+		dup := false
+		for _, w := range recent {
+			if w.Agent == agentKey && w.Kind == "schedule_tick" && w.Status == store.WakeStatusPending {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			payload, _ := json.Marshal(map[string]any{"note": "定时检查你名下的进行中目标 Item 与关联 run 进展；卡住的可 steer、补充或交接，无事可做则简短记录不必打扰主人。"})
+			w := &store.Wakeup{Agent: agentKey, Kind: "schedule_tick", DedupeKey: fmt.Sprintf("hb:%s:%d", b.ID, bucket), Payload: payload}
+			if err := s.st.EnqueueWakeup(ctx, w); err == nil {
+				s.Runtime(b.ID).notifySignal()
+			}
+		}
+	}
+}
+
+func (s *Service) wakeAllActiveBots() {
+	bots, err := s.st.ListBots(s.ctx)
+	if err != nil {
+		return
+	}
+	for _, b := range bots {
+		s.Runtime(b.ID).notifySignal()
+	}
+}
+
+// wakeBotIfEnabled signals a bot's runtime loop when enabled (and for requires_action mail only).
+func (s *Service) wakeBotIfEnabled(botID string) {
+	b, err := s.st.GetBot(context.Background(), botID)
+	if err != nil || !b.Enabled {
+		return
+	}
+	s.Runtime(b.ID).notifySignal()
+}
+
+// buildAgentProvider constructs a provider for botID with usage recording.
+func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
 	if s.cfg.InjectProvider != nil {
-		return s.cfg.InjectProvider(ctx, role)
+		return s.cfg.InjectProvider(ctx, b)
+	}
+	if s.cfg.InjectProviderForRole != nil {
+		return s.cfg.InjectProviderForRole(ctx, "bot:"+b.ID)
 	}
 	st := s.mgr.Settings().Current(ctx)
-	pinned := st.Agents.ChatProfileID
-	purpose := "chat:" + role
-	if role == "supervisor" {
-		pinned = st.Agents.SupervisorProfileID
-		purpose = "supervisor"
+	pinned := b.ModelProfileID
+	if pinned == 0 {
+		if b.IsChief {
+			pinned = st.Agents.SupervisorProfileID
+		} else {
+			pinned = st.Agents.ChatProfileID
+		}
 	}
+	purpose := "bot:" + b.ID
 	prov := llmcfg.BuildForRun(s.mgr.Guard(), llmcfg.ResolverAdapter{M: s.mgr.Models()}, s.mgr.UsageSink(), s.mgr.Health(),
 		st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(s.mgr.RetryPolicy()), pinned, nil)
-	prov = usage.NewRunTagger(prov, "agent:"+role, func() int { return 0 })
+	prov = usage.NewRunTagger(prov, "bot:"+b.ID, func() int { return 0 })
 	prov = llm.TagProvider(prov, purpose)
 	mc, err := s.mgr.Models().Resolve(ctx, pinned)
 	if err != nil {
-		return nil, "", fmt.Errorf("resolve model profile for %s: %w", role, err)
+		return nil, "", fmt.Errorf("resolve model profile for bot %s: %w", b.Name, err)
 	}
 	return prov, mc.Model, nil
 }
 
-// agentDailyTokens sums tokens consumed by chat/supervisor roles today.
-func (s *Service) agentDailyTokens(ctx context.Context) (int64, error) {
-	return s.st.AgentTokensToday(ctx)
+func (s *Service) botDailyTokens(ctx context.Context, botID string) (int64, error) {
+	return s.st.BotTokensToday(ctx, botID)
 }
 
 func (s *Service) auditAgent(ctx context.Context, actor, action, target, detail string) {
@@ -188,10 +384,91 @@ func openOrCreateSession(path string) (*session.Session, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return session.Create("sess-"+filepath.Base(path), "", path)
+	if _, err := os.Stat(path); err == nil {
+		return session.Open(path)
 	}
-	return session.Open(path)
+	return session.Create("bot-"+filepath.Base(filepath.Dir(path))+"-"+strings.TrimSuffix(filepath.Base(path), ".jsonl"), "", path)
+}
+
+func (s *Service) botSessionPath(b *store.Bot, chatID string) string {
+	// Per-chat session history so parallel topics for one bot stay clean, while
+	// memory + dynamic state snapshot are injected every turn.
+	dir := filepath.Join(s.cfg.DataDir, "agents", "bots", b.ID)
+	return filepath.Join(dir, "chat_"+chatID+".jsonl")
+}
+
+func (s *Service) wakeSessionPath(b *store.Bot) string {
+	return filepath.Join(s.cfg.DataDir, "agents", "bots", b.ID, "supervisor.jsonl")
+}
+
+func (s *Service) mgrModelProfileExists(ctx context.Context, id int64) error {
+	if id == 0 {
+		return nil
+	}
+	_, err := s.mgr.Models().Resolve(ctx, id)
+	return err
 }
 
 var _ = models.ErrNotFound
+
+// BotStatusView is the public status of one Bot.
+type BotStatusView struct {
+	State           string     `json:"state"`
+	LastSummary     string     `json:"last_summary,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastTurnAt      *time.Time `json:"last_turn_at,omitempty"`
+	TurnsTotal      int        `json:"turns_total"`
+	PendingWakeups  int        `json:"pending_wakeups"`
+	RecentDecisions []string   `json:"recent_decisions"`
+}
+
+func (s *Service) BotStatus(ctx context.Context, botID string) BotStatusView {
+	out := BotStatusView{State: "idle", RecentDecisions: []string{}}
+	if b, err := s.st.GetBot(ctx, botID); err == nil {
+		out.State = b.State
+		out.LastSummary = b.LastSummary
+		out.LastError = b.LastError
+		out.TurnsTotal = b.TurnsTotal
+		if b.UpdatedAt.After(time.Now().Add(-time.Second)) || b.UpdatedAt.After(b.CreatedAt) {
+			t := b.UpdatedAt
+			out.LastTurnAt = &t
+		}
+	}
+	if n, err := s.st.CountPendingWakeups(ctx, "bot:"+botID); err == nil {
+		out.PendingWakeups = n
+	}
+	if rt := s.Runtime(botID); rt != nil {
+		rt.stMu.RLock()
+		out.RecentDecisions = append([]string{}, rt.lastDecisions...)
+		rt.stMu.RUnlock()
+	}
+	return out
+}
+
+// ResolveOwnerBot resolves a bot ref for item ownership (defaults to Chief Bot).
+func (s *Service) ResolveOwnerBot(ctx context.Context, ref string) (*store.Bot, error) {
+	if strings.TrimSpace(ref) == "" {
+		return s.EnsureChiefBot(ctx)
+	}
+	return s.st.GetBot(ctx, strings.TrimSpace(ref))
+}
+
+// InstructBot enqueues a high-priority operator instruction for a specific bot's wakeup loop.
+func (s *Service) InstructBot(ctx context.Context, botID, actor, text string, runIDs []string) (*store.Wakeup, error) {
+	b, err := s.st.GetBot(ctx, botID)
+	if err != nil {
+		return nil, err
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, errors.New("instruction text is required")
+	}
+	payload, _ := json.Marshal(map[string]any{"actor": OperatorActor(actor), "text": text, "run_ids": runIDs, "origin": "instruct"})
+	w := &store.Wakeup{Agent: "bot:" + b.ID, Kind: "operator_instruction", Payload: payload}
+	if err := s.st.EnqueueWakeup(ctx, w); err != nil {
+		return nil, err
+	}
+	s.auditAgent(ctx, OperatorActor(actor), "bot.instruct", b.ID, text)
+	s.wakeBotIfEnabled(b.ID)
+	return w, nil
+}
