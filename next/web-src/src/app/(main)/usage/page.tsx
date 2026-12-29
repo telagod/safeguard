@@ -444,8 +444,7 @@ export default function UsagePage() {
                             <TableCell className="font-mono text-xs">
                               {u.run_id ? (
                                 <Link
-                                  prefetch={false}
-                                  href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`}
+                                                                    href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`}
                                   className="text-primary hover:underline"
                                 >
                                   {matched ? `${matched.target} #${matched.run_seq}` : u.run_id.slice(0, 14)}

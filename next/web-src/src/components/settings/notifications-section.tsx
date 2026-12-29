@@ -434,8 +434,7 @@ export function NotificationsSection() {
                             {d.summary && <span className="truncate">{d.summary}</span>}
                             {d.run_id && (
                               <Link
-                                prefetch={false}
-                                href={`/runs/detail?id=${encodeURIComponent(d.run_id)}`}
+                                                                href={`/runs/detail?id=${encodeURIComponent(d.run_id)}`}
                                 className="text-primary shrink-0 font-mono hover:underline"
                               >
                                 {d.run_id.slice(0, 10)}

@@ -278,8 +278,7 @@ export function MessageFeed({
                         {runIds.map((rid) => (
                           <Link
                             key={rid}
-                            prefetch={false}
-                            href={`/runs/detail?id=${encodeURIComponent(rid)}`}
+                                                        href={`/runs/detail?id=${encodeURIComponent(rid)}`}
                             className="bg-background hover:bg-muted inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors"
                           >
                             <span>{rid.slice(0, 18)}</span>

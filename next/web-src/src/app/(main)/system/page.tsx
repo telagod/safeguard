@@ -468,8 +468,7 @@ export default function SystemPage() {
                           <TableCell className="font-mono text-xs">
                             {c.task_id ? (
                               <Link
-                                prefetch={false}
-                                href={`/runs/detail?id=${encodeURIComponent(c.task_id)}`}
+                                                                href={`/runs/detail?id=${encodeURIComponent(c.task_id)}`}
                                 className="text-primary hover:underline"
                               >
                                 {c.task_id.slice(0, 14)}
@@ -568,8 +567,7 @@ export default function SystemPage() {
                   {activeRuns.map((run) => (
                     <Link
                       key={run.id}
-                      prefetch={false}
-                      href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
+                                            href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
                       className="hover:bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs transition-colors"
                     >
                       <div className="flex min-w-0 items-center gap-2">

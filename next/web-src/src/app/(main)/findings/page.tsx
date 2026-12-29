@@ -133,8 +133,7 @@ function FindingCard({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              prefetch={false}
-              href={`/runs/detail?id=${encodeURIComponent(item.run_id)}`}
+                            href={`/runs/detail?id=${encodeURIComponent(item.run_id)}`}
               className="text-primary inline-flex items-center gap-1 font-mono text-xs hover:underline"
             >
               {item.target || item.run_id}
@@ -279,7 +278,7 @@ export default function FindingsPage() {
         actions={
           <>
             <Button asChild variant="outline" size="sm">
-              <Link prefetch={false} href="/settings?tab=severity">
+              <Link href="/settings?tab=severity">
                 <Settings2Icon />
                 评级与分类标准
               </Link>

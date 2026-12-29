@@ -121,3 +121,17 @@ func TestSPAHandlerMissingAssetIs404(t *testing.T) {
 		t.Errorf("spa route: status=%d", rec.Code)
 	}
 }
+
+func TestSPAHandlerRSCPayloadShortCache(t *testing.T) {
+	fsys := http.FS(fstest.MapFS{"index.html": {Data: []byte("html")}, "chat/index.txt": {Data: []byte("0:{\"r\":1}")}})
+	h := spaHandler(fsys)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/chat/index.txt?_rsc=abc", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	cc := rec.Header().Get("Cache-Control")
+	if !strings.Contains(cc, "public") || strings.Contains(cc, "no-cache") {
+		t.Fatalf("RSC payload should be cacheable, got %q", cc)
+	}
+}

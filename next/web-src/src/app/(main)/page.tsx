@@ -235,7 +235,7 @@ export default function OverviewPage() {
             </CardTitle>
             <CardAction>
               <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                <Link prefetch={false} href="/chat">
+                <Link href="/chat">
                   进入对话
                   <ArrowRightIcon />
                 </Link>
@@ -267,8 +267,7 @@ export default function OverviewPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Link
-                          prefetch={false}
-                          href={`/chat?bot=${encodeURIComponent(bot.id)}`}
+                                                    href={`/chat?bot=${encodeURIComponent(bot.id)}`}
                           className="text-xs font-semibold hover:underline"
                         >
                           {bot.title}
@@ -284,7 +283,7 @@ export default function OverviewPage() {
                         {bot.max_concurrent_runs === 0 ? "并发不限" : `${bot.active_runs}/${bot.max_concurrent_runs}`}
                       </span>
                       <Button asChild variant="outline" size="xs">
-                        <Link prefetch={false} href={`/chat?bot=${encodeURIComponent(bot.id)}`}>
+                        <Link href={`/chat?bot=${encodeURIComponent(bot.id)}`}>
                           对话
                         </Link>
                       </Button>
@@ -304,7 +303,7 @@ export default function OverviewPage() {
             </CardTitle>
             <CardAction>
               <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                <Link prefetch={false} href="/findings">
+                <Link href="/findings">
                   全部发现
                   <ArrowRightIcon />
                 </Link>
@@ -321,8 +320,7 @@ export default function OverviewPage() {
                 {loot.map((item) => (
                   <Link
                     key={item.id}
-                    prefetch={false}
-                    href="/findings"
+                                        href="/findings"
                     className="hover:bg-muted/40 block rounded-lg border p-2.5 transition-colors"
                   >
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -352,7 +350,7 @@ export default function OverviewPage() {
             <CardTitle className="text-base">运行中的任务</CardTitle>
             <CardAction>
               <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                <Link prefetch={false} href="/runs">
+                <Link href="/runs">
                   全部运行
                   <ArrowRightIcon />
                 </Link>
@@ -369,8 +367,7 @@ export default function OverviewPage() {
                 .map((r) => (
                   <Link
                     key={r.id}
-                    prefetch={false}
-                    href={`/runs/detail?id=${encodeURIComponent(r.id)}`}
+                                        href={`/runs/detail?id=${encodeURIComponent(r.id)}`}
                     className="hover:bg-muted/40 flex items-center justify-between gap-3 rounded-lg border p-2.5 text-xs"
                   >
                     <div className="min-w-0">

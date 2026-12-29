@@ -244,28 +244,28 @@ export function OverviewSection({
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm">
-            <Link prefetch={false} href="/system">
+            <Link href="/system">
               <ActivityIcon className="size-3.5" aria-hidden="true" />
               {t("System Monitor")}
               <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link prefetch={false} href="/models">
+            <Link href="/models">
               <CpuIcon className="size-3.5" aria-hidden="true" />
               {t("Model channels")}
               <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link prefetch={false} href="/usage">
+            <Link href="/usage">
               <GaugeIcon className="size-3.5" aria-hidden="true" />
               {t("LLM Usage")}
               <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link prefetch={false} href="/settings?tab=notifications">
+            <Link href="/settings?tab=notifications">
               <BellIcon className="size-3.5" aria-hidden="true" />
               {t("Notifications")}
               <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />

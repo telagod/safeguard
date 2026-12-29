@@ -535,8 +535,7 @@ export function BotDetailSheet({
                     runs.map((run) => (
                       <Link
                         key={run.id}
-                        prefetch={false}
-                        href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
+                                                href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
                         className="bg-card hover:bg-muted/40 block space-y-1.5 rounded-lg border p-3 text-xs transition-colors"
                       >
                         <div className="flex items-center justify-between gap-2">

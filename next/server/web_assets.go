@@ -150,6 +150,10 @@ func serveWebAsset(w http.ResponseWriter, r *http.Request, fsys http.FileSystem,
 	h.Add("Vary", "Accept-Encoding")
 	if immutable {
 		h.Set("Cache-Control", immutableValue)
+	} else if strings.HasSuffix(name, ".txt") {
+		// RSC navigation payloads (static export index.txt): cacheable in browser and CDN
+		// for 2 minutes so sidebar prefetches/navigation never block on a round-trip per click.
+		h.Set("Cache-Control", "public, max-age=120, stale-while-revalidate=600")
 	} else {
 		h.Set("Cache-Control", revalidateValue)
 	}

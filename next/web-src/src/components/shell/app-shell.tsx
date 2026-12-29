@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 import { ChevronRight, KeyRound, LogOut, MenuIcon, MessageSquare, Search, UserRound } from "lucide-react";
 
@@ -64,6 +64,15 @@ import {
   sidebarItems,
 } from "@/navigation/sidebar-items";
 
+interface NavPendingContextValue {
+  pendingHref: string | null;
+  markPending: (href: string | null) => void;
+}
+const NavPendingContext = React.createContext<NavPendingContextValue>({ pendingHref: null, markPending: () => {} });
+function useNavPending() {
+  return React.useContext(NavPendingContext);
+}
+
 function normalizePath(pathname: string) {
   try {
     return decodeURIComponent(pathname).replace(/\/+$/, "") || "/";
@@ -91,14 +100,33 @@ function subscribeWindowSearch(cb: () => void) {
 
 function AppSidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
-  const { openPalette } = useWorkspace();
+  const { pendingHref, markPending } = useNavPending();
   const path = normalizePath(pathname);
   const [pwdOpen, setPwdOpen] = React.useState(false);
   const [user, setUser] = React.useState(() => auth.getCurrentUser());
   React.useEffect(() => {
     setUser(auth.getCurrentUser());
   }, []);
+
+  // Proactively warm RSC payloads and JS chunks for all primary destinations right after
+  // shell mount so even an immediate first click never blocks on a network round-trip.
+  React.useEffect(() => {
+    let cancelled = false;
+    const hrefs = sidebarItems.map((i) => i.url);
+    const timer = setTimeout(() => {
+      hrefs.forEach((href, idx) => {
+        setTimeout(() => {
+          if (!cancelled) router.prefetch(href);
+        }, idx * 120);
+      });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [router]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the mobile sheet on navigation
   React.useEffect(() => {
@@ -111,7 +139,7 @@ function AppSidebar() {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton asChild size="lg" tooltip={APP_CONFIG.name} className="h-11">
-              <Link prefetch={false} href="/" aria-label={APP_CONFIG.name} className="gap-2.5">
+              <Link href="/" aria-label={APP_CONFIG.name} className="gap-2.5">
                 <picture className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg">
                   <source srcSet="/logo.webp" type="image/webp" />
                   <img src="/logo.png" alt="" width={24} height={24} className="size-6 object-contain" />
@@ -133,7 +161,7 @@ function AppSidebar() {
             className="w-full justify-start gap-2 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:justify-center! group-data-[collapsible=icon]:p-0!"
             asChild
           >
-            <Link prefetch={false} href="/chat" aria-label={t("Talk to a Bot")}>
+            <Link href="/chat" aria-label={t("Talk to a Bot")}>
               <MessageSquare className="size-4 shrink-0" />
               <span className="group-data-[collapsible=icon]:hidden">{t("指挥总管 Bot")}</span>
             </Link>
@@ -151,13 +179,17 @@ function AppSidebar() {
                 <SidebarMenu>
                   {group.items.map((item) => {
                     const Icon = item.icon;
-                    const isActive = path === item.url || (item.url !== "/" && path.startsWith(`${item.url}/`));
+                    const committed = path === item.url || (item.url !== "/" && path.startsWith(`${item.url}/`));
+                    const isPendingTarget = pendingHref !== null && pendingHref === item.url;
+                    const isActive = pendingHref ? isPendingTarget : committed;
                     return (
                       <SidebarMenuItem key={item.id}>
                         <SidebarMenuButton asChild isActive={isActive} tooltip={item.title} className="h-9">
                           <Link
-                            prefetch={false}
                             href={item.url}
+                            onClick={() => {
+                              if (!committed) markPending(item.url);
+                            }}
                             aria-current={isActive ? "page" : undefined}
                             className="font-medium"
                           >
@@ -201,7 +233,7 @@ function AppSidebar() {
                   {t("Change password")}
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
-                  <Link prefetch={false} href="/settings?tab=account">
+                  <Link href="/settings?tab=account">
                     <UserRound className="size-4" aria-hidden="true" />
                     {t("Account settings")}
                   </Link>
@@ -239,7 +271,6 @@ function MobileBottomNav() {
           return (
             <Link
               key={item.id}
-              prefetch={false}
               href={item.url}
               aria-current={active ? "page" : undefined}
               className={cn(
@@ -335,7 +366,7 @@ function AppHeaderBreadcrumbs({ path }: { path: string }) {
                   <BreadcrumbPage className="max-w-40 truncate font-medium sm:max-w-64">{c.label}</BreadcrumbPage>
                 ) : (
                   <BreadcrumbLink asChild>
-                    <Link prefetch={false} href={c.href} className="text-muted-foreground hover:text-foreground">
+                    <Link href={c.href} className="text-muted-foreground hover:text-foreground">
                       {c.label}
                     </Link>
                   </BreadcrumbLink>
@@ -353,6 +384,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [authed, setAuthed] = React.useState(false);
   const { openPalette } = useWorkspace();
+  const [pendingHref, setPendingHref] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    setPendingHref(null);
+  }, [pathname]);
+  React.useEffect(() => {
+    if (!pendingHref) return;
+    const timer = setTimeout(() => setPendingHref(null), 6000);
+    return () => clearTimeout(timer);
+  }, [pendingHref]);
+  const markPending = React.useCallback((href: string | null) => setPendingHref(href), []);
+  const navPendingValue = React.useMemo(() => ({ pendingHref, markPending }), [pendingHref, markPending]);
 
   React.useEffect(() => {
     const token = auth.getToken();
@@ -384,72 +426,79 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isFullBleed = path.startsWith("/chat") || path.startsWith("/runs/detail");
 
   return (
-    <SidebarProvider
-      className="has-data-[viewport-lock=true]:h-dvh has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden"
-      style={{ "--sidebar-width": "15rem" } as React.CSSProperties}
-    >
-      <AppSidebar />
-      <SidebarInset
-        className={cn(
-          "bg-background min-w-0 overflow-x-hidden",
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-        )}
+    <NavPendingContext.Provider value={navPendingValue}>
+      {pendingHref && (
+        <div className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-0.5 overflow-hidden bg-primary/15">
+          <div className="h-full w-2/5 animate-pulse bg-primary" />
+        </div>
+      )}
+      <SidebarProvider
+        className="has-data-[viewport-lock=true]:h-dvh has-data-[viewport-lock=true]:min-h-0 has-data-[viewport-lock=true]:overflow-hidden"
+        style={{ "--sidebar-width": "15rem" } as React.CSSProperties}
       >
-        {isFullBleed ? (
-          <div className="min-h-0 min-w-0 flex-1">{children}</div>
-        ) : (
-          <>
-            <header className="bg-background/80 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex h-12 shrink-0 items-center border-b backdrop-blur-md transition-[width,height] ease-linear">
-              <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-4 lg:px-6">
-                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-                  <SidebarTrigger className="-ml-1 shrink-0" />
-                  <Separator orientation="vertical" className="mx-0.5 h-4 data-[orientation=vertical]:h-4" />
-                  <AppHeaderBreadcrumbs path={path} />
-                </div>
+        <AppSidebar />
+        <SidebarInset
+          className={cn(
+            "bg-background min-w-0 overflow-x-hidden",
+            "[html[data-content-layout=centered]_&>*]:mx-auto",
+            "[html[data-content-layout=centered]_&>*]:w-full",
+            "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
+          )}
+        >
+          {isFullBleed ? (
+            <div className="min-h-0 min-w-0 flex-1">{children}</div>
+          ) : (
+            <>
+              <header className="bg-background/80 supports-[backdrop-filter]:bg-background/75 sticky top-0 z-30 flex h-12 shrink-0 items-center border-b backdrop-blur-md transition-[width,height] ease-linear">
+                <div className="flex w-full min-w-0 items-center justify-between gap-2 px-3 sm:px-4 lg:px-6">
+                  <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                    <SidebarTrigger className="-ml-1 shrink-0" />
+                    <Separator orientation="vertical" className="mx-0.5 h-4 data-[orientation=vertical]:h-4" />
+                    <AppHeaderBreadcrumbs path={path} />
+                  </div>
 
-                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={openPalette}
-                    className="text-muted-foreground hidden h-8 w-56 justify-start gap-2 px-2.5 font-normal shadow-none lg:flex xl:w-64"
-                  >
-                    <Search className="size-3.5" />
-                    <span className="flex-1 truncate text-left text-xs">{t("Search or jump to…")}</span>
-                    <Kbd className="pointer-events-none">⌘K</Kbd>
-                  </Button>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={openPalette}
-                        aria-label={t("Command Palette")}
-                        className="lg:hidden"
-                      >
-                        <Search className="size-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t("Command Palette")}</TooltipContent>
-                  </Tooltip>
+                  <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={openPalette}
+                      className="text-muted-foreground hidden h-8 w-56 justify-start gap-2 px-2.5 font-normal shadow-none lg:flex xl:w-64"
+                    >
+                      <Search className="size-3.5" />
+                      <span className="flex-1 truncate text-left text-xs">{t("Search or jump to…")}</span>
+                      <Kbd className="pointer-events-none">⌘K</Kbd>
+                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={openPalette}
+                          aria-label={t("Command Palette")}
+                          className="lg:hidden"
+                        >
+                          <Search className="size-4" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{t("Command Palette")}</TooltipContent>
+                    </Tooltip>
 
-                  <LocaleSwitcher />
-                  <ThemeToggleButton />
+                    <LocaleSwitcher />
+                    <ThemeToggleButton />
+                  </div>
                 </div>
+              </header>
+              <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:p-5 md:p-6 md:pb-6">
+                <div className="mx-auto w-full max-w-[1600px]">{children}</div>
               </div>
-            </header>
-            <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] sm:p-5 md:p-6 md:pb-6">
-              <div className="mx-auto w-full max-w-[1600px]">{children}</div>
-            </div>
-          </>
-        )}
-      </SidebarInset>
-      <MobileBottomNav />
-    </SidebarProvider>
+            </>
+          )}
+        </SidebarInset>
+        <MobileBottomNav />
+      </SidebarProvider>
+    </NavPendingContext.Provider>
   );
 }
 

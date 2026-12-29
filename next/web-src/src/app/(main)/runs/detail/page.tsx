@@ -162,7 +162,7 @@ export default function RunDetailPage() {
           <SidebarTrigger className="-ml-1" />
           <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
           <Button asChild variant="ghost" size="sm" className="gap-1 px-2">
-            <Link prefetch={false} href="/runs">
+            <Link href="/runs">
               <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
               <span>{t("Runs")}</span>
             </Link>
@@ -212,7 +212,7 @@ export default function RunDetailPage() {
             </EmptyHeader>
             <EmptyContent>
               <Button asChild>
-                <Link prefetch={false} href="/runs">
+                <Link href="/runs">
                   <ArrowLeftIcon className="size-4" />
                   {t("Back to runs")}
                 </Link>
@@ -249,7 +249,7 @@ export default function RunDetailPage() {
                     </Badge>
                   )}
                   {run.item_id && (
-                    <Link prefetch={false} href="/chat">
+                    <Link href="/chat">
                       <Badge variant="secondary" className="font-mono text-xs hover:underline">
                         {t("Item {id}", { id: run.item_id })}
                       </Badge>
