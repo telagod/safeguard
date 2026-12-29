@@ -344,11 +344,21 @@ func (p *chainProvider) resolveMembers(ctx context.Context) ([]*llmpool.Member, 
 }
 
 func (p *chainProvider) appendPool(picked []*models.Config, all []*models.Config, add func(*models.Config, bool)) {
-	// By priority DESC, stable by id.
+	// The active (default) profile heads the chain: the pool's contract says
+	// the active profile goes first, then the rest by priority DESC / id ASC.
 	sorted := append([]*models.Config(nil), all...)
 	for i := 0; i < len(sorted); i++ {
 		for j := i + 1; j < len(sorted); j++ {
-			if sorted[j].Priority > sorted[i].Priority || (sorted[j].Priority == sorted[i].Priority && sorted[j].ID < sorted[i].ID) {
+			better := false
+			switch {
+			case sorted[j].IsDefault != sorted[i].IsDefault:
+				better = sorted[j].IsDefault
+			case sorted[j].Priority != sorted[i].Priority:
+				better = sorted[j].Priority > sorted[i].Priority
+			default:
+				better = sorted[j].ID < sorted[i].ID
+			}
+			if better {
 				sorted[i], sorted[j] = sorted[j], sorted[i]
 			}
 		}
