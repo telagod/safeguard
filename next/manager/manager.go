@@ -995,9 +995,23 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	// Track progress for periodic DB flush.
 	var curRounds, curRestarts int
-	// Hot-handoff threshold: ~75% of the model's context window (default 90k
-	// floor) so deep runs use the window they actually have.
-	contextBudget := mc.ContextWindowTokens() * 3 / 4
+	// Hot-handoff threshold: ~75% of the model's context window (floor 90k).
+	// An explicit profile chain answers alone; otherwise the failover pool may
+	// pick the smallest member, so size for the minimum window in the pool.
+	windowTokens := mc.ContextWindowTokens()
+	if len(r.ProfileIDs) == 0 {
+		if all, lerr := m.models.ListFull(ctx); lerr == nil {
+			for _, c := range all {
+				if !c.Enabled || c.PoolExclude {
+					continue
+				}
+				if w := c.ContextWindowTokens(); w > 0 && w < windowTokens {
+					windowTokens = w
+				}
+			}
+		}
+	}
+	contextBudget := windowTokens * 3 / 4
 	if contextBudget < 90_000 {
 		contextBudget = 90_000
 	}

@@ -597,6 +597,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS origin_bot TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE v2_items ADD COLUMN IF NOT EXISTS handoff_count INT NOT NULL DEFAULT 0`,
 		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS bot_id TEXT NOT NULL DEFAULT ''`,
+		// Keep existing deployments' column defaults in sync with the new
+		// generous defaults (CREATE TABLE IF NOT EXISTS does not alter them).
+		`ALTER TABLE v2_runs ALTER COLUMN max_rounds SET DEFAULT 200`,
+		`ALTER TABLE v2_runs ALTER COLUMN max_duration_sec SET DEFAULT 14400`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_bot_status_idx ON v2_runs(bot_id, status)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_bot_created_idx ON v2_runs(bot_id, created_at DESC)`,
 		`UPDATE v2_wakeups SET status='done', done_at=now(), dedupe_key='' WHERE dedupe_key <> '' AND id NOT IN (SELECT max(id) FROM v2_wakeups WHERE dedupe_key <> '' GROUP BY agent, dedupe_key)`,

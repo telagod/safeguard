@@ -689,11 +689,28 @@ func (rt *BotRuntime) modelContextWindow(ctx context.Context, b *store.Bot) int 
 			pinned = st.Agents.ChatProfileID
 		}
 	}
-	mc, err := rt.svc.mgr.Models().Resolve(ctx, pinned)
+	models := rt.svc.mgr.Models()
+	mc, err := models.Resolve(ctx, pinned)
 	if err != nil || mc == nil {
 		return 200_000
 	}
-	return mc.ContextWindowTokens()
+	// A pinned profile answers alone; otherwise any enabled pool member may
+	// serve the request, so size the threshold for the smallest window.
+	if pinned != 0 {
+		return mc.ContextWindowTokens()
+	}
+	minWin := mc.ContextWindowTokens()
+	if all, lerr := models.ListFull(ctx); lerr == nil {
+		for _, c := range all {
+			if !c.Enabled || c.PoolExclude {
+				continue
+			}
+			if w := c.ContextWindowTokens(); w > 0 && w < minWin {
+				minWin = w
+			}
+		}
+	}
+	return minWin
 }
 
 func (rt *BotRuntime) buildDynamicContext(ctx context.Context, b *store.Bot) string {
