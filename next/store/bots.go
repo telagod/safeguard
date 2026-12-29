@@ -230,11 +230,12 @@ func (s *Store) UpdateBot(ctx context.Context, b *Bot) error {
 }
 
 func (s *Store) SetBotRuntimeState(ctx context.Context, id, state, summary, errText string, incTurn bool) error {
-	if incTurn {
-		_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET state=$2, last_summary=$3, last_error=$4, turns_total=turns_total+1, updated_at=now() WHERE id=$1`, id, state, summary, errText)
-		return err
-	}
-	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET state=$2, updated_at=now() WHERE id=$1`, id, state)
+	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET state=$2,
+        last_summary = CASE WHEN $3 <> '' THEN $3 ELSE last_summary END,
+        last_error = $4,
+        turns_total = turns_total + CASE WHEN $5 THEN 1 ELSE 0 END,
+        updated_at = now()
+        WHERE id=$1`, id, state, summary, errText, incTurn)
 	return err
 }
 
@@ -439,4 +440,12 @@ func (s *Store) CreateChatForBotHome(ctx context.Context, b *Bot) (*Chat, error)
 		return nil, err
 	}
 	return c, nil
+}
+
+// SetBotState transitions a bot's busy state (thinking/idle) without touching
+// last_error or last_summary (used by deferred cleanup so an error just recorded
+// isn't wiped out by the deferred idle write).
+func (s *Store) SetBotState(ctx context.Context, id, state string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET state=$2, updated_at=now() WHERE id=$1`, id, state)
+	return err
 }

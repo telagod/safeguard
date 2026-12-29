@@ -336,7 +336,19 @@ func TestLooksLikeNoopReportFiltersIdleChatterButKeepsRealResults(t *testing.T) 
 	if !looksLikeNoopReport("NO_REPLY") || !looksLikeNoopReport("本轮不打扰主人，无需进一步动作；等你分配下一个目标。") {
 		t.Fatal("idle reports with explicit no-disturb phrases must be suppressed")
 	}
+	// Realistic status digest containing "审批"/"needs_you" in negative context + noop ending must be suppressed.
+	for _, suppress := range []string{
+		"**巡检记录（03:17Z）：无变化，静默待命。**\n- Item #1：阻塞在审批卡 #4\n- 无待审批项（needs_you 为空）\n- 无事可 steer / extend / stop。不打扰主人。",
+		"当前无待审批项、审批卡为空，本轮不打扰主人。",
+		"**NO_REPLY**",
+	} {
+		if !looksLikeNoopReport(suppress) {
+			t.Fatalf("must suppress no-op digest: %s", suppress)
+		}
+	}
 	for _, keep := range []string{
+		"需要你审批：我已提交审批卡 #4，请在卡片上点击批准",
+		"新发现一处高危漏洞（已确认战果）",
 		"审批卡 #2 已通过：已按你的批准创建 Bot osint_expert",
 		"无需主人介入，但我刚发现了一个高危 SQL 注入新战果",
 		"https://example.com 探测成功，标题为 Example Domain",

@@ -302,7 +302,7 @@ func (rt *BotRuntime) runChatTurnAsync(botID, chatID, turnID, text string) {
 	}
 
 	_ = rt.svc.st.SetBotRuntimeState(botCtx, b.ID, "thinking", "", "", false)
-	defer func() { _ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", "", false) }()
+	defer func() { _ = rt.svc.st.SetBotState(context.Background(), b.ID, "idle") }()
 
 	rt.svc.publishChatEvent(chatID, map[string]any{"type": "turn_start", "turn_id": turnID, "bot_id": b.ID})
 	dyn := rt.buildDynamicContext(botCtx, b)
@@ -388,7 +388,7 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 	}
 
 	_ = rt.svc.st.SetBotRuntimeState(ctx, b.ID, "thinking", "", "", false)
-	defer func() { _ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", "", false) }()
+	defer func() { _ = rt.svc.st.SetBotState(context.Background(), b.ID, "idle") }()
 
 	var promptLines []string
 	var chatHint string
@@ -462,12 +462,19 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 
 func looksLikeNoopReport(t string) bool {
 	t = strings.TrimSpace(t)
-	if t == "" || t == "NO_REPLY" {
+	trimmed := strings.Trim(strings.TrimSpace(strings.ToLower(t)), "`*_ \t\r\n。.！! ")
+	if trimmed == "no_reply" || trimmed == "noreply" {
 		return true
 	}
-	// Never suppress reports mentioning concrete results, approvals, or new findings.
-	for _, important := range []string{"审批", "needs_you", "新战果", "已确认战果", "verif", "高危", "严重漏洞"} {
-		if strings.Contains(strings.ToLower(t), strings.ToLower(important)) {
+	// Action/decision phrases only — NOT generic words like "审批" (a status summary
+	// routinely mentions "无待审批项" / "审批卡为空" while still being a no-op).
+	important := []string{
+		"需要你审批", "待你审批", "请你审批", "请你批准", "等待你批准", "需要主人审批", "待主人批准",
+		"新战果", "已确认战果", "新确认战果", "高危漏洞", "严重漏洞", "紧急漏洞",
+	}
+	lower := strings.ToLower(t)
+	for _, kw := range important {
+		if strings.Contains(lower, strings.ToLower(kw)) {
 			return false
 		}
 	}
@@ -475,11 +482,8 @@ func looksLikeNoopReport(t string) bool {
 		"无需主人介入", "无需主人操作", "不需要主人操作", "不打扰主人", "本轮不打扰", "无需要主人介入",
 		"无事可做", "无需进一步动作", "无需操作", "暂不打扰", "静默待命", "no action needed",
 	}
-	runes := []rune(t)
-	// Short pure idle acks or slightly longer status summaries that explicitly state no action needed.
-	limit := 600
 	for _, kw := range noopPhrases {
-		if strings.Contains(t, kw) && len(runes) <= limit {
+		if strings.Contains(t, kw) && len([]rune(t)) <= 700 {
 			return true
 		}
 	}
