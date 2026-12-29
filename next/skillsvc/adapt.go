@@ -66,10 +66,14 @@ func RefreshBanner(data []byte) []byte {
 	}
 	endAbs := start + end + 2
 	oldBanner := s[start:endAbs]
-	if strings.Contains(oldBanner, "orch-platform") {
-		return data // already current
+	if strings.Contains(oldBanner, "orch-platform") && !strings.Contains(oldBanner, "平台的  Skill") {
+		return data // already current and has skill name
 	}
-	fresh := AdaptMainSkill([]byte("---\nname: tmp\ndescription: tmp\n---\n"), "")
+	fmName, _, _ := ParseFrontmatter(data)
+	if fmName == "" {
+		fmName = "custom"
+	}
+	fresh := AdaptMainSkill([]byte("---\nname: "+fmName+"\ndescription: tmp\n---\n"), fmName)
 	freshBanner := strings.TrimPrefix(string(fresh), "---\nname: tmp\ndescription: tmp\n---\n\n")
 	return []byte(s[:start] + freshBanner + s[endAbs:])
 }
