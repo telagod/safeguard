@@ -144,7 +144,7 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	err := row.Scan(&r.ID, &r.RunSeq, &r.Target, &r.Objective, &domJSON, &cidJSON,
 		&r.AllowPublicEgress, &denyJSON, &r.PolicyRevision, &r.Status, &r.ModelConfigID,
 		&profJSON, &r.Rotate, &r.EnableIntel,
-		&r.MaxRounds, &r.MaxDurationSec, &r.MaxTokens,
+		&r.MaxRounds, &r.MaxDurationSec,
 		&r.Rounds, &r.Restarts, &r.TokensUsed, &r.Summary, &r.StopReason, &r.Error,
 		&r.CreatedAt, &r.StartedAt, &r.EndedAt,
 		&r.Origin, &r.ItemID, &r.DispatchKey, &r.BotID)
@@ -162,7 +162,7 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 }
 
 const runCols = `id, run_seq, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
-    status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at,
+    status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, rounds, restarts, tokens_used, summary, stop_reason, error, created_at, started_at, ended_at,
     origin, item_id, dispatch_key, bot_id`
 
 // InsertRun inserts a new run row. run_seq is assigned by BIGSERIAL and read back.
@@ -189,11 +189,11 @@ func (s *Store) InsertRun(ctx context.Context, r *Run) error {
 	}
 	err := s.pool.QueryRow(ctx, `INSERT INTO v2_runs
         (id, target, objective, scope_domains, scope_cidrs, allow_public_egress, deny_rules, policy_revision,
-         status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, max_tokens, created_at,
+         status, model_config_id, profile_ids, rotate, enable_intel, max_rounds, max_duration_sec, created_at,
          origin, item_id, dispatch_key, bot_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING run_seq`,
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING run_seq`,
 		r.ID, r.Target, r.Objective, dom, cid, r.AllowPublicEgress, deny, r.PolicyRevision,
-		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.MaxTokens, r.CreatedAt,
+		r.Status, r.ModelConfigID, profs, r.Rotate, r.EnableIntel, r.MaxRounds, r.MaxDurationSec, r.CreatedAt,
 		r.Origin, r.ItemID, r.DispatchKey, r.BotID).Scan(&r.RunSeq)
 	if err != nil && r.DispatchKey != "" && strings.Contains(err.Error(), "v2_runs_dispatch_key_uniq") {
 		existing, gerr := s.GetRunByDispatchKey(ctx, r.DispatchKey)
@@ -325,6 +325,26 @@ func (s *Store) FinishRun(ctx context.Context, id, status, stopReason, summary, 
 	_, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$2, stop_reason=$3, summary=$4, error=$5, rounds=$6, restarts=$7, tokens_used=$8, ended_at=now() WHERE id=$1`,
 		id, status, stopReason, summary, errMsg, rounds, restarts, tokens)
 	return err
+}
+
+// QueryRunsFinishedBefore returns IDs of finished runs older than N days.
+func (s *Store) QueryRunsFinishedBefore(ctx context.Context, days int) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM v2_runs
+        WHERE status IN ('done','stopped','error') AND ended_at IS NOT NULL
+          AND ended_at < now() - make_interval(days => $1)`, days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // DeleteRun removes a run row (cascades loot/events/egress).

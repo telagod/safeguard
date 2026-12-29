@@ -73,8 +73,6 @@ type Config struct {
 	MaxRounds int
 	// MaxDuration caps total wall-clock runtime (default 2h).
 	MaxDuration time.Duration
-	// MaxTotalTokens caps cumulative (input + output) tokens (0 = unlimited).
-	MaxTotalTokens int64
 
 	// ContextTokenBudget is the input-token threshold that triggers a HOT HANDOFF
 	// (fresh session on the SAME hypothesis, inheriting sandbox files + handoff).

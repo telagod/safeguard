@@ -297,7 +297,7 @@ func runSummaryMap(r *store.Run) map[string]any {
 	return map[string]any{
 		"id": r.ID, "target": truncRunes(r.Target, 200), "status": r.Status, "origin": r.Origin,
 		"item_id": r.ItemID, "objective": truncRunes(r.Objective, 300), "rounds": r.Rounds,
-		"max_rounds": r.MaxRounds, "tokens_used": r.TokensUsed, "max_tokens": r.MaxTokens,
+		"max_rounds": r.MaxRounds, "tokens_used": r.TokensUsed,
 		"max_duration_sec": r.MaxDurationSec, "summary": truncRunes(r.Summary, 500),
 		"stop_reason": r.StopReason, "error": truncRunes(r.Error, 300), "created_at": r.CreatedAt,
 	}

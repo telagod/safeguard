@@ -96,6 +96,7 @@ type Monitor struct {
 	ema      float64
 	memEMA   float64
 	prevCPU  cpuTimes
+	diskPath string // filesystem to measure for Disk* (default "/")
 
 	runnerClient *prodsandbox.Client
 	runner       *RunnerView
@@ -121,6 +122,15 @@ func New(interval time.Duration, runnerClient *prodsandbox.Client) *Monitor {
 		interval = 5 * time.Second
 	}
 	return &Monitor{maxHist: 120, interval: interval, runnerClient: runnerClient, stopCh: make(chan struct{})}
+}
+
+// SetDiskPath sets the filesystem path whose usage is reported as Disk*.
+// On the compose stack the host data dir is a bind mount, so measuring it
+// reflects the real data disk rather than the container overlay.
+func (m *Monitor) SetDiskPath(p string) {
+	m.mu.Lock()
+	m.diskPath = p
+	m.mu.Unlock()
 }
 
 // SetSchedulerFn wires the manager's scheduler snapshot.
@@ -180,7 +190,10 @@ func (m *Monitor) SampleOnce() { m.sampleHost() }
 func (m *Monitor) PollRunnerOnce(ctx context.Context) { m.pollRunner(ctx) }
 
 func (m *Monitor) sampleHost() {
-	s := readHost()
+	m.mu.RLock()
+	dp := m.diskPath
+	m.mu.RUnlock()
+	s := readHost(dp)
 	m.mu.Lock()
 	if s.CPUPercent >= 0 {
 		if m.ema == 0 {
@@ -255,9 +268,10 @@ func (m *Monitor) Snapshot() Snapshot {
 	sb := m.sandbox
 	schedFn := m.schedFn
 	coolFn := m.coolingFn
+	dp := m.diskPath
 	m.mu.RUnlock()
 	if len(hist) == 0 {
-		cur = readHost()
+		cur = readHost(dp)
 	}
 	out := Snapshot{Timestamp: time.Now().Unix(), Host: cur, History: hist, Runner: rv, RunnerError: rerr, Sandbox: sb}
 	if rv != nil && time.Since(m.runnerAt) > 60*time.Second {
@@ -309,9 +323,12 @@ var (
 	prevTimes cpuTimes
 )
 
-func readHost() HostSample { return readHostWithPrev() }
+func readHost(diskPath string) HostSample { return readHostWithPrev(diskPath) }
 
-func readHostWithPrev() HostSample {
+func readHostWithPrev(diskPath string) HostSample {
+	if diskPath == "" {
+		diskPath = "/"
+	}
 	s := HostSample{TS: time.Now().Unix(), CPUPercent: -1, MemPercent: -1, CPUCount: cpuCount()}
 	if ct, ok := readCPUTimes(); ok {
 		prevMu.Lock()
@@ -342,7 +359,7 @@ func readHostWithPrev() HostSample {
 			s.MemPercent = float64(s.MemUsed) / float64(total) * 100
 		}
 	}
-	if dt, df, ok := readDisk("/"); ok {
+	if dt, df, ok := readDisk(diskPath); ok {
 		s.DiskTotal = dt
 		s.DiskFree = df
 		if dt > 0 {

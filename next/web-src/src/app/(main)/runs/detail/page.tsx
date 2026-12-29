@@ -140,13 +140,7 @@ export default function RunDetailPage() {
   const notFound = !runId || (detailSnap.error instanceof ApiError && detailSnap.error.status === 404);
 
   const roundsPct = run && run.max_rounds > 0 ? Math.min(100, Math.round((run.rounds / run.max_rounds) * 100)) : 0;
-  const tokensPct = run && run.max_tokens > 0 ? Math.min(100, Math.round((run.tokens_used / run.max_tokens) * 100)) : 0;
-  let tokensProgress = 0;
-  if (run && run.max_tokens > 0) {
-    tokensProgress = tokensPct;
-  } else if (run && run.tokens_used > 0) {
-    tokensProgress = 100;
-  }
+  const tokensProgress = run && run.tokens_used > 0 ? 100 : 0;
   const elapsedSec = React.useMemo(() => {
     if (!run?.started_at) return 0;
     const start = Date.parse(run.started_at);
@@ -356,7 +350,6 @@ export default function RunDetailPage() {
                     <span className="text-muted-foreground">{t("Tokens")}</span>
                     <span className="font-mono font-medium">
                       {formatTokens(run.tokens_used)}
-                      {run.max_tokens > 0 ? ` / ${formatTokens(run.max_tokens)}` : ""}
                     </span>
                   </div>
                   <Progress value={tokensProgress} className="h-1.5" />

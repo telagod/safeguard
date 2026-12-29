@@ -91,13 +91,12 @@ func (s *Server) handleRerun(w http.ResponseWriter, r *http.Request) {
 		AllowPublicEgress: &ap, ModelConfigID: orig.ModelConfigID,
 		ProfileIDs: orig.ProfileIDs, Rotate: orig.Rotate, EnableIntel: orig.EnableIntel,
 		DenyRules: orig.DenyRules,
-		MaxRounds: orig.MaxRounds, MaxDurationSec: orig.MaxDurationSec, MaxTokens: orig.MaxTokens,
+		MaxRounds: orig.MaxRounds, MaxDurationSec: orig.MaxDurationSec,
 	}
 	// Optional body overrides.
 	var body struct {
-		MaxRounds      *int   `json:"max_rounds"`
-		MaxDurationSec *int   `json:"max_duration_sec"`
-		MaxTokens      *int64 `json:"max_tokens"`
+		MaxRounds      *int `json:"max_rounds"`
+		MaxDurationSec *int `json:"max_duration_sec"`
 	}
 	_ = decodeJSON(r, &body)
 	if body.MaxRounds != nil && *body.MaxRounds > 0 {
@@ -105,9 +104,6 @@ func (s *Server) handleRerun(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.MaxDurationSec != nil && *body.MaxDurationSec > 0 {
 		in.MaxDurationSec = *body.MaxDurationSec
-	}
-	if body.MaxTokens != nil && *body.MaxTokens >= 0 {
-		in.MaxTokens = *body.MaxTokens
 	}
 	s.operatorCreateRun(w, r, in, "run.rerun")
 }

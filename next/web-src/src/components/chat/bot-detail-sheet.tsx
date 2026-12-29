@@ -76,8 +76,6 @@ export function BotDetailSheet({
   const [modelProfileId, setModelProfileId] = React.useState("0");
   const [autonomy, setAutonomy] = React.useState("bounded");
   const [maxConcurrentRuns, setMaxConcurrentRuns] = React.useState("0");
-  const [dailyTokenBudget, setDailyTokenBudget] = React.useState("0");
-  const [launchTokenCap, setLaunchTokenCap] = React.useState("0");
   const [publicApproval, setPublicApproval] = React.useState(true);
   const [soul, setSoul] = React.useState("");
   const [saving, setSaving] = React.useState(false);
@@ -112,8 +110,6 @@ export function BotDetailSheet({
     setModelProfileId(String(b.model_profile_id));
     setAutonomy(b.autonomy || "bounded");
     setMaxConcurrentRuns(String(b.max_concurrent_runs));
-    setDailyTokenBudget(String(b.daily_token_budget));
-    setLaunchTokenCap(String(b.launch_token_cap));
     setPublicApproval(Boolean(b.public_launch_requires_approval));
     setSoul(b.soul);
     setSaveError("");
@@ -168,8 +164,6 @@ export function BotDetailSheet({
         model_profile_id: Number(modelProfileId) || 0,
         autonomy,
         max_concurrent_runs: Math.max(0, Math.trunc(Number(maxConcurrentRuns) || 0)),
-        daily_token_budget: Math.max(0, Math.trunc(Number(dailyTokenBudget) || 0)),
-        launch_token_cap: Math.max(0, Math.trunc(Number(launchTokenCap) || 0)),
         public_launch_requires_approval: publicApproval,
         soul,
       });
@@ -362,28 +356,6 @@ export function BotDetailSheet({
                           value={maxConcurrentRuns}
                           disabled={saving}
                           onChange={(e) => setMaxConcurrentRuns(e.target.value)}
-                        />
-                      </div>
-                      <div className="grid gap-1.5">
-                        <Label htmlFor="bot-detail-daily">{t("Daily token budget")}</Label>
-                        <Input
-                          id="bot-detail-daily"
-                          type="number"
-                          min={0}
-                          value={dailyTokenBudget}
-                          disabled={saving}
-                          onChange={(e) => setDailyTokenBudget(e.target.value)}
-                        />
-                      </div>
-                      <div className="grid gap-1.5">
-                        <Label htmlFor="bot-detail-cap">{t("Launch token cap")}</Label>
-                        <Input
-                          id="bot-detail-cap"
-                          type="number"
-                          min={0}
-                          value={launchTokenCap}
-                          disabled={saving}
-                          onChange={(e) => setLaunchTokenCap(e.target.value)}
                         />
                       </div>
                     </div>

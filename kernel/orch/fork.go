@@ -119,9 +119,6 @@ func (o *Orch) runFork(ctx context.Context, id int, question string) string {
 	rounds := 0
 	prompt := question
 	for rounds < o.cfg.ForkMaxRounds {
-		if o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens {
-			return "支线因全局 Token 预算耗尽提前停止"
-		}
 		if ctx.Err() != nil {
 			return "支线超时或已取消（部分结果见主线已有侦察）"
 		}

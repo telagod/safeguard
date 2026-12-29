@@ -196,8 +196,7 @@ func (s *Service) EnsureChiefBot(ctx context.Context) (*store.Bot, error) {
 	b = &store.Bot{
 		Name: "chief", Title: "总管 Bot", RoleTemplate: "chief", Soul: t.Soul,
 		IsChief: true, Enabled: true, Autonomy: t.Autonomy,
-		MaxConcurrentRuns: t.MaxConcurrentRuns, DailyTokenBudget: t.DailyTokenBudget,
-		LaunchTokenCap: t.LaunchTokenCap, PublicLaunchRequiresApproval: t.PublicLaunchRequiresApproval,
+		MaxConcurrentRuns: t.MaxConcurrentRuns, PublicLaunchRequiresApproval: t.PublicLaunchRequiresApproval,
 		CreatedBy: "system",
 	}
 	if err := s.st.CreateBot(ctx, b); err != nil {
@@ -373,10 +372,6 @@ func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Pro
 		return nil, "", fmt.Errorf("resolve model profile for bot %s: %w", b.Name, err)
 	}
 	return prov, mc.Model, nil
-}
-
-func (s *Service) botDailyTokens(ctx context.Context, botID string) (int64, error) {
-	return s.st.BotTokensToday(ctx, botID)
 }
 
 func (s *Service) auditAgent(ctx context.Context, actor, action, target, detail string) {

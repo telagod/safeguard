@@ -84,7 +84,7 @@ Orca 的实际结构是「主人 ↔ Bot（常驻协调者）→ ephemeral worke
      - `schedule_wakeup(delay_seconds, kind, payload)`：延迟自我唤醒（复查）。
   6. 主管的最终文本输出：写入一条「主管动态」消息到指定 home chat（`role=assistant, author=supervisor`），让操作者在同一个 Chat 界面看到「主管刚刚停了 run A，并新开了 run B，原因是……」以及待确认审批卡片。这样**主人只需要和一个聊天窗口对话**，背后是两个职责分离的 agent。
 - 幂等与恢复：服务重启时 `Recover()` 把 `claimed` 但 `claimed_at` 超 2 分钟的 wakeup 重置回 `pending`；主管 turn 内的 `Manager.Create` 按 `client_token`（`wakeup_id + tool_call_id`）做幂等（在 `v2_runs` 加 `dispatch_key TEXT UNIQUE`，重复提交返回已存在的 run，防止主管重试导致同一任务跑两遍）。这一点借鉴 Orca 的 dispatch 幂等和 main 的 turn 持久化。
-- 预算护栏：主管自身 + chat 的 LLM 消耗也进 `v2_llm_usage`（`run_id` 为空、`purpose=supervisor|chat`），设置项 `agents.daily_token_budget`（0=不限）超限后自动暂停主管自主 launch（只保留只读与汇报，并给主人发 `needs_you`）。
+- 用量观测：主管自身 + chat 的 LLM 消耗也进 `v2_llm_usage`（`run_id` 为空、`purpose=supervisor|chat`）。**不做 Token 预算闸门**（见「设计修正」）。
 
 ### 4.3 唤醒触发点（对 `next/manager` 的小改）
 
@@ -115,7 +115,7 @@ Orca 的实际结构是「主人 ↔ Bot（常驻协调者）→ ephemeral worke
 5. `v2_agent_memory`：`id BIGSERIAL PK, agent TEXT DEFAULT 'supervisor', fact TEXT, source TEXT, created_at`（保持精简，定期由主管合并；不支持任意密文写入，工具参数限长 500 字）
 6. `v2_wakeups`：`id BIGSERIAL PK, agent TEXT DEFAULT 'supervisor', kind TEXT, dedupe_key TEXT, payload JSONB, status TEXT DEFAULT 'pending', run_at TIMESTAMPTZ, claimed_at TIMESTAMPTZ, created_at TIMESTAMPTZ, done_at TIMESTAMPTZ`，部分索引 `(status, run_at)`
 7. `v2_runs` 加列：`origin TEXT DEFAULT 'operator'`、`item_id TEXT`、`dispatch_key TEXT`（unique index，允许 NULL）、`steer_notes` 不需要单列（事件流已有）。
-8. `v2_settings` 新 key（走现有 `settings.Manager` schema 校验 + `Public` 脱敏）：`agents.chat_profile_id`（int，0=池自动）、`agents.supervisor_profile_id`（int，0=池自动）、`agents.auto_launch_enabled`（bool，默认 true）、`agents.strict_supervisor_dispatch`（bool，默认 false）、`agents.daily_token_budget`（int64，0=不限）、`agents.auto_approve_max_concurrent_runs`（int，主管自主并行创建上限，默认 3）、`agents.auto_approve_max_budget_tokens`（int64，主管单次自主创建 run 的 token 预算上限，超出则转 `needs_you`）、`agents.soul_overrides`（string）。
+8. `v2_settings` 新 key（走现有 `settings.Manager` schema 校验 + `Public` 脱敏）：`agents.chat_profile_id`（int，0=池自动）、`agents.supervisor_profile_id`（int，0=池自动）、`agents.auto_launch_enabled`（bool，默认 true）、`agents.strict_supervisor_dispatch`（bool，默认 false）、`agents.auto_approve_max_concurrent_runs`（int，主管自主并行创建上限，默认 3）、`agents.soul_overrides`（string）。
 
 ## 7. 代码边界与 API
 
@@ -147,7 +147,7 @@ next/server ──► next/agents (ChatService, Supervisor, Facade) ──► ne
    - 右（或抽屉）：上下文面板——关联的 runs 实时卡片（点击跳 `/runs/detail?id=...`）、open Items、审批卡片（选项按钮 + 推荐项高亮 + 自定义意见输入，点按钮调 `/api/items/{n}/answer`）。
    - 输入框上方有模式提示：「跟主 Agent 对话；任务创建与调度由主管 Agent 统一执行」+ 「直接指令主管」切换开关（走 `/api/supervisor/instruct`）。
 3. `/runs` 与 `/runs/detail` 增加显示：`origin`（操作者 / 主管）、所属 Item `#n`（可点击跳回对应 chat 上下文）、以及「让主管调整这个任务」按钮（预填 steer/instruction 跳转 `/chat`）。
-4. `/settings` 增加「主管与对话」section：profile 绑定、strict 模式、自主并发与预算审批阈值、每日 token 上限、SOUL 准则覆盖、`Never` 底线只读展示。
+4. `/settings` 增加「主管与对话」section：profile 绑定、strict 模式、自主并发阈值、Bot 单轮深度（步数/超时）、SOUL 准则覆盖、`Never` 底线只读展示。
 5. `scripts/mock-server.mjs` 补齐上述全部 mock 路由 + 模拟主管回复/审批流，供 worker 做 Playwright 验证。
 
 ## 9. 分期实施计划
@@ -156,7 +156,7 @@ next/server ──► next/agents (ChatService, Supervisor, Facade) ──► ne
 
 - **Phase A（后端主管骨架 + 对话，可独立验收）**
   - Store 新表与 CRUD + `Manager` 生命周期 hook（`run_done`/`run_loot` → wakeup）+ `Manager.SteerRun` + `orch.Steer` 补丁。
-  - `next/agents`：工具集（只读 + nonce 信封）、`ChatService`（持久 session、compaction、`delegate_to_supervisor`）、`Supervisor`（单消费者 wakeup 循环、防抖、写工具 + 策略闸门 + `needs_you` 审批工具、`dispatch_key` 幂等、token 预算护栏）、`Facade`（收口 HTTP 写路径、`strict_supervisor_dispatch` 模式）+ `isolatedep_test.go` AST 依赖约束测试。
+  - `next/agents`：工具集（只读 + nonce 信封）、`ChatService`（持久 session、compaction、`delegate_to_supervisor`）、`Supervisor`（单消费者 wakeup 循环、防抖、写工具 + 策略闸门 + `needs_you` 审批工具、`dispatch_key` 幂等）、`Facade`（收口 HTTP 写路径、`strict_supervisor_dispatch` 模式）+ `isolatedep_test.go` AST 依赖约束测试。
   - HTTP/SSE 端点 + mock-server 支持。
   - 单测重点：Chat 工具列表不含任何 run 变更工具；`server` AST 不直接调 `Manager.Create`；未审批时主管超阈值 `launch_run` 只生成 `needs_you` 不建 run；批准后幂等只建一个 run；服务重启恢复 pending wakeups。
 - **Phase B（前端 `/chat` + Items + 审批卡 + Settings 新 section，交 gemini-4-neon）**

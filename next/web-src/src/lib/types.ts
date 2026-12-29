@@ -189,7 +189,6 @@ export interface Run {
   enable_intel?: boolean;
   max_rounds: number;
   max_duration_sec: number;
-  max_tokens: number;
   rounds: number;
   restarts: number;
   tokens_used: number;
@@ -230,7 +229,6 @@ export interface CreateRunInput {
   deny_rules?: EgressRule[];
   max_rounds?: number;
   max_duration_sec?: number;
-  max_tokens?: number;
 }
 
 export interface Loot {
@@ -406,12 +404,14 @@ export interface AutoscaleSettings {
   pressure_cpu_high: number;
   pressure_mem_high: number;
   pressure_disk_high: number;
+  target_lease_enabled: boolean;
 }
 
 export interface RetentionSettings {
   usage_days: number;
   events_days: number;
   egress_days: number;
+  run_days: number;
 }
 
 export interface NotifySettings {
@@ -431,7 +431,6 @@ export interface LLMPoolSettings {
 export interface DefaultsSettings {
   max_rounds: number;
   max_duration_sec: number;
-  max_tokens: number;
 }
 
 export interface AgentsSettings {
@@ -440,9 +439,7 @@ export interface AgentsSettings {
   supervisor_profile_id: number;
   auto_launch_enabled: boolean;
   strict_supervisor_dispatch: boolean;
-  daily_token_budget: number;
   auto_approve_max_concurrent_runs: number;
-  auto_approve_max_budget_tokens: number;
   supervisor_auto_reply: boolean;
   soul_overrides: string;
   bot_max_steps: number;
@@ -725,8 +722,6 @@ export interface BotInfo {
   enabled: boolean;
   autonomy: "bounded" | "supervised" | string;
   max_concurrent_runs: number;
-  daily_token_budget: number;
-  launch_token_cap: number;
   public_launch_requires_approval: boolean;
   state: "idle" | "thinking" | string;
   last_summary?: string;
@@ -747,8 +742,6 @@ export interface BotTemplate {
   description: string;
   soul: string;
   max_concurrent_runs: number;
-  daily_token_budget: number;
-  launch_token_cap: number;
   public_launch_requires_approval: boolean;
   autonomy: string;
 }
@@ -760,8 +753,6 @@ export interface CreateBotInput {
   soul?: string;
   model_profile_id?: number;
   max_concurrent_runs?: number;
-  daily_token_budget?: number;
-  launch_token_cap?: number;
   public_launch_requires_approval?: boolean;
   autonomy?: string;
 }
@@ -773,8 +764,6 @@ export type UpdateBotPatch = Partial<{
   enabled: boolean;
   autonomy: string;
   max_concurrent_runs: number;
-  daily_token_budget: number;
-  launch_token_cap: number;
   public_launch_requires_approval: boolean;
 }>;
 

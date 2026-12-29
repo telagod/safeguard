@@ -5033,5 +5033,8 @@
   "Bot turn timeout (seconds)": "Bot 单轮超时（秒）",
   "30–86400s per Bot turn": "每轮 Bot 对话 30–86400 秒",
   "Bot max steps must be between 1 and 200": "Bot 单轮最大步数必须在 1 到 200 之间",
-  "Bot turn timeout must be between 30 and 86400 seconds": "Bot 单轮超时必须在 30 到 86400 秒之间"
+  "Bot turn timeout must be between 30 and 86400 seconds": "Bot 单轮超时必须在 30 到 86400 秒之间",
+  "Target host lease": "目标主机租约",
+  "Run only one task per target host at a time (prevents WAF bans and baseline pollution).": "同一目标主机同一时刻只运行一个任务（防止 WAF 封禁与基线互相污染）。",
+  "Finished runs & task files (days)": "已完成任务与任务文件（天）"
 }

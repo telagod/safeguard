@@ -28,7 +28,7 @@ type primaryResult struct {
 }
 
 type sliceOutcome struct {
-	Kind               string // verdict | hot_handoff | stalled | idle | context_budget | budget_exhausted | timeout | cancelled | error
+	Kind               string // verdict | hot_handoff | stalled | idle | context_budget | timeout | cancelled | error
 	Verdict            *VerdictDirective
 	Text               string
 	ToolCalls          int
@@ -94,10 +94,6 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 			stopReason = o.stopReasonForCtx(ctx)
 			break
 		}
-		if o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens {
-			stopReason = "token_budget_exhausted"
-			break
-		}
 		if res.Rounds >= o.cfg.MaxRounds {
 			stopReason = "max_rounds"
 			break
@@ -142,10 +138,6 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				h.LastError = "模型错误中断：" + errString(seg.Err)
 			})
 			stopReason = "error: " + errString(seg.Err)
-			goto finish
-		case "budget_exhausted":
-			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypOpen })
-			stopReason = "token_budget_exhausted"
 			goto finish
 		}
 
@@ -275,7 +267,7 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 	prompt := o.initialPrompt() + "\n\n" + o.initPassPrompt()
 	modelRetries := 0
 	for turns := 0; turns < o.cfg.InitPassBudget; turns++ {
-		if ctx.Err() != nil || (o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens) || (o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds) {
+		if ctx.Err() != nil || (o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds) {
 			return
 		}
 		rn := res.Rounds + 1
@@ -434,10 +426,6 @@ func (o *Orch) runAttackSegment(
 			out.Err = ctx.Err()
 			return out
 		}
-		if o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens {
-			out.Kind = "budget_exhausted"
-			return out
-		}
 		res.Rounds = int(o.roundsUsedSnapshot())
 		if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
 			out.Kind = "stalled" // budget-limited stop, treated by scheduler
@@ -445,9 +433,6 @@ func (o *Orch) runAttackSegment(
 		}
 
 		roundPrompt := prompt
-		if o.cfg.MaxTotalTokens > 0 && o.totalTokensUsed() >= o.cfg.MaxTotalTokens*85/100 {
-			roundPrompt += "\n\n[预算提醒] 总 Token 预算已用超 85%，请立刻验证手头线索并用 VERDICT 结案。"
-		}
 
 		stats := runOnePrompt(segCtx, ag, roundPrompt)
 		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
@@ -639,15 +624,12 @@ func (o *Orch) addUsage(u llm.Usage) {
 	}
 }
 
-// stepBudgetAllow atomically enforces global MaxRounds / MaxTotalTokens at every
-// model step boundary (including inside a single multi-tool Prompt turn).
-// Returns false (reject step) when either budget is exhausted.
+// stepBudgetAllow atomically enforces global MaxRounds at every model step
+// boundary (including inside a single multi-tool Prompt turn).
+// Returns false (reject step) when the round budget is exhausted.
 func (o *Orch) stepBudgetAllow() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.cfg.MaxTotalTokens > 0 && o.tokensUsed >= o.cfg.MaxTotalTokens {
-		return false
-	}
 	if o.cfg.MaxRounds > 0 && o.roundsUsed >= int64(o.cfg.MaxRounds) {
 		return false
 	}
@@ -678,8 +660,8 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 				return kagent.PreStepDecision{Reject: true}
 			}
 			// Hard per-step budget enforcement: a single Prompt can make many tool
-			// steps without returning to the outer loop, so MaxRounds and
-			// MaxTotalTokens must also be enforced here (never only between Prompts).
+			// steps without returning to the outer loop, so MaxRounds must also be
+			// enforced here (never only between Prompt calls).
 			if !o.stepBudgetAllow() {
 				return kagent.PreStepDecision{Reject: true}
 			}

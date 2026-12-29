@@ -41,6 +41,7 @@ export function TrafficSection({
   const [egressDays, setEgressDays] = React.useState(String(retention.egress_days));
   const [eventsDays, setEventsDays] = React.useState(String(retention.events_days));
   const [usageDays, setUsageDays] = React.useState(String(retention.usage_days));
+  const [runDays, setRunDays] = React.useState(String(retention.run_days));
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
   const [purgeOpen, setPurgeOpen] = React.useState(false);
@@ -54,6 +55,7 @@ export function TrafficSection({
     setEgressDays(String(retention.egress_days));
     setEventsDays(String(retention.events_days));
     setUsageDays(String(retention.usage_days));
+    setRunDays(String(retention.run_days));
   }, [retention]);
 
   async function handleSave(e: React.FormEvent) {
@@ -61,7 +63,17 @@ export function TrafficSection({
     const eg = Math.trunc(Number(egressDays));
     const ev = Math.trunc(Number(eventsDays));
     const us = Math.trunc(Number(usageDays));
-    if (!Number.isFinite(eg) || eg < 0 || !Number.isFinite(ev) || ev < 0 || !Number.isFinite(us) || us < 0) {
+    const rd = Math.trunc(Number(runDays));
+    if (
+      !Number.isFinite(eg) ||
+      eg < 0 ||
+      !Number.isFinite(ev) ||
+      ev < 0 ||
+      !Number.isFinite(us) ||
+      us < 0 ||
+      !Number.isFinite(rd) ||
+      rd < 0
+    ) {
       setError(t("Retention days must be 0 or greater"));
       return;
     }
@@ -73,6 +85,7 @@ export function TrafficSection({
           egress_days: eg,
           events_days: ev,
           usage_days: us,
+          run_days: rd,
         },
       });
       toast.success(t("Retention settings saved"));
@@ -141,7 +154,7 @@ export function TrafficSection({
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="grid gap-1.5">
                 <Label htmlFor="ret-egress">{t("Egress events (days)")}</Label>
                 <Input
@@ -162,6 +175,17 @@ export function TrafficSection({
                   value={eventsDays}
                   disabled={saving}
                   onChange={(e) => setEventsDays(e.target.value)}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="ret-run">{t("Finished runs & task files (days)")}</Label>
+                <Input
+                  id="ret-run"
+                  type="number"
+                  min={0}
+                  value={runDays}
+                  disabled={saving}
+                  onChange={(e) => setRunDays(e.target.value)}
                 />
               </div>
               <div className="grid gap-1.5">

@@ -115,53 +115,6 @@ func TestHeartbeatDedupeWhileClaimedAndAfterGlobalOverflow(t *testing.T) {
 	}
 }
 
-func TestDrainOnceBudgetExhaustedDefersClaimedWithoutDropping(t *testing.T) {
-	var calls atomic.Int32
-	svc, _, st := testSetup(t, func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
-		return &scriptedLLM{steps: []func(req llm.Request) (string, string, string){
-			func(req llm.Request) (string, string, string) { calls.Add(1); return "", "", "ok" },
-			func(req llm.Request) (string, string, string) { calls.Add(1); return "", "", "ok" },
-		}}, "m", nil
-	})
-	ctx := context.Background()
-
-	b := &store.Bot{Name: "budgetbot", Title: "Budget Bot", Enabled: true, DailyTokenBudget: 1000}
-	if err := st.CreateBot(ctx, b); err != nil {
-		t.Fatal(err)
-	}
-	// Simulate today's usage exceeding budget via bot's own tag run_id.
-	_, err := st.Pool().Exec(ctx, `INSERT INTO v2_llm_usage (run_id, purpose, model, input_tokens, output_tokens) VALUES ($1, $2, 'm', 600, 600)`, "bot:"+b.ID, "bot:"+b.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Enqueue 3 autonomous wakeups (distinct keys).
-	for i := range 3 {
-		_, _ = st.EnqueueWakeup(ctx, &store.Wakeup{Agent: "bot:" + b.ID, Kind: "schedule_tick", DedupeKey: fmt.Sprintf("k%d", i)})
-	}
-	rt := svc.Runtime(b.ID)
-	rt.drainOnce(ctx)
-
-	// Must have executed zero model calls and deferred all 3 back to pending (not dropped!)
-	// with run_at in the future so immediate drains do not spin or lose events.
-	if c := calls.Load(); c != 0 {
-		t.Fatalf("budget-exhausted bot must not call model, got %d calls", c)
-	}
-	n, err := st.CountPendingWakeups(ctx, "bot:"+b.ID)
-	if err != nil || n != 3 {
-		t.Fatalf("budget-deferred wakeups must remain pending (deferred to future), got %d err=%v", n, err)
-	}
-	var futureCnt int
-	_ = st.Pool().QueryRow(ctx, `SELECT count(*) FROM v2_wakeups WHERE agent=$1 AND status='pending' AND run_at > now() + interval '10 minutes' AND attempts = 0`, "bot:"+b.ID).Scan(&futureCnt)
-	if futureCnt != 3 {
-		t.Fatalf("expected 3 deferred pending rows with run_at > now+10m and attempts=0, got %d", futureCnt)
-	}
-	// Calling drainOnce immediately again must NOT claim future-scheduled rows (no spin).
-	rt.drainOnce(ctx)
-	if c := calls.Load(); c != 0 {
-		t.Fatalf("deferred future wakeups must not be claimed immediately, got %d model calls", c)
-	}
-}
-
 func TestHandleGetBotDoesNotTruncateAfterGlobal100Runs(t *testing.T) {
 	_, _, st := testSetup(t, nil)
 	ctx := context.Background()

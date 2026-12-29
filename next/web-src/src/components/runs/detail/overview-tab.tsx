@@ -213,7 +213,6 @@ export function OverviewTab({
               <span className="text-muted-foreground">{t("Tokens used")}</span>
               <span className="font-mono">
                 {formatTokens(run.tokens_used)}
-                {run.max_tokens > 0 ? ` / ${formatTokens(run.max_tokens)}` : ""}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">

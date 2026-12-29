@@ -173,8 +173,6 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 	} else {
 		m.monitor = metrics.New(5*time.Second, nil)
 	}
-	m.monitor.SetSchedulerFn(m.SchedulerInfo)
-	m.monitor.SetCoolingFn(m.coolingProfiles)
 	if cfg.Egress != nil {
 		m.egress = cfg.Egress
 	} else {
@@ -219,8 +217,12 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 		}
 		m.prodCli = prodCli
 		m.monitor = metrics.New(5*time.Second, prodCli)
-		m.monitor.SetSchedulerFn(m.SchedulerInfo)
-		m.monitor.SetCoolingFn(m.coolingProfiles)
+	}
+	// Shared monitor wiring for both constructor branches.
+	m.monitor.SetSchedulerFn(m.SchedulerInfo)
+	m.monitor.SetCoolingFn(m.coolingProfiles)
+	if m.cfg.DataDir != "" {
+		m.monitor.SetDiskPath(m.cfg.DataDir)
 	}
 	m.applyPoolPolicy()
 	if !cfg.DisableScheduler {
@@ -352,9 +354,47 @@ func (m *Manager) runRetention(ctx context.Context) {
 	}
 	if s.Retention.EventsDays > 0 {
 		_, _ = m.store.Exec(ctx, `DELETE FROM v2_events WHERE created_at < now() - make_interval(days => $1)`, s.Retention.EventsDays)
+		_, _ = m.store.Exec(ctx, `DELETE FROM v2_activities WHERE created_at < now() - make_interval(days => $1)`, s.Retention.EventsDays)
 	}
 	if s.Retention.EgressDays > 0 {
 		_, _ = m.store.Exec(ctx, `DELETE FROM v2_egress_events WHERE created_at < now() - make_interval(days => $1)`, s.Retention.EgressDays)
+	}
+	if s.Retention.RunDays > 0 {
+		m.pruneFinishedRuns(ctx, s.Retention.RunDays)
+	}
+}
+
+// pruneFinishedRuns deletes finished run rows and their host directories older
+// than the retention window (sessions, journal, task workspace, egress audit).
+func (m *Manager) pruneFinishedRuns(ctx context.Context, days int) {
+	rows, err := m.store.QueryRunsFinishedBefore(ctx, days)
+	if err != nil {
+		return
+	}
+	for _, id := range rows {
+		m.mu.Lock()
+		_, live := m.active[id]
+		m.mu.Unlock()
+		if live {
+			continue
+		}
+		if err := m.store.DeleteRun(ctx, id); err != nil {
+			continue
+		}
+		m.cleanupRunDirs(id)
+	}
+}
+
+// cleanupRunDirs removes every host-side directory created for a run.
+func (m *Manager) cleanupRunDirs(id string) {
+	if m.cfg.DataDir != "" {
+		_ = os.RemoveAll(filepath.Join(m.cfg.DataDir, "runs", id))
+	}
+	if m.cfg.WorkspaceRoot != "" {
+		_ = os.RemoveAll(filepath.Join(m.cfg.WorkspaceRoot, id))
+	}
+	if m.cfg.AuditRoot != "" {
+		_ = os.RemoveAll(filepath.Join(m.cfg.AuditRoot, id))
 	}
 }
 
@@ -380,7 +420,6 @@ type CreateInput struct {
 	DenyRules         []store.EgressRule `json:"deny_rules,omitempty"`
 	MaxRounds         int                `json:"max_rounds,omitempty"`
 	MaxDurationSec    int                `json:"max_duration_sec,omitempty"`
-	MaxTokens         int64              `json:"max_tokens,omitempty"`
 	Origin            string             `json:"origin,omitempty"`
 	BotID             string             `json:"bot_id,omitempty"`
 	ItemID            string             `json:"item_id,omitempty"`
@@ -411,9 +450,6 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	}
 	if in.MaxDurationSec <= 0 {
 		in.MaxDurationSec = st.Defaults.MaxDurationSec
-	}
-	if in.MaxTokens <= 0 {
-		in.MaxTokens = st.Defaults.MaxTokens
 	}
 	allowPub := false
 	if in.AllowPublicEgress != nil {
@@ -447,7 +483,6 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		EnableIntel:       in.EnableIntel,
 		MaxRounds:         in.MaxRounds,
 		MaxDurationSec:    in.MaxDurationSec,
-		MaxTokens:         in.MaxTokens,
 		Origin:            in.Origin,
 		BotID:             in.BotID,
 		ItemID:            in.ItemID,
@@ -552,10 +587,13 @@ func (m *Manager) scheduleOnce() {
 		_ = ar
 	}
 	m.mu.Unlock()
-	activeRuns, _ := m.store.ListRunsByStatus(ctx, store.RunStatusRunning, 100)
-	for _, ar := range activeRuns {
-		for _, h := range store.RunTargetKeys(ar) {
-			lockedHosts[h] = true
+	targetLease := s.Autoscale.TargetLeaseEnabled
+	if targetLease {
+		activeRuns, _ := m.store.ListRunsByStatus(ctx, store.RunStatusRunning, 100)
+		for _, ar := range activeRuns {
+			for _, h := range store.RunTargetKeys(ar) {
+				lockedHosts[h] = true
+			}
 		}
 	}
 	botActiveCount := map[string]int{}
@@ -583,15 +621,17 @@ func (m *Manager) scheduleOnce() {
 				}
 			}
 			// Target host lease: skip candidates sharing a host with a running or already-picked run.
-			conflict := false
-			for _, h := range store.RunTargetKeys(cand) {
-				if lockedHosts[h] {
-					conflict = true
-					break
+			if targetLease {
+				conflict := false
+				for _, h := range store.RunTargetKeys(cand) {
+					if lockedHosts[h] {
+						conflict = true
+						break
+					}
 				}
-			}
-			if conflict {
-				continue
+				if conflict {
+					continue
+				}
 			}
 			chosen = cand
 			break
@@ -600,8 +640,10 @@ func (m *Manager) scheduleOnce() {
 			return
 		}
 		r := chosen
-		for _, h := range store.RunTargetKeys(r) {
-			lockedHosts[h] = true
+		if targetLease {
+			for _, h := range store.RunTargetKeys(r) {
+				lockedHosts[h] = true
+			}
 		}
 		if r.BotID != "" {
 			botActiveCount[r.BotID]++
@@ -953,19 +995,25 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	// Track progress for periodic DB flush.
 	var curRounds, curRestarts int
+	// Hot-handoff threshold: ~75% of the model's context window (default 90k
+	// floor) so deep runs use the window they actually have.
+	contextBudget := mc.ContextWindowTokens() * 3 / 4
+	if contextBudget < 90_000 {
+		contextBudget = 90_000
+	}
 	orchCfg := orch.Config{
-		WorkDir:         workDir,
-		Provider:        provider,
-		Model:           modelName,
-		Backend:         backend,
-		MaxRounds:       r.MaxRounds,
-		MaxDuration:     time.Duration(r.MaxDurationSec) * time.Second,
-		MaxTotalTokens:  r.MaxTokens,
-		ModelMaxTokens:  modelMaxTokens,
-		ReasoningEffort: mc.ReasoningEffort,
-		Temperature:     mc.Temperature,
-		ThinkingType:    mc.ThinkingType,
-		MaxTokensField:  mc.MaxTokensField,
+		WorkDir:            workDir,
+		Provider:           provider,
+		Model:              modelName,
+		Backend:            backend,
+		MaxRounds:          r.MaxRounds,
+		MaxDuration:        time.Duration(r.MaxDurationSec) * time.Second,
+		ContextTokenBudget: contextBudget,
+		ModelMaxTokens:     modelMaxTokens,
+		ReasoningEffort:    mc.ReasoningEffort,
+		Temperature:        mc.Temperature,
+		ThinkingType:       mc.ThinkingType,
+		MaxTokensField:     mc.MaxTokensField,
 		OnEvent: func(ev orch.Event) {
 			switch ev.Kind {
 			case "round_start":
@@ -1059,9 +1107,6 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	case stopReason == "timeout":
 		finalStatus = store.RunStatusStopped
 		errMsg = "运行超时（达到 MaxDuration 上限）"
-	case stopReason == "token_budget_exhausted":
-		finalStatus = store.RunStatusStopped
-		errMsg = "Token 预算耗尽"
 	case stopReason == "max_rounds":
 		finalStatus = store.RunStatusStopped
 		errMsg = "达到最大轮数上限"
@@ -1117,9 +1162,7 @@ func (m *Manager) DeleteRun(ctx context.Context, id string) error {
 	if err := m.store.DeleteRun(ctx, id); err != nil {
 		return err
 	}
-	if m.cfg.DataDir != "" {
-		_ = os.RemoveAll(filepath.Join(m.cfg.DataDir, "runs", id))
-	}
+	m.cleanupRunDirs(id)
 	return nil
 }
 

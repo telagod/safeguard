@@ -61,8 +61,6 @@ export function CreateBotDialog({
   const [modelProfileId, setModelProfileId] = React.useState("0");
   const [autonomy, setAutonomy] = React.useState("bounded");
   const [maxConcurrentRuns, setMaxConcurrentRuns] = React.useState("2");
-  const [dailyTokenBudget, setDailyTokenBudget] = React.useState("5000000");
-  const [launchTokenCap, setLaunchTokenCap] = React.useState("5000000");
   const [publicApproval, setPublicApproval] = React.useState(true);
   const [soulOpen, setSoulOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
@@ -78,8 +76,6 @@ export function CreateBotDialog({
       setSoul(tpl.soul);
       setAutonomy(tpl.autonomy || "bounded");
       setMaxConcurrentRuns(String(tpl.max_concurrent_runs));
-      setDailyTokenBudget(String(tpl.daily_token_budget));
-      setLaunchTokenCap(String(tpl.launch_token_cap));
       setPublicApproval(tpl.public_launch_requires_approval);
       setError("");
     },
@@ -135,8 +131,6 @@ export function CreateBotDialog({
         model_profile_id: Number(modelProfileId) || 0,
         autonomy,
         max_concurrent_runs: Math.max(0, Math.trunc(Number(maxConcurrentRuns) || 0)),
-        daily_token_budget: Math.max(0, Math.trunc(Number(dailyTokenBudget) || 0)),
-        launch_token_cap: Math.max(0, Math.trunc(Number(launchTokenCap) || 0)),
         public_launch_requires_approval: publicApproval,
       });
       toast.success(t("Created Bot {title} (@{name})", { title: created.title, name: created.name }));
@@ -283,30 +277,6 @@ export function CreateBotDialog({
                 onChange={(e) => setMaxConcurrentRuns(e.target.value)}
               />
               <p className="text-muted-foreground text-[11px]">{t("0 = follow global")}</p>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-daily">{t("Daily token budget")}</Label>
-              <Input
-                id="create-bot-daily"
-                type="number"
-                min={0}
-                value={dailyTokenBudget}
-                disabled={submitting}
-                onChange={(e) => setDailyTokenBudget(e.target.value)}
-              />
-              <p className="text-muted-foreground text-[11px]">{t("0 = unlimited")}</p>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-cap">{t("Launch token cap")}</Label>
-              <Input
-                id="create-bot-cap"
-                type="number"
-                min={0}
-                value={launchTokenCap}
-                disabled={submitting}
-                onChange={(e) => setLaunchTokenCap(e.target.value)}
-              />
-              <p className="text-muted-foreground text-[11px]">{t("Per-run auto-approve cap")}</p>
             </div>
           </div>
 

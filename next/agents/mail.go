@@ -184,8 +184,6 @@ type createBotPayload struct {
 	Soul        string `json:"soul"`
 	ProfileID   int64  `json:"model_profile_id"`
 	MaxConc     int    `json:"max_concurrent_runs"`
-	DailyTok    int64  `json:"daily_token_budget"`
-	LaunchTok   int64  `json:"launch_token_cap"`
 	Reason      string `json:"reason"`
 	OriginBotID string `json:"origin_bot_id,omitempty"`
 }
@@ -198,8 +196,6 @@ type CreateBotInput struct {
 	Soul                         string `json:"soul"`
 	ModelProfileID               int64  `json:"model_profile_id"`
 	MaxConcurrentRuns            *int   `json:"max_concurrent_runs"`
-	DailyTokenBudget             *int64 `json:"daily_token_budget"`
-	LaunchTokenCap               *int64 `json:"launch_token_cap"`
 	PublicLaunchRequiresApproval *bool  `json:"public_launch_requires_approval"`
 	Autonomy                     string `json:"autonomy"`
 }
@@ -219,19 +215,13 @@ func (s *Service) CreateBotForOperator(ctx context.Context, in CreateBotInput) (
 	}
 	p := createBotPayload{
 		Name: in.Name, Title: in.Title, Template: in.RoleTemplate, Soul: in.Soul, ProfileID: in.ModelProfileID,
-		MaxConc: tmpl.MaxConcurrentRuns, DailyTok: tmpl.DailyTokenBudget, LaunchTok: tmpl.LaunchTokenCap,
+		MaxConc: tmpl.MaxConcurrentRuns,
 	}
 	if p.MaxConc <= 0 {
 		p.MaxConc = 2
 	}
 	if in.MaxConcurrentRuns != nil {
 		p.MaxConc = *in.MaxConcurrentRuns
-	}
-	if in.DailyTokenBudget != nil {
-		p.DailyTok = *in.DailyTokenBudget
-	}
-	if in.LaunchTokenCap != nil {
-		p.LaunchTok = *in.LaunchTokenCap
 	}
 	b, err := s.createBotDeterministic(ctx, p, "operator")
 	if err != nil {
@@ -271,8 +261,8 @@ func (s *Service) createBotDeterministic(ctx context.Context, p createBotPayload
 	b := &store.Bot{
 		Name: strings.TrimSpace(p.Name), Title: strings.TrimSpace(p.Title), RoleTemplate: p.Template, Soul: soul,
 		ModelProfileID: p.ProfileID, IsChief: false, Enabled: true,
-		Autonomy: tmpl.Autonomy, MaxConcurrentRuns: p.MaxConc, DailyTokenBudget: p.DailyTok,
-		LaunchTokenCap: p.LaunchTok, PublicLaunchRequiresApproval: true, CreatedBy: createdBy,
+		Autonomy: tmpl.Autonomy, MaxConcurrentRuns: p.MaxConc,
+		PublicLaunchRequiresApproval: true, CreatedBy: createdBy,
 	}
 	if b.Autonomy == "" {
 		b.Autonomy = "bounded"
@@ -302,8 +292,6 @@ type UpdateBotInput struct {
 	Enabled                      *bool   `json:"enabled"`
 	Autonomy                     *string `json:"autonomy"`
 	MaxConcurrentRuns            *int    `json:"max_concurrent_runs"`
-	DailyTokenBudget             *int64  `json:"daily_token_budget"`
-	LaunchTokenCap               *int64  `json:"launch_token_cap"`
 	PublicLaunchRequiresApproval *bool   `json:"public_launch_requires_approval"`
 }
 
@@ -338,12 +326,6 @@ func (s *Service) UpdateBot(ctx context.Context, ref string, in UpdateBotInput, 
 			return nil, errors.New("max_concurrent_runs must be 0..32")
 		}
 		b.MaxConcurrentRuns = *in.MaxConcurrentRuns
-	}
-	if in.DailyTokenBudget != nil {
-		b.DailyTokenBudget = *in.DailyTokenBudget
-	}
-	if in.LaunchTokenCap != nil {
-		b.LaunchTokenCap = *in.LaunchTokenCap
 	}
 	if in.PublicLaunchRequiresApproval != nil {
 		b.PublicLaunchRequiresApproval = *in.PublicLaunchRequiresApproval

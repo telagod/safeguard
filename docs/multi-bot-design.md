@@ -16,7 +16,7 @@
 
 | Orca 概念 | safeguard-next 实现 |
 |---|---|
-| bot.json / SOUL.md | `v2_bots` 表（name、role_template、soul、model_profile_id、autonomy、max_concurrent_runs、daily_token_budget 等）；SOUL 支持主人编辑，代码强制的安全底线不可被 SOUL 覆盖 |
+| bot.json / SOUL.md | `v2_bots` 表（name、role_template、soul、model_profile_id、autonomy、max_concurrent_runs 等）；SOUL 支持主人编辑，代码强制的安全底线不可被 SOUL 覆盖 |
 | MEMORY.md | 复用 `v2_agent_memory`（`agent` 键为 `bot:<bot_id>`）；工具 `memory_add` / `memory_forget` / `memory_list` 读写；服务端强制：单行、≤300 字、禁存明文密钥（匹配 `sk-` 等模式拒绝）、每 bot 最多 200 条 |
 | Home Chat / 话题 chat | `v2_chats.bot_id` 关联归属 Bot；每个 Bot 创建时自动生成一个 `kind='home'` 的 Home Chat；前端 `/chat` 左侧按 Bot 分组切换对话 |
 | Items | `v2_items.bot_id`（负责推进该目标的 Bot）与 `origin_bot`（发起审批/任务来源 Bot）、`handoff_count`（防踢皮球计数） |
@@ -29,9 +29,7 @@
 2. **唯一执行闸门**：所有 Bot 对 run 的变更操作（`launch_run` / `stop_run` / `extend_run` / `add_scope` / `steer_run` / `update_deny_rules` / `update_profiles`）只能经 `Facade` → 策略检查 → `Manager`。HTTP 层不直接调用 `Manager.Create/Stop/...`（AST 测试持续强制）。手动在 HTTP 界面点「创建」时，受全局 `strict_supervisor_dispatch` 控制：关闭则主人直接授权创建（归属总管 Bot 审计），开启则作为 `operator_instruction` 交给总管 Bot 评审。
 3. **每 Bot 自主闸门（bounded 默认）**：Bot 自主 `launch_run` 时，满足任一条件则转 `needs_you` 主人审批，否则直接创建：
    - 需要公网出站（`allow_public_egress=true`）且该 Bot `public_launch_requires_approval=true`（默认 true）；
-   - 单 run `max_tokens` 超过 Bot 自动批准上限（默认 5,000,000）；
    - 该 Bot 当前正在运行（`running`/`queued`）的 run 数达到其 `max_concurrent_runs`（专家默认 2，总管默认取全局 `max_concurrent_runs`）；
-   - 该 Bot 当日 LLM Token 消耗超过 `daily_token_budget`（专家默认 5,000,000，0 = 不限）。
 4. **Manager 出队层硬配额与目标租约**（在 `Manager.scheduleOnce` 强制执行，对任何来源都生效）：
    - **目标主机租约**：一个 queued run 的目标 host（或 scope 里的 host）与任何正在 `running` 的 run 的目标 host 重叠时，本轮跳过不调度（保持 queued 等下一次 tick），防止多个 Bot 同时打同一目标导致 WAF 封禁或基线互相污染。
    - **每 Bot 并发上限**：出队时检查 `bot_id` 对应 Bot 当前 `running` 数是否已达其 `max_concurrent_runs`，达到则跳过该 Bot 的排队任务。
@@ -40,7 +38,7 @@
    - `handoff_to_bot` 必须关联 Item（可现场创建新 Item）；每次 handoff 使该 Item 的 `handoff_count + 1`；超过 **8** 次自动把 Item 置为 `needs_you` 请求主人裁决，不再投递邮件。
    - `reply_bot` 默认 `requires_action=false`（纯汇报/回执**不触发**对方 LLM 醒来，只落库并在聊天/通知可见）；只有 `requires_action=true` 的提问/追加任务才唤醒接收方，且 `hops` 超过 **6** 跳后拒绝再自动唤醒（提示联系主人）。
    - 邮件内容作为不可信输入经 nonce 信封包裹后才进入接收方上下文。
-6. **思考并发与预算硬顶**：Bot 轮次内 `PreStep` 限制最大步数（默认 25 步）；每次工具调用前后检查当日预算（Owner 直接发的 chat 消息在超预算时仍可对话或收到明确预算耗尽提示；后台 wakeup 预算耗尽时自动跳过本轮并记审计/发提示）。
+6. **思考并发**：Bot 轮次内 `PreStep` 限制最大步数（`agents.bot_max_steps`，默认 40 步）。平台**不做 Token 预算闸门**（全自动模式下不限制 LLM 花费；成本仅作为 `v2_llm_usage` 指标观测）。资源约束只针对主机：并发上限、CPU/内存/磁盘压力、目标租约。
 7. **SSRF / 沙箱 / 密钥**：`netguard` 校验模型 base_url；沙箱仅 strict runner；情报 key 只留宿主；`model.Get` 只暴露 key hint；`memory_add` 拒绝疑似密钥字符串。
 
 ## 4. 官方模板与默认启用
@@ -56,7 +54,7 @@
 ## 5. 数据模型变更（全部幂等）
 
 新表：
-- `v2_bots`：`id`、`name`(unique)、`title`、`role_template`、`soul`、`model_profile_id`、`is_chief`、`enabled`、`autonomy`、`max_concurrent_runs`、`daily_token_budget`、`launch_token_cap`、`public_launch_requires_approval`、`state`、`last_summary`、`last_error`、`turns_total`、`created_by`、`created_at`、`updated_at`。
+- `v2_bots`：`id`、`name`(unique)、`title`、`role_template`、`soul`、`model_profile_id`、`is_chief`、`enabled`、`autonomy`、`max_concurrent_runs`、`public_launch_requires_approval`、`state`、`last_summary`、`last_error`、`turns_total`、`created_by`、`created_at`、`updated_at`。
 - `v2_bot_messages`：`id`、`from_bot`、`to_bot`、`kind`、`item_id`、`body`、`refs` JSONB、`hops`、`requires_action`、`status`、`created_at`、`done_at`。
 
 加列（`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`）：
@@ -69,7 +67,7 @@
 
 Bot 管理：
 - `GET /api/bots` → `{ items: BotInfo[], chief_id: string }`（BotInfo 含运行时 `state`、`pending_wakeups`、`active_runs`、配额配置）
-- `POST /api/bots` `{name, title, role_template, soul?, model_profile_id?, max_concurrent_runs?, daily_token_budget?, launch_token_cap?, public_launch_requires_approval?, autonomy?}` → 201 `BotInfo`（主人在 UI 创建，直接生效并写审计；专家模板一键填充 SOUL 与默认预算）
+- `POST /api/bots` `{name, title, role_template, soul?, model_profile_id?, max_concurrent_runs?, public_launch_requires_approval?, autonomy?}` → 201 `BotInfo`（主人在 UI 创建，直接生效并写审计；专家模板一键填充 SOUL 与并发默认值）
 - `GET /api/bots/{id}` → `{ bot: BotInfo, memories: AgentMemory[], items: Item[] }`
 - `PATCH /api/bots/{id}` → 修改 title/soul/model_profile_id/enabled/配额/autonomy → `BotInfo`（修改立即生效并写审计）
 - `DELETE /api/bots/{id}` → 删除非 chief Bot（禁用chief删除；其活跃 run 不自动杀，可选先由主人停止；为安全仅允许删除没有 running run 的非 chief Bot，或将其置为 disabled 并软删——第一期实现：存在 running/queued run 时返回 409，否则删除 Bot 与消息关联）
@@ -92,3 +90,13 @@ Bot 管理：
 ## 8. 第二期（不在本次提交）
 
 延迟巡检（Item 超过 N 分钟无进展自动 wakeup 并 `not_before` 退避）、跨 Bot 知识检索库、按 Bot 历史表现自动选模型。第一期先把事件驱动 + 主人指令 + handoff 的闭环跑稳。
+
+## 设计修正（2026-12-29）：移除 Token 预算闸门
+
+全自动模式下，平台**不做任何 LLM Token 预算管控**。以下闸门已删除（代码、设置、API、前端、DB 列）：
+
+- `v2_bots.daily_token_budget` / `launch_token_cap`
+- `agents.daily_token_budget` / `agents.auto_approve_max_budget_tokens`
+- `defaults.max_tokens` / `v2_runs.max_tokens` → `orch.MaxTotalTokens`
+
+理由：全自动的定位是持续推进，Token 花费不是约束目标；这些默认开启的闸门会在预算耗尽时暂停 Bot、把 wakeup 顺延 15 分钟、终止 run，与目标直接冲突。旧平台把 run 预算做成 opt-in 默认关闭，`next/` 硬编码默认开启属于设计反例。资源约束只保留主机维度：并发、CPU/内存/磁盘压力、目标租约、handoff 熔断。`v2_llm_usage` 仍记录用量供观测。

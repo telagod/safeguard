@@ -200,7 +200,7 @@ export const api = {
   setDenyRules: (id: string, rules: EgressRule[]) => post<Run>(`/runs/${encodeURIComponent(id)}/deny-rules`, { rules }),
   setRunProfiles: (id: string, profile_ids: number[], rotate: boolean) =>
     post<Run>(`/runs/${encodeURIComponent(id)}/profiles`, { profile_ids, rotate }),
-  rerun: (id: string, overrides?: { max_rounds?: number; max_duration_sec?: number; max_tokens?: number }) =>
+  rerun: (id: string, overrides?: { max_rounds?: number; max_duration_sec?: number }) =>
     post<Run>(`/runs/${encodeURIComponent(id)}/rerun`, overrides ?? {}),
   runLoot: (id: string, signal?: AbortSignal) => get<{ items: Loot[] }>(`/runs/${encodeURIComponent(id)}/loot`, signal),
   runReport: (id: string, signal?: AbortSignal) =>

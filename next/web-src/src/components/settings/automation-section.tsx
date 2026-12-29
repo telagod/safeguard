@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { toneClasses } from "@/lib/status";
@@ -54,13 +55,13 @@ export function AutomationSection({
   const [cpuHigh, setCpuHigh] = React.useState(String(autoscale.pressure_cpu_high));
   const [memHigh, setMemHigh] = React.useState(String(autoscale.pressure_mem_high));
   const [diskHigh, setDiskHigh] = React.useState(String(autoscale.pressure_disk_high));
+  const [targetLease, setTargetLease] = React.useState(autoscale.target_lease_enabled);
   const [savingAuto, setSavingAuto] = React.useState(false);
   const [autoError, setAutoError] = React.useState("");
 
   // Defaults state
   const [maxRounds, setMaxRounds] = React.useState(String(defaults.max_rounds));
   const [maxDuration, setMaxDuration] = React.useState(String(defaults.max_duration_sec));
-  const [maxTokens, setMaxTokens] = React.useState(String(defaults.max_tokens));
   const [savingDefaults, setSavingDefaults] = React.useState(false);
   const [defaultsError, setDefaultsError] = React.useState("");
 
@@ -76,6 +77,7 @@ export function AutomationSection({
     setCpuHigh(String(autoscale.pressure_cpu_high));
     setMemHigh(String(autoscale.pressure_mem_high));
     setDiskHigh(String(autoscale.pressure_disk_high));
+    setTargetLease(autoscale.target_lease_enabled);
   }, [autoscale]);
 
   const lastDefKey = React.useRef("");
@@ -85,7 +87,6 @@ export function AutomationSection({
     lastDefKey.current = key;
     setMaxRounds(String(defaults.max_rounds));
     setMaxDuration(String(defaults.max_duration_sec));
-    setMaxTokens(String(defaults.max_tokens));
   }, [defaults]);
 
   async function handleSaveAutoscale(e: React.FormEvent) {
@@ -102,6 +103,7 @@ export function AutomationSection({
           pressure_cpu_high: Math.trunc(Number(cpuHigh)),
           pressure_mem_high: Math.trunc(Number(memHigh)),
           pressure_disk_high: Math.trunc(Number(diskHigh)),
+          target_lease_enabled: targetLease,
         },
       });
       toast.success(t("Automation & scaling settings saved"));
@@ -119,17 +121,12 @@ export function AutomationSection({
     e.preventDefault();
     const rounds = Math.trunc(Number(maxRounds));
     const dur = Math.trunc(Number(maxDuration));
-    const tok = Math.trunc(Number(maxTokens));
     if (!Number.isFinite(rounds) || rounds < 1 || rounds > 100000) {
       setDefaultsError(t("Max rounds must be between 1 and 100000"));
       return;
     }
     if (!Number.isFinite(dur) || dur < 60 || dur > 604800) {
       setDefaultsError(t("Max duration must be between 60 and 604800 seconds"));
-      return;
-    }
-    if (!Number.isFinite(tok) || tok < 0) {
-      setDefaultsError(t("Max tokens must be 0 or greater"));
       return;
     }
     setSavingDefaults(true);
@@ -139,7 +136,6 @@ export function AutomationSection({
         defaults: {
           max_rounds: rounds,
           max_duration_sec: dur,
-          max_tokens: tok,
         },
       });
       toast.success(t("Default run budgets saved"));
@@ -259,6 +255,23 @@ export function AutomationSection({
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+              <div className="grid gap-0.5">
+                <Label htmlFor="auto-target-lease" className="cursor-pointer text-sm">
+                  {t("Target host lease")}
+                </Label>
+                <p className="text-muted-foreground text-xs">
+                  {t("Run only one task per target host at a time (prevents WAF bans and baseline pollution).")}
+                </p>
+              </div>
+              <Switch
+                id="auto-target-lease"
+                checked={targetLease}
+                disabled={savingAuto}
+                onCheckedChange={setTargetLease}
+              />
+            </div>
+
             <div>
               <Button type="submit" disabled={savingAuto}>
                 {savingAuto ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
@@ -305,7 +318,7 @@ export function AutomationSection({
                 <AlertDescription>{defaultsError}</AlertDescription>
               </Alert>
             )}
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="def-max-rounds">{t("Max rounds")}</Label>
                 <Input
@@ -327,17 +340,6 @@ export function AutomationSection({
                   onChange={(e) => setMaxDuration(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("60–604800s")}</p>
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="def-max-tokens">{t("Max tokens")}</Label>
-                <Input
-                  id="def-max-tokens"
-                  type="number"
-                  value={maxTokens}
-                  disabled={savingDefaults}
-                  onChange={(e) => setMaxTokens(e.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t("0 = unlimited")}</p>
               </div>
             </div>
             <div>

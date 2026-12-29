@@ -64,7 +64,6 @@ export function RunLaunchCard({
 
   const [maxRounds, setMaxRounds] = React.useState("");
   const [maxDurationSec, setMaxDurationSec] = React.useState("");
-  const [maxTokens, setMaxTokens] = React.useState("");
   const [scopeDomains, setScopeDomains] = React.useState("");
   const [scopeCidrs, setScopeCidrs] = React.useState("");
   const nextRuleKey = React.useRef(1);
@@ -79,7 +78,6 @@ export function RunLaunchCard({
     prefilledDefaults.current = true;
     setMaxRounds(String(defaults.max_rounds));
     setMaxDurationSec(String(defaults.max_duration_sec));
-    setMaxTokens(defaults.max_tokens > 0 ? String(defaults.max_tokens) : "");
   }, [defaults]);
 
   function addDenyRule() {
@@ -121,8 +119,6 @@ export function RunLaunchCard({
     if (maxRounds.trim() && Number.isFinite(rounds) && rounds > 0) input.max_rounds = rounds;
     const dur = Math.trunc(Number(maxDurationSec));
     if (maxDurationSec.trim() && Number.isFinite(dur) && dur > 0) input.max_duration_sec = dur;
-    const tok = Math.trunc(Number(maxTokens));
-    if (maxTokens.trim() && Number.isFinite(tok) && tok > 0) input.max_tokens = tok;
 
     const domains = parseListInput(scopeDomains);
     if (domains.length > 0) input.scope_domains = domains;
@@ -312,7 +308,7 @@ export function RunLaunchCard({
                     min={0}
                     value={maxRounds}
                     disabled={submitting}
-                    placeholder={String(defaults?.max_rounds ?? 80)}
+                    placeholder={String(defaults?.max_rounds ?? 200)}
                     onChange={(e) => setMaxRounds(e.target.value)}
                   />
                 </div>
@@ -326,22 +322,8 @@ export function RunLaunchCard({
                     min={0}
                     value={maxDurationSec}
                     disabled={submitting}
-                    placeholder={String(defaults?.max_duration_sec ?? 7200)}
+                    placeholder={String(defaults?.max_duration_sec ?? 14400)}
                     onChange={(e) => setMaxDurationSec(e.target.value)}
-                  />
-                </div>
-                <div className="grid gap-1.5">
-                  <Label htmlFor="run-max-tokens" className="text-xs">
-                    {t("Max tokens")}
-                  </Label>
-                  <Input
-                    id="run-max-tokens"
-                    type="number"
-                    min={0}
-                    value={maxTokens}
-                    disabled={submitting}
-                    placeholder={t("Default")}
-                    onChange={(e) => setMaxTokens(e.target.value)}
                   />
                 </div>
               </div>

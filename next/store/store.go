@@ -53,9 +53,8 @@ type Run struct {
 	BotID          string  `json:"bot_id,omitempty"`  // bot that owns/created this run
 	DispatchKey    string  `json:"-"`                 // idempotency key (unique when non-empty)
 
-	MaxRounds      int   `json:"max_rounds"`
-	MaxDurationSec int   `json:"max_duration_sec"`
-	MaxTokens      int64 `json:"max_tokens"`
+	MaxRounds      int `json:"max_rounds"`
+	MaxDurationSec int `json:"max_duration_sec"`
 
 	Rounds     int    `json:"rounds"`
 	Restarts   int    `json:"restarts"`
@@ -313,7 +312,6 @@ func (s *Store) Migrate(ctx context.Context) error {
             model_config_id BIGINT NOT NULL DEFAULT 0,
             max_rounds INT NOT NULL DEFAULT 200,
             max_duration_sec INT NOT NULL DEFAULT 14400,
-            max_tokens BIGINT NOT NULL DEFAULT 0,
             rounds INT NOT NULL DEFAULT 0,
             restarts INT NOT NULL DEFAULT 0,
             tokens_used BIGINT NOT NULL DEFAULT 0,
@@ -567,8 +565,6 @@ func (s *Store) Migrate(ctx context.Context) error {
             enabled BOOLEAN NOT NULL DEFAULT true,
             autonomy TEXT NOT NULL DEFAULT 'bounded',
             max_concurrent_runs INT NOT NULL DEFAULT 2,
-            daily_token_budget BIGINT NOT NULL DEFAULT 5000000,
-            launch_token_cap BIGINT NOT NULL DEFAULT 5000000,
             public_launch_requires_approval BOOLEAN NOT NULL DEFAULT true,
             state TEXT NOT NULL DEFAULT 'idle',
             last_summary TEXT NOT NULL DEFAULT '',
@@ -619,6 +615,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS v2_activities_created_idx ON v2_activities(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS v2_activities_bot_idx ON v2_activities(bot_id, created_at DESC)`,
+		// Token-budget gates were removed (we do not cap LLM spend, only host
+		// resources); drop the obsolete columns.
+		`ALTER TABLE v2_bots DROP COLUMN IF EXISTS daily_token_budget`,
+		`ALTER TABLE v2_bots DROP COLUMN IF EXISTS launch_token_cap`,
+		`ALTER TABLE v2_runs DROP COLUMN IF EXISTS max_tokens`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {

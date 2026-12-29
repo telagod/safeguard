@@ -308,16 +308,6 @@ func (rt *BotRuntime) runChatTurnAsync(botID, chatID, turnID, text string) {
 		rt.svc.postBotMessage(b.ID, chatID, "该 Bot 当前已暂停（disabled）。可在 Bot 设置中重新启用后再对话。")
 		return
 	}
-	// Per-bot daily budget guard for background/collab turns; owner chat is allowed
-	// unless a budget is explicitly set and exhausted (then inform clearly).
-	if b.DailyTokenBudget > 0 {
-		if used, uerr := rt.svc.botDailyTokens(botCtx, b.ID); uerr == nil && used >= b.DailyTokenBudget {
-			msg := fmt.Sprintf("该 Bot 今日 Token 预算已用尽（%d / %d）。可在 Bot 详情中提高 daily_token_budget。", used, b.DailyTokenBudget)
-			rt.svc.postBotMessage(b.ID, chatID, msg)
-			return
-		}
-	}
-
 	_ = rt.svc.st.SetBotRuntimeState(botCtx, b.ID, "thinking", "", "", false)
 	defer func() { _ = rt.svc.st.SetBotState(context.Background(), b.ID, "idle") }()
 
@@ -391,19 +381,6 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 	if err != nil || !b.Enabled {
 		_, _ = rt.svc.st.RequeueWakeupIDs(ctx, pendingIDs)
 		return
-	}
-
-	if b.DailyTokenBudget > 0 {
-		if used, uerr := rt.svc.botDailyTokens(ctx, b.ID); uerr == nil && used >= b.DailyTokenBudget {
-			// Budget exhausted: defer (not drop) back to pending scheduled 15m out,
-			// without incrementing attempts. run_at in the future prevents immediate
-			// re-claim spin; events recover once budget is raised or UTC day rolls over.
-			_, _ = rt.svc.st.RequeueWakeupIDsAfter(ctx, pendingIDs, 15*time.Minute)
-			rt.svc.RecordActivity(ctx, b.ID, "budget_exhausted",
-				fmt.Sprintf("%s 今日 Token 预算已用尽（%d / %d），后台事件顺延 15 分钟", b.Title, used, b.DailyTokenBudget), "", "", map[string]any{"used": used, "budget": b.DailyTokenBudget})
-			rt.postBudgetPauseNote(ctx, b, used)
-			return
-		}
 	}
 
 	_ = rt.svc.st.SetBotRuntimeState(ctx, b.ID, "thinking", "", "", false)
@@ -510,20 +487,6 @@ func looksLikeNoopReport(t string) bool {
 	return false
 }
 
-func (rt *BotRuntime) postBudgetPauseNote(ctx context.Context, b *store.Bot, used int64) {
-	hc, err := rt.svc.EnsureBotHomeChat(ctx, b)
-	if err != nil {
-		return
-	}
-	msgs, _ := rt.svc.st.ListRecentChatMessages(ctx, hc.ID, 10)
-	for _, m := range msgs {
-		if strings.HasPrefix(m.Text, "⏸ 该 Bot 今日 Token 预算") && time.Since(m.CreatedAt) < time.Hour {
-			return
-		}
-	}
-	rt.svc.postBotMessage(b.ID, hc.ID, fmt.Sprintf("⏸ 该 Bot 今日 Token 预算已用尽（%d / %d），后台待办事件已顺延（15 分钟后自动重试，不丢弃），已暂停后台自主模型调用（调高预算或次日自动恢复）。可在 Bot 详情中提高 daily_token_budget。", used, b.DailyTokenBudget))
-}
-
 func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string {
 	switch w.Kind {
 	case "run_finished":
@@ -594,6 +557,15 @@ func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string
 
 // executeTurn runs one kagent turn for bot b and returns final assistant text and tool list.
 func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, sessionPath, userPrompt, dyn, purpose, turnID string, streaming bool) (string, []map[string]any, error) {
+	// Global cap on concurrent Bot LLM turns (bounded by host resources).
+	if rt.svc.globalTurnSem != nil {
+		select {
+		case rt.svc.globalTurnSem <- struct{}{}:
+			defer func() { <-rt.svc.globalTurnSem }()
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		}
+	}
 	prov, modelName, err := rt.svc.buildAgentProvider(ctx, b)
 	if err != nil {
 		return "", nil, err
@@ -622,7 +594,22 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	turnCtx = withTurnMeta(turnCtx, turnID)
 	promptCtx := llm.WithPurpose(turnCtx, purpose)
 
-	compact := orch.BuildSecurityCompactor(prov, modelName, 100_000)
+	// Derive the compaction threshold from the model's context window (~75%),
+	// falling back to 150k for the 200k default; scale compaction count with the
+	// step budget so longer turns don't run out of compactions mid-turn.
+	windowTokens := rt.modelContextWindow(ctx, b)
+	compactBudget := windowTokens * 3 / 4
+	if compactBudget < 32_000 {
+		compactBudget = 32_000
+	}
+	compact := orch.BuildSecurityCompactor(prov, modelName, compactBudget)
+	maxCompactions := maxSteps/10 + 2
+	if maxCompactions > 8 {
+		maxCompactions = 8
+	}
+	if maxCompactions < 2 {
+		maxCompactions = 2
+	}
 	soul := b.Soul + "\n\n" + botSafetyPreamble
 	if !b.IsChief {
 		soul += "\n\n你是专家 Bot，不能创建其它 Bot；如需其它领域协助，使用 handoff_to_bot。"
@@ -635,7 +622,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		Session:               sess,
 		MaxTokens:             8192,
 		MaxParallelToolCalls:  6,
-		MaxCompactionsPerTurn: 2,
+		MaxCompactionsPerTurn: maxCompactions,
 		Compact:               compact,
 		PreStep: func(cctx context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
 			if sc.Step > maxSteps {
@@ -688,6 +675,25 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		}
 	}
 	return reply, tools, nil
+}
+
+// modelContextWindow resolves the Bot's model profile and returns its context
+// window in tokens (default 200k when the profile is unavailable, e.g. tests).
+func (rt *BotRuntime) modelContextWindow(ctx context.Context, b *store.Bot) int {
+	st := rt.svc.mgr.Settings().Current(ctx)
+	pinned := b.ModelProfileID
+	if pinned == 0 {
+		if b.IsChief {
+			pinned = st.Agents.SupervisorProfileID
+		} else {
+			pinned = st.Agents.ChatProfileID
+		}
+	}
+	mc, err := rt.svc.mgr.Models().Resolve(ctx, pinned)
+	if err != nil || mc == nil {
+		return 200_000
+	}
+	return mc.ContextWindowTokens()
 }
 
 func (rt *BotRuntime) buildDynamicContext(ctx context.Context, b *store.Bot) string {
@@ -763,7 +769,6 @@ type launchInput struct {
 	ProfileIDs        []int64            `json:"profile_ids"`
 	MaxRounds         int                `json:"max_rounds"`
 	MaxDurationSec    int                `json:"max_duration_sec"`
-	MaxTokens         int64              `json:"max_tokens"`
 	ItemID            string             `json:"item_id"`
 	Reason            string             `json:"reason"`
 	DenyRules         []store.EgressRule `json:"deny_rules"`
@@ -783,13 +788,12 @@ func (rt *BotRuntime) createRunDirect(ctx context.Context, actor string, in mana
 	if err != nil {
 		return nil, err
 	}
-	rt.svc.auditAgent(ctx, actor, "run.create", run.ID, fmt.Sprintf("origin=%s bot=%s target=%s max_tokens=%d", in.Origin, in.BotID, run.Target, run.MaxTokens))
+	rt.svc.auditAgent(ctx, actor, "run.create", run.ID, fmt.Sprintf("origin=%s bot=%s target=%s max_rounds=%d", in.Origin, in.BotID, run.Target, run.MaxRounds))
 	return run, nil
 }
 
 func (rt *BotRuntime) gateLaunch(ctx context.Context, b *store.Bot, in launchInput) (needApproval bool, why string, err error) {
-	st := rt.svc.mgr.Settings().Current(ctx)
-	ag := st.Agents
+	ag := rt.svc.mgr.Settings().Current(ctx).Agents
 	// full_auto: autonomous mode. Bots act immediately with no blocking approval
 	// cards; concurrency overflow simply queues (the Manager dispatcher starts runs
 	// as slots free up) and over-threshold launches are recorded in the activity
@@ -811,17 +815,6 @@ func (rt *BotRuntime) gateLaunch(ctx context.Context, b *store.Bot, in launchInp
 	}
 	if in.AllowPublicEgress && b.PublicLaunchRequiresApproval {
 		return true, "申请开启 allow_public_egress（允许公网出站），超出默认授权边界", nil
-	}
-	maxTok := in.MaxTokens
-	if maxTok <= 0 {
-		maxTok = st.Defaults.MaxTokens
-	}
-	capTok := b.LaunchTokenCap
-	if capTok <= 0 {
-		capTok = ag.AutoApproveMaxBudgetTokens
-	}
-	if capTok > 0 && (maxTok <= 0 || maxTok > capTok) {
-		return true, fmt.Sprintf("单 run Token 预算 %d 超过该 Bot 自主上限 %d", maxTok, capTok), nil
 	}
 	activeCnt, err := rt.svc.st.CountBotActiveRuns(ctx, b.ID)
 	if err != nil {
@@ -900,8 +893,8 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				"allow_public_egress": map[string]any{"type": "boolean", "description": "allow public internet egress (requires approval by default)"},
 				"enable_intel":        map[string]any{"type": "boolean", "description": "enable Shodan/FOFA/web_search helper inside sandbox (only if enabled in settings)"},
 				"max_rounds":          intProp("max rounds (0 = platform default)"), "max_duration_sec": intProp("max seconds (0 = default)"),
-				"max_tokens": intProp("token budget (0 = default)"), "item_id": strProp("optional goal item id or number to link"),
-				"reason": strProp("why this run is needed (for audit)"),
+				"item_id": strProp("optional goal item id or number to link"),
+				"reason":  strProp("why this run is needed (for audit)"),
 			}, "target", "objective", "reason"),
 			Timeout: 20 * time.Second,
 			Execute: func(c context.Context, args json.RawMessage) (string, error) {
@@ -952,7 +945,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				run, err := rt.createRunDirect(c, actorTag, manager.CreateInput{
 					Target: in.Target, Objective: in.Objective, ScopeDomains: in.ScopeDomains, ScopeCIDRs: in.ScopeCIDRs,
 					AllowPublicEgress: &ap, ProfileIDs: in.ProfileIDs, EnableIntel: in.EnableIntel, DenyRules: in.DenyRules,
-					MaxRounds: in.MaxRounds, MaxDurationSec: in.MaxDurationSec, MaxTokens: in.MaxTokens,
+					MaxRounds: in.MaxRounds, MaxDurationSec: in.MaxDurationSec,
 					BotID: b.ID, ItemID: in.ItemID, DispatchKey: dispatchKey,
 				}, false)
 				if err != nil {
@@ -961,7 +954,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				rt.svc.recordDecision(b.ID, "启动 run "+run.ID+" ("+in.Target+")："+in.Reason)
 				rt.svc.RecordActivity(c, b.ID, "run_launched", fmt.Sprintf("%s 启动了任务 %s（目标 %s）", b.Title, run.ID, in.Target),
 					run.ID, in.ItemID, map[string]any{"target": in.Target, "objective": in.Objective, "reason": in.Reason,
-						"status": run.Status, "max_rounds": in.MaxRounds, "max_tokens": in.MaxTokens, "public_egress": in.AllowPublicEgress})
+						"status": run.Status, "max_rounds": in.MaxRounds, "public_egress": in.AllowPublicEgress})
 				note := ""
 				if why != "" {
 					note = " note=" + why
@@ -1316,8 +1309,6 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				"soul":                strProp("optional custom SOUL (defaults to template soul if empty)"),
 				"model_profile_id":    intProp("optional model profile id (0 = platform default)"),
 				"max_concurrent_runs": intProp("max concurrent runs for this bot (0 = 2 default)"),
-				"daily_token_budget":  intProp("daily token budget (0 = template default)"),
-				"launch_token_cap":    intProp("per-run auto-approved token cap (0 = template default)"),
 				"reason":              strProp("why this bot is needed"),
 			}, "name", "title", "role_template", "reason"),
 			Timeout: 15 * time.Second,
@@ -1329,8 +1320,6 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 					Soul      string `json:"soul"`
 					ProfileID int64  `json:"model_profile_id"`
 					MaxConc   int    `json:"max_concurrent_runs"`
-					DailyTok  int64  `json:"daily_token_budget"`
-					LaunchTok int64  `json:"launch_token_cap"`
 					Reason    string `json:"reason"`
 				}
 				if err := decodeArgs(args, &in); err != nil {
@@ -1354,20 +1343,12 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 						maxConc = 1
 					}
 				}
-				daily := in.DailyTok
-				if daily <= 0 {
-					daily = tmpl.DailyTokenBudget
-				}
-				lt := in.LaunchTok
-				if lt <= 0 {
-					lt = tmpl.LaunchTokenCap
-				}
 				soul := strings.TrimSpace(in.Soul)
 				if soul == "" {
 					soul = tmpl.Soul
 				}
 				p := createBotPayload{Name: in.Name, Title: in.Title, Template: in.Template, Soul: soul, ProfileID: in.ProfileID,
-					MaxConc: maxConc, DailyTok: daily, LaunchTok: lt, Reason: in.Reason, OriginBotID: b.ID}
+					MaxConc: maxConc, Reason: in.Reason, OriginBotID: b.ID}
 				if rt.svc.IsFullAuto(c) {
 					nb, cerr := rt.svc.createBotDeterministic(c, p, actorTag)
 					if cerr != nil {
@@ -1376,7 +1357,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 					rt.svc.auditAgent(c, actorTag, "bot.created", nb.ID, fmt.Sprintf("name=%s template=%s", nb.Name, nb.RoleTemplate))
 					rt.svc.RecordActivity(c, b.ID, "bot_created", fmt.Sprintf("%s 创建了专家 Bot「%s」(%s)", b.Title, nb.Title, nb.Name), "", "", map[string]any{
 						"bot_id": nb.ID, "name": nb.Name, "title": nb.Title, "template": nb.RoleTemplate,
-						"max_concurrent_runs": maxConc, "daily_token_budget": daily, "reason": in.Reason,
+						"max_concurrent_runs": maxConc, "reason": in.Reason,
 					})
 					return nonceEnvelope(map[string]any{"status": "created", "bot_id": nb.ID, "name": nb.Name, "title": nb.Title,
 						"note": "全自动模式：已立即创建该 Bot。可直接用 handoff_to_bot 交接任务给它。"}), nil
@@ -1388,8 +1369,8 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 					DoneMeans: "主人批准或拒绝创建该专家 Bot",
 					Kind:      "decision", Status: store.ItemStatusNeedsYou, Origin: "bot",
 					Question: store.ItemQuestion{
-						Text: fmt.Sprintf("总管 Bot 申请创建新专家 Bot：\n名称：%s（%s）\n模板：%s\n模型 profile：%d（0=默认）\n并发上限：%d，每日 Token 预算：%d，单 run 自动批准上限：%d\n理由：%s\n\n是否批准创建？",
-							in.Title, in.Name, in.Template, in.ProfileID, maxConc, daily, lt, truncRunes(in.Reason, 300)),
+						Text: fmt.Sprintf("总管 Bot 申请创建新专家 Bot：\n名称：%s（%s）\n模板：%s\n模型 profile：%d（0=默认）\n并发上限：%d\n理由：%s\n\n是否批准创建？",
+							in.Title, in.Name, in.Template, in.ProfileID, maxConc, truncRunes(in.Reason, 300)),
 						Options: []string{"批准创建 Bot", "拒绝"}, Recommended: 1,
 						Action: "create_bot", ActionPayload: raw,
 					},
@@ -1437,7 +1418,7 @@ func (s *Service) ExecuteApprovedAction(ctx context.Context, it *store.Item) (st
 		run, err := rt.createRunDirect(ctx, "operator:approved", manager.CreateInput{
 			Target: in.Target, Objective: in.Objective, ScopeDomains: in.ScopeDomains, ScopeCIDRs: in.ScopeCIDRs,
 			AllowPublicEgress: &ap, ProfileIDs: in.ProfileIDs, EnableIntel: in.EnableIntel, DenyRules: in.DenyRules,
-			MaxRounds: in.MaxRounds, MaxDurationSec: in.MaxDurationSec, MaxTokens: in.MaxTokens,
+			MaxRounds: in.MaxRounds, MaxDurationSec: in.MaxDurationSec,
 			BotID: botID, ItemID: in.ItemID, DispatchKey: dispatchKey,
 		}, false)
 		if err != nil {

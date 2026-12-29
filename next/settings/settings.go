@@ -68,6 +68,9 @@ type Autoscale struct {
 	PressureCPUHigh  int    `json:"pressure_cpu_high"`
 	PressureMemHigh  int    `json:"pressure_mem_high"`
 	PressureDiskHigh int    `json:"pressure_disk_high"`
+	// TargetLeaseEnabled serializes runs sharing a target host (default true,
+	// prevents WAF bans and polluted baselines). Set false for parallel depth on one host.
+	TargetLeaseEnabled bool `json:"target_lease_enabled"`
 }
 
 // Retention settings (days; 0 = keep forever).
@@ -75,6 +78,8 @@ type Retention struct {
 	UsageDays  int `json:"usage_days"`
 	EventsDays int `json:"events_days"`
 	EgressDays int `json:"egress_days"`
+	// RunDays prunes finished run rows + on-disk task/artifact dirs older than N days.
+	RunDays int `json:"run_days"`
 }
 
 // Notify global settings.
@@ -95,9 +100,8 @@ type LLMPool struct {
 
 // Defaults for new runs.
 type Defaults struct {
-	MaxRounds      int   `json:"max_rounds"`
-	MaxDurationSec int   `json:"max_duration_sec"`
-	MaxTokens      int64 `json:"max_tokens"`
+	MaxRounds      int `json:"max_rounds"`
+	MaxDurationSec int `json:"max_duration_sec"`
 }
 
 // Agents configures the conversational main agent and the supervisor agent.
@@ -106,10 +110,8 @@ type Agents struct {
 	SupervisorProfileID          int64  `json:"supervisor_profile_id"` // 0 = active pool default
 	AutoLaunchEnabled            bool   `json:"auto_launch_enabled"`
 	StrictSupervisorDispatch     bool   `json:"strict_supervisor_dispatch"` // true: HTTP POST /api/runs also delegates to supervisor
-	DailyTokenBudget             int64  `json:"daily_token_budget"`         // 0 = unlimited (chat+supervisor)
 	AutoApproveMaxConcurrentRuns int    `json:"auto_approve_max_concurrent_runs"`
-	AutoApproveMaxBudgetTokens   int64  `json:"auto_approve_max_budget_tokens"` // per-run max_tokens the supervisor may launch without approval
-	SupervisorAutoReply          bool   `json:"supervisor_auto_reply"`          // forward supervisor summaries into chats
+	SupervisorAutoReply          bool   `json:"supervisor_auto_reply"` // forward supervisor summaries into chats
 	SoulOverrides                string `json:"soul_overrides"`
 	// BotMaxSteps caps tool-loop steps inside one Bot turn (0 = default 40).
 	BotMaxSteps int `json:"bot_max_steps"`
@@ -141,16 +143,16 @@ func Default() Settings {
 		Intel: Intel{
 			WebSearch: WebSearch{Enabled: false, Provider: "ddgs", KeenableTitle: "SAFEGUARD"},
 		},
-		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 3, MinConcurrent: 1, MaxConcurrentCap: 16, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90},
-		Retention: Retention{UsageDays: 365, EventsDays: 60, EgressDays: 60},
+		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 3, MinConcurrent: 1, MaxConcurrentCap: 16, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90, TargetLeaseEnabled: true},
+		Retention: Retention{UsageDays: 365, EventsDays: 60, EgressDays: 60, RunDays: 30},
 		Notify:    Notify{Enabled: true, DigestIntervalMin: 30, SummaryMaxRunes: 120},
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},
-		Defaults:  Defaults{MaxRounds: 200, MaxDurationSec: 14400, MaxTokens: 0},
+		Defaults:  Defaults{MaxRounds: 200, MaxDurationSec: 14400},
 		Agents: Agents{
-			AutonomyMode: "full_auto",
+			AutonomyMode:      "full_auto",
 			AutoLaunchEnabled: true, AutoApproveMaxConcurrentRuns: 3,
-			AutoApproveMaxBudgetTokens: 50_000_000, SupervisorAutoReply: true,
-			BotMaxSteps: 40, BotTurnTimeoutSec: 900,
+			SupervisorAutoReply: true,
+			BotMaxSteps:         40, BotTurnTimeoutSec: 900,
 		},
 	}
 }
@@ -344,7 +346,7 @@ func withDefaults(s Settings) Settings {
 	if s.Autoscale.PressureDiskHigh <= 0 {
 		s.Autoscale.PressureDiskHigh = d.Autoscale.PressureDiskHigh
 	}
-	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 {
+	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 && s.Retention.RunDays == 0 {
 		s.Retention = d.Retention
 	}
 	if s.Notify.DigestIntervalMin <= 0 {
@@ -448,7 +450,7 @@ func Validate(s Settings) error {
 	if s.Autoscale.PressureDiskHigh < 40 || s.Autoscale.PressureDiskHigh > 99 {
 		return errors.New("autoscale.pressure_disk_high must be between 40 and 99")
 	}
-	if s.Retention.UsageDays < 0 || s.Retention.EventsDays < 0 || s.Retention.EgressDays < 0 {
+	if s.Retention.UsageDays < 0 || s.Retention.EventsDays < 0 || s.Retention.EgressDays < 0 || s.Retention.RunDays < 0 {
 		return errors.New("retention days must be >= 0")
 	}
 	if s.Notify.DigestIntervalMin < 1 || s.Notify.DigestIntervalMin > 1440 {
@@ -469,9 +471,6 @@ func Validate(s Settings) error {
 	if s.Defaults.MaxDurationSec < 60 || s.Defaults.MaxDurationSec > 7*86400 {
 		return errors.New("defaults.max_duration_sec out of range")
 	}
-	if s.Defaults.MaxTokens < 0 {
-		return errors.New("defaults.max_tokens must be >= 0")
-	}
 	if s.Agents.AutoApproveMaxConcurrentRuns < 1 || s.Agents.AutoApproveMaxConcurrentRuns > 32 {
 		return errors.New("agents.auto_approve_max_concurrent_runs must be between 1 and 32")
 	}
@@ -480,9 +479,6 @@ func Validate(s Settings) error {
 	}
 	if s.Agents.BotTurnTimeoutSec < 30 || s.Agents.BotTurnTimeoutSec > 24*3600 {
 		return errors.New("agents.bot_turn_timeout_sec must be between 30 and 86400")
-	}
-	if s.Agents.AutoApproveMaxBudgetTokens < 0 || s.Agents.DailyTokenBudget < 0 {
-		return errors.New("agents token budgets must be >= 0")
 	}
 	if s.Agents.ChatProfileID < 0 || s.Agents.SupervisorProfileID < 0 {
 		return errors.New("agents profile ids must be >= 0")

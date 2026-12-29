@@ -23,9 +23,7 @@ const DEFAULT_AGENTS: AgentsSettings = {
   supervisor_profile_id: 0,
   auto_launch_enabled: true,
   strict_supervisor_dispatch: false,
-  daily_token_budget: 0,
   auto_approve_max_concurrent_runs: 3,
-  auto_approve_max_budget_tokens: 500000,
   supervisor_auto_reply: true,
   soul_overrides: "",
   bot_max_steps: 40,
@@ -48,8 +46,6 @@ export function AgentsSection({
   const [strictDispatch, setStrictDispatch] = React.useState(initial.strict_supervisor_dispatch);
   const [autonomyMode, setAutonomyMode] = React.useState(initial.autonomy_mode || "full_auto");
   const [maxConc, setMaxConc] = React.useState(String(initial.auto_approve_max_concurrent_runs));
-  const [maxBudgetTokens, setMaxBudgetTokens] = React.useState(String(initial.auto_approve_max_budget_tokens));
-  const [dailyBudget, setDailyBudget] = React.useState(String(initial.daily_token_budget));
   const [botMaxSteps, setBotMaxSteps] = React.useState(String(initial.bot_max_steps));
   const [botTurnTimeout, setBotTurnTimeout] = React.useState(String(initial.bot_turn_timeout_sec));
   const [autoReply, setAutoReply] = React.useState(initial.supervisor_auto_reply);
@@ -69,8 +65,6 @@ export function AgentsSection({
     setStrictDispatch(cur.strict_supervisor_dispatch);
     setAutonomyMode(cur.autonomy_mode || "full_auto");
     setMaxConc(String(cur.auto_approve_max_concurrent_runs));
-    setMaxBudgetTokens(String(cur.auto_approve_max_budget_tokens));
-    setDailyBudget(String(cur.daily_token_budget));
     setBotMaxSteps(String(cur.bot_max_steps));
     setBotTurnTimeout(String(cur.bot_turn_timeout_sec));
     setAutoReply(cur.supervisor_auto_reply);
@@ -80,19 +74,9 @@ export function AgentsSection({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     const conc = Math.trunc(Number(maxConc));
-    const budgetTok = Math.trunc(Number(maxBudgetTokens));
-    const dailyTok = Math.trunc(Number(dailyBudget));
 
     if (!Number.isFinite(conc) || conc < 1 || conc > 32) {
       setError(t("Auto-approve max concurrent runs must be between 1 and 32"));
-      return;
-    }
-    if (!Number.isFinite(budgetTok) || budgetTok < 0) {
-      setError(t("Auto-approve token budget must be 0 or greater"));
-      return;
-    }
-    if (!Number.isFinite(dailyTok) || dailyTok < 0) {
-      setError(t("Daily token budget must be 0 or greater"));
       return;
     }
     const steps = Math.trunc(Number(botMaxSteps));
@@ -117,8 +101,6 @@ export function AgentsSection({
           autonomy_mode: autonomyMode,
           strict_supervisor_dispatch: strictDispatch,
           auto_approve_max_concurrent_runs: conc,
-          auto_approve_max_budget_tokens: budgetTok,
-          daily_token_budget: dailyTok,
           supervisor_auto_reply: autoReply,
           soul_overrides: soulOverrides,
           bot_max_steps: steps,
@@ -269,7 +251,7 @@ export function AgentsSection({
             </div>
 
             {/* Numeric thresholds */}
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-1">
               <div className="grid gap-1.5">
                 <Label htmlFor="agents-max-conc">{t("Auto-approve max concurrent")}</Label>
                 <Input
@@ -282,32 +264,6 @@ export function AgentsSection({
                   onChange={(e) => setMaxConc(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("1–32 runs")}</p>
-              </div>
-
-              <div className="grid gap-1.5">
-                <Label htmlFor="agents-max-budget">{t("Auto-approve token cap")}</Label>
-                <Input
-                  id="agents-max-budget"
-                  type="number"
-                  min={0}
-                  value={maxBudgetTokens}
-                  disabled={saving}
-                  onChange={(e) => setMaxBudgetTokens(e.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t("0 = no auto-approve cap")}</p>
-              </div>
-
-              <div className="grid gap-1.5">
-                <Label htmlFor="agents-daily-budget">{t("Daily token budget")}</Label>
-                <Input
-                  id="agents-daily-budget"
-                  type="number"
-                  min={0}
-                  value={dailyBudget}
-                  disabled={saving}
-                  onChange={(e) => setDailyBudget(e.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t("0 = unlimited")}</p>
               </div>
             </div>
 

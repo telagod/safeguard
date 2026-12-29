@@ -233,9 +233,9 @@ func TestBotToolSetHasNoBashOrFilesystemTools(t *testing.T) {
 	_ = st
 }
 
-// TestBotLaunchBudgetGateAndDeterministicApproval verifies per-bot launch_token_cap creates
-// an approval item owned by that bot, and approval launches under that bot's bot_id.
-func TestBotLaunchBudgetGateAndDeterministicApproval(t *testing.T) {
+// TestBotLaunchDeterministicNoApprovalInFullAuto verifies launch_run creates the run
+// directly under that bot's bot_id in full_auto, with no token-budget gate or approval card.
+func TestBotLaunchDeterministicNoApprovalInFullAuto(t *testing.T) {
 	svc, _, st := testSetup(t, nil)
 	ctx := context.Background()
 	expert, err := svc.CreateBotForOperator(ctx, CreateBotInput{
@@ -244,14 +244,9 @@ func TestBotLaunchBudgetGateAndDeterministicApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Tighten launch cap to 1000 tokens.
-	capTok := int64(1000)
-	if _, err := svc.UpdateBot(ctx, expert.ID, UpdateBotInput{LaunchTokenCap: &capTok}, "admin"); err != nil {
-		t.Fatal(err)
-	}
 	script := &scriptedLLM{steps: []func(llm.Request) (string, string, string){
-		toolOnce("launch_run", `{"target":"https://app.example.com","objective":"测试登录口越权","max_tokens":500000,"reason":"验证 BOLA"}`),
-		textReply("该任务超出我当前的 Token 预算上限，已提交主人审批。"),
+		toolOnce("launch_run", `{"target":"https://app.example.com","objective":"测试登录口越权","reason":"验证 BOLA"}`),
+		textReply("已启动任务。"),
 	}}
 	svc.cfg.InjectProvider = func(ctx context.Context, b *store.Bot) (llm.Provider, string, error) {
 		return script, "fake-model", nil
@@ -414,7 +409,7 @@ func TestBotLifecycleWakeupRoutedToOwningBot(t *testing.T) {
 	expert, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "wkbot", Title: "Worker Bot", RoleTemplate: "recon"})
 	chief, _ := svc.EnsureChiefBot(ctx)
 	// Create a run with BotID=expert.ID directly via store (no sandbox).
-	r := &store.Run{ID: "run-owned-1", Target: "https://w.example.com", Objective: "测试", Status: store.RunStatusDone, BotID: expert.ID, MaxRounds: 5, MaxTokens: 100000, MaxDurationSec: 60}
+	r := &store.Run{ID: "run-owned-1", Target: "https://w.example.com", Objective: "测试", Status: store.RunStatusDone, BotID: expert.ID, MaxRounds: 5, MaxDurationSec: 60}
 	if err := st.InsertRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
@@ -466,10 +461,10 @@ func TestManagerTargetHostLeaseAndBotQuota(t *testing.T) {
 	// Create 3 runs:
 	// r1 and r2 both target https://same.example.com/... (should not run concurrently).
 	// r3 targets https://other.example.com but belongs to bquota1 which is already capped at 1 running.
-	r1 := &store.Run{ID: "run-q1", Target: "https://same.example.com/a", Status: store.RunStatusQueued, MaxRounds: 5, MaxTokens: 10000, MaxDurationSec: 60}
-	r2 := &store.Run{ID: "run-q2", Target: "https://same.example.com/b", Status: store.RunStatusQueued, MaxRounds: 5, MaxTokens: 10000, MaxDurationSec: 60}
-	r3 := &store.Run{ID: "run-q3", Target: "https://other.example.com/", Status: store.RunStatusQueued, BotID: b1.ID, MaxRounds: 5, MaxTokens: 10000, MaxDurationSec: 60}
-	r4 := &store.Run{ID: "run-q4", Target: "https://other2.example.com/", Status: store.RunStatusQueued, BotID: b1.ID, MaxRounds: 5, MaxTokens: 10000, MaxDurationSec: 60}
+	r1 := &store.Run{ID: "run-q1", Target: "https://same.example.com/a", Status: store.RunStatusQueued, MaxRounds: 5, MaxDurationSec: 60}
+	r2 := &store.Run{ID: "run-q2", Target: "https://same.example.com/b", Status: store.RunStatusQueued, MaxRounds: 5, MaxDurationSec: 60}
+	r3 := &store.Run{ID: "run-q3", Target: "https://other.example.com/", Status: store.RunStatusQueued, BotID: b1.ID, MaxRounds: 5, MaxDurationSec: 60}
+	r4 := &store.Run{ID: "run-q4", Target: "https://other2.example.com/", Status: store.RunStatusQueued, BotID: b1.ID, MaxRounds: 5, MaxDurationSec: 60}
 	for _, r := range []*store.Run{r1, r2, r3, r4} {
 		if err := st.InsertRun(ctx, r); err != nil {
 			t.Fatal(err)
