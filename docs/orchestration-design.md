@@ -112,10 +112,10 @@ cmd/safeguard-next ──► next/manager ──► kernel/orch（每次 run 一
 - `next/manager`：`Create` 入队（`MaxConcurrent` 信号量）、`execute` 每次 run 一个 `Orch`（`RunDir=i<RunSeq>`、`DynamicPolicy` 从 DB 读 `policy_revision`/scope、`AddScope` 更新 DB + `Orch.UpdateScope`、`OnVerdict` 落 `v2_loot`、`OnToolActivity` 推 `command` 事件）、`Stop` 取消 context、`Recover` 把遗留 `running` 标 `interrupted`。
   - 终态映射：`runErr`/`error:`/`backend_init_error:` → `error`；`cancelled` → `stopped`；`timeout`/`max_rounds`/`token_budget_exhausted` → `stopped`（带原因，不再记 `done`）；其余 → `done`。`FinishRun` 失败会发 `error` 事件。
 - `next/server`：`GET /api/health`、`/api/models*`、`/api/runs*`（`POST /api/runs`、`GET /api/runs/{id}`、`/stop`、`/scope`、`/loot`、`/report`、`/events`、`/stream` SSE `Last-Event-ID` 续传）、SPA 静态资源。
-  - **注意**：当前 API 无内置认证（`CORS *`），仅应按部署在内网/反向代理鉴权后使用。
+  - **注意**：API 由内置 JWT 鉴权（`/api/auth/*`，首次启动 setup token 初始化管理员），`/api/health` 与 `/api/auth/*` 之外均需 Bearer token；建议仍经 TLS 反向代理暴露。
   - `/api/runs/{id}/report` 查库失败返回 503；`Done = status==done`。
 - `cmd/safeguard-next`：`-dsn -addr -runner -runner-token -run-isolation -data-dir -workspace-root -audit-root -skills-dir`；要求 `-dsn`；**启动时不强制校验 runner 健康**（与 `safeguard-auto` 守卫不同，建议后续补）。
-- 部署：`Dockerfile.next`（单二进制 + 内嵌 UI + `/opt/next-skills`）、`docker-compose.next.yml`（独立 PG / runner / 网络 / 数据目录，与旧 `artex` 部署隔离）。
+- 部署：`Dockerfile.next`（单二进制 + 内嵌 UI + `/opt/next-skills`）、`docker-compose.next.yml`（独立 PG / runner / 网络 / 数据目录，与旧 `artex` 部署隔离）。完整上线步骤见 `docs/DEPLOY-NEXT.md`。
 - `next/skills/*`：4 个内嵌技能（`web-recon`、`api-bola`、`chain-and-scripting`、`credential-triage`），已对齐当前 CLAIM 格式（`poc_script`/`baseline_script`）与“默认不外呼凭据”。
 
 ## 6. 已知限制 / 下一步设计

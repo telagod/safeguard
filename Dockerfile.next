@@ -19,6 +19,7 @@ COPY internal/localfiles/ ./internal/localfiles/
 COPY sandbox/ ./sandbox/
 COPY verifier/ ./verifier/
 COPY kernel/ ./kernel/
+COPY notify/ ./notify/
 COPY next/ ./next/
 COPY cmd/safeguard-next/ ./cmd/safeguard-next/
 COPY --from=web /src/next/web/dist/ ./next/web/dist/

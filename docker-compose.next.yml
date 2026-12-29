@@ -27,6 +27,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # Per-task worker + egress proxy images (build-only, instantiated by the runner).
+  safeguard-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: ${SAFEGUARD_NEXT_WORKER_IMAGE:-safeguard-worker:local}
+    profiles: ["build-only"]
+
+  safeguard-egress-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-proxy
+    image: ${SAFEGUARD_NEXT_EGRESS_PROXY_IMAGE:-safeguard-egress-proxy:local}
+    profiles: ["build-only"]
+
   safeguard-next-runner:
     build:
       context: .
@@ -99,6 +114,9 @@ networks:
   next-app-net:
   next-runner-net:
     internal: true
+  # NOTE: the egress bridge ($SAFEGUARD_NEXT_EGRESS_NET, default next-egress-net) is
+  # created and validated by safeguard-next-runner on first task (non-internal, so the
+  # per-task egress proxy can reach the internet). Do not pre-create it here.
 
 volumes:
   pg-next-data:
