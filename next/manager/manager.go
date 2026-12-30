@@ -23,6 +23,7 @@ import (
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/intel"
 	"github.com/telagod/safeguard/next/cve"
+	briefpkg "github.com/telagod/safeguard/next/brief"
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
@@ -96,6 +97,8 @@ type Manager struct {
 	usageSink usage.Sink
 	depthMu    sync.Mutex
 	depthLive  map[string]*runDepthLive
+	briefMu    sync.Mutex
+	briefRef   *briefpkg.Refiner
 
 	mu     sync.Mutex
 	active map[string]*activeRun
@@ -1090,7 +1093,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	brief := orch.Brief{
 		Target:            r.Target,
-		Prompt:            r.Objective,
+		Prompt:            briefSanitizeWorkerPrompt(r.Objective),
 		ScopeDomains:      r.ScopeDomains,
 		ScopeCIDRs:        r.ScopeCIDRs,
 		AllowPublicEgress: &r.AllowPublicEgress,
@@ -1766,4 +1769,8 @@ func mergeComplianceDenyRules(userRules []store.EgressRule) []store.EgressRule {
 		}
 	}
 	return out
+}
+
+func briefSanitizeWorkerPrompt(obj string) string {
+	return briefpkg.SanitizeForWorker(obj)
 }

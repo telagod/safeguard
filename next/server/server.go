@@ -508,6 +508,8 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, run.ID)
 	}
 	verified, _ := s.Store.CountVerifiedLootByRun(r.Context(), ids)
+	// Batch-load Item numbers/titles for all referenced item_ids (avoids N+1 and 32-char hex display).
+	itemNums, itemTitles := s.lookupItemMeta(r.Context(), list)
 	depths := map[string]manager.RunCardDepth{}
 	if s.Manager != nil {
 		depths = s.Manager.RunCardDepthsBatch(r.Context(), list)
@@ -515,6 +517,11 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	cards := make([]runCard, 0, len(list))
 	for _, run := range list {
 		d := depths[run.ID]
+		bc := s.briefForRun(r.Context(), run)
+		run.Brief = bc
+		run.ItemNumber = itemNums[run.ItemID]
+		run.ItemTitle = itemTitles[run.ItemID]
+		run.Title = cardTitleForRun(run, bc)
 		cards = append(cards, runCard{
 			Run: run, VerifiedCount: verified[run.ID],
 			HypTotal: d.HypTotal, HypVerified: d.HypVerified, HypActive: d.HypActive, HypOpen: d.HypOpen, HypRefuted: d.HypRefuted,
@@ -554,8 +561,19 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 			excluded = append(excluded, l)
 		}
 	}
+	var itemNums = map[string]int64{}
+	var itemTitles = map[string]string{}
+	if run.ItemID != "" {
+		itemNums, itemTitles = s.lookupItemMeta(r.Context(), []*store.Run{run})
+	}
+	run.ItemNumber = itemNums[run.ItemID]
+	run.ItemTitle = itemTitles[run.ItemID]
+	bc := s.briefForRun(r.Context(), run)
+	run.Brief = bc
+	run.Title = cardTitleForRun(run, bc)
 	writeJSON(w, 200, map[string]any{
 		"run":      run,
+		"brief":    bc,
 		"verified": nonNil(verified),
 		"excluded": nonNil(excluded),
 	})
@@ -708,4 +726,65 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 		after, _ = strconv.ParseInt(q, 10, 64)
 	}
 	s.Manager.ServeSSE(r.Context(), id, after, w, flusher.Flush)
+}
+
+
+func (s *Server) briefForRun(ctx context.Context, run *store.Run) *store.BriefCardData {
+	if s.Manager == nil || run == nil {
+		return nil
+	}
+	return manager.BriefMap(s.Manager.BriefFor(ctx, run))
+}
+
+func (s *Server) lookupItemMeta(ctx context.Context, runs []*store.Run) (map[string]int64, map[string]string) {
+	nums := map[string]int64{}
+	titles := map[string]string{}
+	seen := map[string]bool{}
+	var ids []string
+	for _, r := range runs {
+		if r.ItemID != "" && !seen[r.ItemID] {
+			seen[r.ItemID] = true
+			ids = append(ids, r.ItemID)
+		}
+	}
+	if len(ids) == 0 || s.Store == nil || s.Store.Pool() == nil {
+		return nums, titles
+	}
+	rows, err := s.Store.Pool().Query(ctx, `SELECT id, number, title FROM v2_items WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nums, titles
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int64
+		var t string
+		if rows.Scan(&id, &n, &t) == nil {
+			nums[id] = n
+			titles[id] = t
+		}
+	}
+	return nums, titles
+}
+
+func cardTitleForRun(run *store.Run, bc *store.BriefCardData) string {
+	if run == nil {
+		return ""
+	}
+	if bc != nil && strings.TrimSpace(bc.Headline) != "" {
+		r := []rune(strings.TrimSpace(bc.Headline))
+		if len(r) > 56 {
+			return string(r[:56]) + "…"
+		}
+		return string(r)
+	}
+	t := strings.TrimSpace(run.Objective)
+	if t == "" {
+		return run.Target
+	}
+	r := []rune(t)
+	if len(r) > 56 {
+		return string(r[:56]) + "…"
+	}
+	return t
 }

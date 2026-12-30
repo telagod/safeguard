@@ -67,6 +67,24 @@ type Run struct {
 	CreatedAt time.Time  `json:"created_at"`
 	StartedAt *time.Time `json:"started_at,omitempty"`
 	EndedAt   *time.Time `json:"ended_at,omitempty"`
+
+	// Display-only enrichment populated by API layer (not DB columns).
+	Brief      *BriefCardData `json:"brief,omitempty"`
+	Title      string         `json:"title,omitempty"`
+	ItemNumber int64          `json:"item_number,omitempty"`
+	ItemTitle  string         `json:"item_title,omitempty"`
+}
+
+// BriefCardData is a structured, human-readable task briefing (mirrors brief.Card JSON).
+type BriefCardData struct {
+	Headline    string   `json:"headline"`
+	Summary     string   `json:"summary,omitempty"`
+	TargetHint  string   `json:"target_hint,omitempty"`
+	Goals       []string `json:"goals"`
+	KnownFacts  []string `json:"known_facts"`
+	Constraints []string `json:"constraints"`
+	Skills      []string `json:"skills"`
+	Raw         string   `json:"raw"`
 }
 
 // Loot is one merged finding/credential record (verified loot OR excluded lead).
