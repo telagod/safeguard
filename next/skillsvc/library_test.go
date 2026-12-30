@@ -67,3 +67,18 @@ func TestUploadZipTraversalRejected(t *testing.T) {
 		t.Fatal("zip slip escape succeeded!")
 	}
 }
+
+func TestAdaptMainSkillStripsStaleBodyToolsAndSkipsNative(t *testing.T) {
+	raw := []byte("---\nname: nuclei-scan\ntools: [ingest_scan_output]\n---\n\n调用 ingest_scan_output 与 `emit_lead` 和 report_finding 上报")
+	out := string(AdaptMainSkill(raw, "nuclei-scan"))
+	if strings.Contains(out, "ingest_scan_output") || strings.Contains(out, "emit_lead") {
+		t.Fatalf("stale tool names leaked into adapted skill:\n%s", out)
+	}
+	if !strings.Contains(out, "CLAIM") {
+		t.Fatalf("expected CLAIM guidance in body/banner")
+	}
+	native := []byte("---\nx-native-next: true\nname: nuclei-scan\n---\n# native")
+	if got := string(AdaptMainSkill(native, "nuclei-scan")); got != string(native) {
+		t.Fatalf("native next skill must not be modified by AdaptMainSkill")
+	}
+}

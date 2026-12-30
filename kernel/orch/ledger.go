@@ -149,8 +149,8 @@ func hypDedupKey(target, kind, location string) string {
 
 func priorityForKind(kind string) int {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "rce", "unauth", "sqli", "auth_bypass", "credential", "ssrf":
-		return 100
+	case "rce", "unauth", "sqli", "auth_bypass", "credential", "ssrf", "cve", "kev_cve":
+		return 105
 	case "idor", "bola", "file_read", "upload", "data":
 		return 85
 	case "xss", "ssti", "xxe", "traversal":
@@ -165,6 +165,8 @@ func priorityForKind(kind string) int {
 func classifyKindFromText(s string) string {
 	l := strings.ToLower(s)
 	switch {
+	case strings.Contains(l, "cve-") || strings.Contains(l, "漏洞编号"):
+		return "cve"
 	case containsAny(l, "rce", "命令执行", "命令注入", "代码执行"):
 		return "rce"
 	case containsAny(l, "sqli", "sql注入", "sql 注入"):

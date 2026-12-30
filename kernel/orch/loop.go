@@ -1438,7 +1438,7 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 
 行动要求（最多 %d 轮工具调用，必须充分利用工具）：
 1. 读取 NOTES.md、facts.log 与 ../skills-ro/ 里相关 Skill 指南，用 bash 真实执行探测脚本。
-2. 挖掘新的攻击维度：隐藏接口/参数、子域或相关 IP 资产（可调用 ./.orch-bin/orch-platform list_assets 和 ./.orch-bin/orch-intel web_search / shodan 情报，也可用 orch-platform record_assets 记录新资产）、JS bundle 源码审计、配置/备份泄露、认证绕过变体、SSRF/反序列化/RCE 链条组合等。
+2. 挖掘新的攻击维度（CVE 主线优先）：先检查是否已识别组件的精确版本但未匹配的 CVE（运行 ./.orch-bin/orch-cve search "<产品>" --version <版本> 与 orch-cve poc <CVE-ID> 拉取 PoC 复测）；再挖掘隐藏接口/参数、子域或相关 IP 资产（./.orch-bin/orch-platform list_assets、./.orch-bin/orch-intel web_search / shodan）、JS bundle 源码审计、认证绕过变体、SSRF/反序列化/RCE 链条组合等。不要把时间浪费在反复盲搜公开仓库泄露 Key 上。
 3. 每发现值得验证的新方向立即输出一行 HYPOTHESIS: {"title":"...","target":"具体 host:port 或 URL","kind":"...","location":"...","note":"线索与测法"}（至少尝试提出 2-5 个具体可执行的新战线假设）。
 4. 如果发现确认的可利用战果，直接写 PoC 脚本并输出 CLAIM。最后一行输出 INIT_DONE。`, cycle, firstNonEmptyStr(clipRunesStr(known.String(), 3000), "（暂无）"), firstNonEmptyStr(clipRunesStr(deadText.String(), 3500), "（暂无）"), maxRounds)
 

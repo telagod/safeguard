@@ -532,16 +532,36 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 		workDir = pathJoin(v.cfg.Backend.Root(), ".verify")
 	}
 
-	// 3. Marker & echo-forgery checks.
+	// 3. Marker & echo-forgery checks (supports expect_contains OR expect_regex).
 	marker := strings.TrimSpace(c.ExpectContains)
-	if trivialContains(marker) {
+	rePat := strings.TrimSpace(c.ExpectRegex)
+	var proofRe *regexp.Regexp
+	if marker == "" && rePat != "" {
+		compiled, rerr := regexp.Compile(rePat)
+		if rerr != nil {
+			vd.Status = VerdictUnverified
+			vd.Reason = "expect_regex 不是合法正则表达式：" + rerr.Error()
+			return vd
+		}
+		if len(rePat) < 5 || trivialContains(stripRegexMeta(rePat)) {
+			vd.Status = VerdictUnverified
+			vd.Reason = "expect_regex 不能过于宽泛（需要能锁定具体敏感回显/唯一标识的正则，不能是 .* 或 200|OK）"
+			return vd
+		}
+		proofRe = compiled
+	} else if trivialContains(marker) {
 		vd.Status = VerdictUnverified
-		vd.Reason = "expect_contains 必须填能证明影响的具体特征（≥6字符，如敏感字段、回显数据），不能是 200/OK/success"
+		vd.Reason = "expect_contains 必须填能证明影响的具体特征（≥6字符，如敏感字段、回显数据），不能是 200/OK/success；动态值可改用 expect_regex"
 		return vd
 	}
-	if hasDirectEchoOfMarker(scriptSrc, marker) {
+	if marker != "" && hasDirectEchoOfMarker(scriptSrc, marker) {
 		vd.Status = VerdictRejected
 		vd.Reason = "PoC 脚本里直接 echo/print 了 expect_contains 特征串（疑似伪造输出），不予确认"
+		return vd
+	}
+	if proofRe != nil && hasDirectEchoOfMarker(scriptSrc, rePat) {
+		vd.Status = VerdictRejected
+		vd.Reason = "PoC 脚本里直接 echo/print 了 expect_regex 正则原文（疑似伪造输出），不予确认"
 		return vd
 	}
 	if !containsRealNetworkRequest(scriptSrc) {
@@ -565,9 +585,14 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 		vd.Reason = "宿主重放 PoC 超时（可能是环境抖动或依赖交互输入，请确认脚本能非交互自动跑完）"
 		return vd
 	}
-	if !strings.Contains(replayOut, marker) {
+	if marker != "" && !strings.Contains(replayOut, marker) {
 		vd.Status = VerdictUnverified
 		vd.Reason = "宿主重放 PoC 的输出中未出现 expect_contains 特征串（注意：不要写死本地旧文件，确保脚本每次运行都实时请求目标拿到结果）"
+		return vd
+	}
+	if proofRe != nil && !proofRe.MatchString(replayOut) {
+		vd.Status = VerdictUnverified
+		vd.Reason = "宿主重放 PoC 的输出未命中 expect_regex 正则（确保 PoC 实时请求目标并打印匹配的特征内容）"
 		return vd
 	}
 	if c.ExpectStatus > 0 && strings.Contains(replayOut, "HTTP/") && !hasHTTPStatus(replayOut, c.ExpectStatus) {
@@ -598,7 +623,7 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 			vd.Reason = "基线对照脚本重放超时，无法确认与攻击结果的差异（请确保 baseline 能非交互快速完成）"
 			return vd
 		}
-		if strings.Contains(bOut, marker) {
+		if (marker != "" && strings.Contains(bOut, marker)) || (proofRe != nil && proofRe.MatchString(bOut)) {
 			vd.Status = VerdictRejected
 			vd.Reason = "基线对照请求（不带攻击载荷/凭据）也得到了相同特征标记，说明这是公开可访问数据，非漏洞"
 			return vd
@@ -751,6 +776,9 @@ func deriveHostValueTier(vulnClass string, kind ClaimKind) string {
 		return "P1"
 	case containsAny(s, "xss", "info_disclosure", "secret", "credential", "token", "cors", "csrf", "traversal"):
 		return "P2"
+	case strings.HasPrefix(s, "cve") || strings.Contains(s, "cve_"):
+		// A CVE confirmed by live PoC impact is a real vulnerability, not just info disclosure.
+		return "P1"
 	default:
 		return "P2"
 	}
@@ -902,6 +930,11 @@ func pairExecutionEvidence(sess *session.Session, c CandidateClaim) (sessionPair
 	}
 	pairs := extractSessionBashPairs(sess.Events())
 	marker := strings.TrimSpace(c.ExpectContains)
+	rePat := strings.TrimSpace(c.ExpectRegex)
+	var reObj *regexp.Regexp
+	if rePat != "" {
+		reObj, _ = regexp.Compile(rePat)
+	}
 	scriptRef := strings.TrimSpace(c.PoCScript)
 	if scriptRef != "" {
 		scriptRef = path.Base(scriptRef) // match ./poc.sh, ./run.py or absolute path invocation
@@ -916,6 +949,9 @@ func pairExecutionEvidence(sess *session.Session, c CandidateClaim) (sessionPair
 			continue
 		}
 		if marker != "" && !strings.Contains(p.Output, marker) {
+			continue
+		}
+		if marker == "" && reObj != nil && !reObj.MatchString(p.Output) {
 			continue
 		}
 		// Did this bash invocation run our PoC?
@@ -1351,6 +1387,11 @@ func (v *HostVerifier) verifyCmdInScope(cmd string) bool {
 		}
 	}
 	return true
+}
+
+func stripRegexMeta(s string) string {
+	r := strings.NewReplacer("\\", "", "?", "", "*", "", "+", "", ".", "", "[", "", "]", "", "(", "", ")", "", "|", "", "^", "", "$", "", "{", "", "}", "")
+	return r.Replace(s)
 }
 
 func trivialContains(s string) bool {

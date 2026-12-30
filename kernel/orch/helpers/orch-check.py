@@ -51,10 +51,11 @@ def main():
     if not expect and len(pos) > 1:
         expect = pos[1]
     baseline = opt('--baseline')
+    expect_re = opt('--expect-regex')
     status_exp = opt('--status')
     timeout = int(opt('--timeout', '30'))
-    if not poc or not expect:
-        print("Usage: orch-check --poc <script> --expect '<marker>' [--baseline <script>] [--status 200]", file=sys.stderr)
+    if not poc or (not expect and not expect_re):
+        print("Usage: orch-check --poc <script> (--expect '<marker>' | --expect-regex '<regex>') [--baseline <script>] [--status 200]", file=sys.stderr)
         return 2
     cwd = os.getcwd()
     out, rc, timed, resolved_p = run_script(poc, cwd, timeout)
@@ -63,13 +64,15 @@ def main():
         problems.append(resolved_p)
         print(json.dumps({'ok': False, 'problems': problems}, ensure_ascii=False))
         return 1
-    marker_found = expect in out
+    marker_found = (expect in out) if expect else False
+    regex_found = bool(re.search(expect_re, out, re.S)) if expect_re else False
+    proof_ok = (marker_found if expect else regex_found)
     if timed:
         problems.append('PoC timed out (must run non-interactively and finish within timeout)')
-    if is_trivial_marker(expect):
+    if expect and is_trivial_marker(expect):
         problems.append('expect marker too generic (need >=6 chars specific proof, not 200/OK/success)')
-    if not marker_found:
-        problems.append(f'PoC output did NOT contain expect_contains marker ({expect[:60]!r})')
+    if not proof_ok:
+        problems.append(f'PoC output did NOT match expected proof ({(expect or expect_re)[:60]!r})')
     if status_exp and re.search(r'HTTP/[0-9.]+\s+\d+', out) and f'HTTP' in out:
         codes = re.findall(r'HTTP/[0-9.]+\s+(\d+)', out)
         if str(status_exp) not in codes:
@@ -80,7 +83,7 @@ def main():
         if bout is None:
             problems.append(f'baseline script not found: {baseline}')
         else:
-            base_contains = (expect in bout)
+            base_contains = ((expect in bout) if expect else bool(re.search(expect_re, bout, re.S)))
             if not bt and base_contains:
                 problems.append('baseline output ALSO contains the marker (public/unauth endpoint or wrong baseline)')
     # Check local echo cheating: grep marker literal in echo/printf lines
@@ -88,14 +91,14 @@ def main():
         src = open(resolved_p, encoding='utf-8', errors='replace').read()
         for line in re.split(r'[\n;&|]+', src):
             l = line.strip()
-            if (l.startswith('echo ') or l.startswith('printf ') or l.startswith('print(')) and expect in line:
+            if (l.startswith('echo ') or l.startswith('printf ') or l.startswith('print(')) and ((expect and expect in line) or (expect_re and expect_re in line)):
                 problems.append('script appears to echo the expected marker locally (forbidden)')
                 break
     except Exception:
         pass
     res = {
         'ok': len(problems) == 0,
-        'marker_in_replay': marker_found,
+        'marker_in_replay': (marker_found if expect else regex_found),
         'baseline_contains_marker': base_contains,
         'problems': problems,
         'note': 'If ok=true, NOW emit CLAIM with these exact paths (prefer absolute) and expect_contains before VERDICT: verified.' if len(problems) == 0 else 'Fix the script and re-run orch-check before emitting CLAIM.',

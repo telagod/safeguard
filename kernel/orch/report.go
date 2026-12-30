@@ -42,6 +42,7 @@ type CandidateClaim struct {
 	VerifyCmd       string `json:"verify_cmd,omitempty"`      // fallback direct command when PoCScript is empty
 	ExpectStatus    int    `json:"expect_status,omitempty"`   // optional HTTP status that must appear in replay
 	ExpectContains  string `json:"expect_contains,omitempty"` // primary proof marker (must appear in replay, and NOT in baseline)
+	ExpectRegex     string `json:"expect_regex,omitempty"`    // alternative proof regex (must match replay, and NOT baseline; useful for dynamic tokens/uids/keys)
 	RequireBaseline bool   `json:"require_baseline,omitempty"`
 	MinConfidence   string `json:"-"`
 

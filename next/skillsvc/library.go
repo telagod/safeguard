@@ -29,7 +29,7 @@ const (
 // SkillGroup maps a skill name to a human-friendly Chinese category group.
 var SkillGroup = map[string]string{
 	"api-recon": "侦察测绘", "bbot-recon": "侦察测绘", "scopesentry": "侦察测绘", "api-security": "侦察测绘",
-	"nuclei-scan": "自动化扫描", "playwright-cli": "自动化扫描", "browser-exploitation": "漏洞利用",
+	"nuclei-scan": "CVE 深度作战", "cve-chain-exploit": "CVE 深度作战", "playwright-cli": "自动化扫描", "browser-exploitation": "漏洞利用",
 	"codeaudit": "代码审计", "code-informed-pentest": "代码审计", "third-party-code-review": "代码审计", "patch-diff": "代码审计",
 	"gsc-sast": "代码审计", "ghidra": "逆向工程", "edr-bypass-re": "逆向工程", "rea": "逆向工程",
 	"ai-app-security": "新兴技术栈", "ai-key-valuation": "新兴技术栈", "ci-cd-supply-chain": "云与基础设施",

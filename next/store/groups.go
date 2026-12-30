@@ -223,12 +223,13 @@ var _ = pgx.ErrNoRows
 // refreshLegacyTemplateSouls updates Bot soul prompts that still carry known legacy
 // template marker phrases (leaving operator-customized souls untouched).
 func (s *Store) refreshLegacyTemplateSouls(ctx context.Context) {
+	// Prefix markers uniquely identifying official role template prompts (never touch custom/blank souls).
 	legacyMarkers := map[string][]string{
-		"chief":  {"理解主人意图：能直接回答的问题直接用只读工具查事实回答；需要执行的任务先登记目标 Item"},
-		"recon":  {"收到 Item 或 handoff 后，规划侦察任务并用 launch_run 在 strict runner 沙箱内执行。"},
-		"vuln":   {"收到 handoff 或 Item 后，用 launch_run 启动验证任务"},
-		"intel":  {"除非主人明确在对话里确认，不触发外部凭据验证外呼。"},
-		"report": {"汇总已确认战果与证据，生成结构化中文报告"},
+		"chief":  {"你是【总管 Bot】", "你是【主对话 Bot】", "你是主对话 Agent", "理解主人意图：能直接回答的问题"},
+		"recon":  {"你是【侦察 Bot】", "收到 Item 或 handoff 后，规划侦察任务"},
+		"vuln":   {"你是【漏洞验证 Bot】", "收到 handoff 或 Item 后，用 launch_run"},
+		"intel":  {"你是【情报与凭据 Bot】", "你是【情报 Bot】", "除非主人明确在对话里确认"},
+		"report": {"你是【报告与复盘 Bot】", "汇总已确认战果与证据，生成结构化中文报告"},
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, role_template, soul FROM v2_bots`)
 	if err != nil {
@@ -254,13 +255,12 @@ func (s *Store) refreshLegacyTemplateSouls(ctx context.Context) {
 		}
 		matched := false
 		for _, m := range markers {
-			if strings.Contains(it.soul, m) {
+			if strings.HasPrefix(strings.TrimSpace(it.soul), m) {
 				matched = true
 				break
 			}
 		}
-		// For recon/vuln ensure they don't already have the new autonomy line
-		if matched && !strings.Contains(it.soul, "自主开拓：") && !strings.Contains(it.soul, "自主验证：") && !strings.Contains(it.soul, "自主选题、自己发现目标") {
+		if matched && it.soul != t.Soul {
 			_, _ = s.pool.Exec(ctx, `UPDATE v2_bots SET soul=$1, updated_at=now() WHERE id=$2`, t.Soul, it.id)
 		}
 	}

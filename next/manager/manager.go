@@ -22,6 +22,7 @@ import (
 	"github.com/telagod/safeguard/next/egressctl"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/intel"
+	"github.com/telagod/safeguard/next/cve"
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
@@ -87,6 +88,7 @@ type Manager struct {
 	guard     *netguard.Guard
 	health    *llmpool.Registry
 	intel     *intel.Service
+	cveEng    *cve.Engine
 	notify    *notify.Service
 	monitor   *metrics.Monitor
 	egress    *egressctl.Controller
@@ -164,6 +166,8 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 	} else {
 		m.intel = intel.New(m.guard, func() settings.Settings { return m.settings.Current(context.Background()) })
 	}
+	m.cveEng = cve.NewEngine(m.guard, st)
+	go m.cveEng.PreloadAsync()
 	if cfg.Notify != nil {
 		m.notify = cfg.Notify
 	} else {
@@ -300,6 +304,9 @@ func (m *Manager) Health() *llmpool.Registry { return m.health }
 
 // Intel returns the intelligence service.
 func (m *Manager) Intel() *intel.Service { return m.intel }
+
+// CVE returns the CVE intelligence engine (OSV + GHSA + CISA KEV + EPSS + Exploit-DB + Nuclei).
+func (m *Manager) CVE() *cve.Engine { return m.cveEng }
 
 // Notify returns the notification service.
 func (m *Manager) Notify() *notify.Service { return m.notify }
@@ -1056,6 +1063,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	// External-intelligence broker (file bridge inside the sandbox work dir).
 	// Always available; individual providers check settings.Intel enabled flags at call time.
 	intelCfg := m.startIntelBroker(ctx, r)
+	cveCfg := m.startCVEBroker(ctx, r)
 
 	// Track progress for periodic DB flush.
 	var curRounds, curRestarts int
@@ -1182,6 +1190,9 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	if intelCfg != nil {
 		intelCfg(&orchCfg)
+	}
+	if cveCfg != nil {
+		cveCfg(&orchCfg)
 	}
 
 	// Reload latest row in case user edited scope before slot acquired.
@@ -1490,7 +1501,7 @@ Usage:
   orch-intel fofa '<query>'
 
 The script writes a request file under .intel/req/, waits for the host to place
-the JSON answer under .intel/res/ (up to 45 seconds) and prints it.
+the JSON answer under .intel/res/ (up to 36 seconds, inside the 45s bash timeout) and prints it.
 """
 import json, os, sys, time, uuid
 
@@ -1517,7 +1528,7 @@ def main():
         json.dump({'id': rid, 'cmd': cmd}, f)
     os.rename(tmp, req_path)
     res_path = os.path.join(RES, rid + '.json')
-    deadline = time.time() + 45
+    deadline = time.time() + 36
     while time.time() < deadline:
         if os.path.exists(res_path):
             try:
@@ -1533,7 +1544,7 @@ def main():
             print('ERROR: ' + str(data.get('error', 'unknown error')))
             return 1
         time.sleep(0.25)
-    print('ERROR: host did not answer the intel request in time')
+    print('ERROR: host did not answer the intel request within 36s')
     return 2
 
 if __name__ == '__main__':
@@ -1652,6 +1663,7 @@ func (m *Manager) DataDir() string { return m.cfg.DataDir }
 const workerAutonomyPromptTail = `## 自主目标决策纪律（worker autonomy）
 - 如果任务目标或主题是宽泛的方向（例如某个技术栈、某类资产主题、某个行业面），你不是只能被动等待一个精确域名：你有权、也有责任自己通过公开检索（orch-intel web_search / Shodan、GitHub/公开代码托管、Shodan 测绘、证书透明度日志 crt.sh 等）去发现、枚举并确定具体的目标域名、IP、Bucket、APK 包名或代码仓库。
 - 你所在的沙箱默认已允许访问公网（AllowPublicEgress=true），network scope 只是默认白名单而非「禁止探索其它公网目标」的限制；内网/回环/云元数据地址由平台硬性保护无需尝试。
+- CVE 驱动优先于公开泄露捡垃圾：主线必须围绕「指纹测绘精确产品+版本（httpx -tech-detect / banner / 接口响应头 / JS 静态资源指纹）→ 用 ./.orch-bin/orch-cve search 精确匹配受影响 CVE → 用 orch-cve poc 拉取公开 PoC 并审计改造验证 → 基于已得立足点链式深挖」。严禁把几十轮预算耗在盲搜 GitHub Gist / HuggingFace 公开泄露 Key 上（产出极低且蜜罐多），泄露搜索仅作极少量的顺带补充。
 - 持续开拓与换路：一条路径已确认死路或被明确证伪时，总结排除原因并立即切换到其它假设或目标面，不要对同一个公开站点反复翻页/重复请求空转；发现已验证的真实可利用战果及时 CLAIM，发现新资产随时用 orch-platform record_assets 入库。
 - 不要因为「没有主人指定具体域名」就停下来不干活。`
 

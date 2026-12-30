@@ -22,7 +22,7 @@ func TestBotIntelToolsRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"web_search", "shodan_search", "shodan_host", "fofa_search"} {
+	for _, want := range []string{"web_search", "shodan_search", "shodan_host", "fofa_search", "cve_search", "cve_detail"} {
 		if _, ok := reg.Get(want); !ok {
 			t.Fatalf("Bot tool registry missing %s", want)
 		}

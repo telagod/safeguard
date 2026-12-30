@@ -40,6 +40,16 @@ func (o *Orch) deploySandboxHelpers(ctx context.Context, sandboxWorkdir string) 
 		"orch-check":   helperCheckPy,
 	}
 	payload := map[string]string{}
+	for name, content := range o.cfg.ExtraHelpers {
+		// Only safe plain names (letters, digits, dash, underscore) and non-empty content.
+		if !isValidHelperName(name) || strings.TrimSpace(content) == "" {
+			continue
+		}
+		if _, exists := files[name]; exists {
+			continue // never override built-in deterministic helpers
+		}
+		files[name] = content
+	}
 	for name, content := range files {
 		payload[name] = base64.StdEncoding.EncodeToString([]byte(content))
 	}
@@ -80,11 +90,25 @@ func (o *Orch) deploySandboxHelpers(ctx context.Context, sandboxWorkdir string) 
 	if err != nil {
 		return err
 	}
-	if res == nil || !strings.Contains(res.Stdout, "HELPERS_OK:4") {
+	expectedMsg := "HELPERS_OK:" + strconv.Itoa(len(files))
+	if res == nil || !strings.Contains(res.Stdout, expectedMsg) {
 		return &helperDeployError{detail: stdoutOrEmpty(res)}
 	}
 	o.syncLedgerToSandbox(ctx, sandboxWorkdir)
 	return nil
+}
+
+func isValidHelperName(name string) bool {
+	if name == "" || len(name) > 64 || strings.HasPrefix(name, ".") {
+		return false
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 type helperDeployError struct{ detail string }

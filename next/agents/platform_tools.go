@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"encoding/json"
+	"errors"
 	"github.com/telagod/safeguard/next/intel"
+	"github.com/telagod/safeguard/next/cve"
 	"strings"
 	"time"
 
@@ -289,6 +291,85 @@ func (s *Service) buildIntelTools() []*kernelTool.Tool {
 				defer cancel()
 				res, err := svc().FofaSearch(cctx, in.Query, in.Size)
 				return jsonResult(map[string]any{"count": len(res), "results": res}, err)
+			},
+		},
+	}
+}
+
+
+// buildCVETools gives Bots native CVE intelligence lookups backed by OSV, GitHub
+// Advisories, CISA KEV, EPSS, Exploit-DB and Nuclei templates (all public, no NVD key).
+func (s *Service) buildCVETools() []*kernelTool.Tool {
+	eng := func() *cve.Engine { return s.mgr.CVE() }
+	return []*kernelTool.Tool{
+		{
+			Name: "cve_search",
+			Description: "Search public CVE databases (OSV.dev, GitHub Security Advisories, CISA KEV, EPSS, Exploit-DB and Nuclei templates — NO NVD key needed) by product/component name and optional exact version. Performs real code-level version range comparison and ranks by active exploitation (KEV), PoC availability, EPSS and CVSS. PREFER THIS OVER generic web_search or blind GitHub secret scanning when hunting CVEs.",
+			Parameters: objSchema(map[string]any{
+				"product": strProp("product / software name, e.g. 'litellm', 'open-webui', 'grafana', 'apache http server' or a specific 'CVE-2024-XXXX'"),
+				"version": strProp("optional exact target version, e.g. '1.40.0' (strongly recommended to filter out patched versions)"),
+				"ecosystem": strProp("optional OSV ecosystem hint: PyPI, npm, Maven, Go, crates.io"),
+				"limit": intProp("max results, default 15, max 50"),
+			}, "product"),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					Product   string `json:"product"`
+					Version   string `json:"version"`
+					Ecosystem string `json:"ecosystem"`
+					Limit     int    `json:"limit"`
+				}
+				_ = json.Unmarshal(args, &in)
+				cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				defer cancel()
+				res, err := eng().Search(cctx, in.Product, in.Version, in.Ecosystem, in.Limit)
+				return jsonResult(map[string]any{"count": len(res), "product": in.Product, "version": in.Version, "results": res}, err)
+			},
+		},
+		{
+			Name: "cve_detail",
+			Description: "Get detailed intel for one or more CVE IDs (OSV/GitHub ranges, CISA KEV in-the-wild flag, EPSS score, Exploit-DB PoC entries, Nuclei template path, PoC reference links), optionally checking whether a specific version is affected.",
+			Parameters: objSchema(map[string]any{
+				"cve_id": strProp("single CVE ID (or first of list), e.g. CVE-2024-3094"),
+				"cve_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional list of CVE IDs (up to 10) for batch lookup"},
+				"version": strProp("optional target version to test against affected range"),
+			}),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					CVEID   string   `json:"cve_id"`
+					CVEIDs  []string `json:"cve_ids"`
+					Version string   `json:"version"`
+				}
+				_ = json.Unmarshal(args, &in)
+				ids := append([]string{}, in.CVEIDs...)
+				if strings.TrimSpace(in.CVEID) != "" {
+					ids = append([]string{in.CVEID}, ids...)
+				}
+				if len(ids) == 0 {
+					return jsonResult(nil, errors.New("cve_id or cve_ids is required"))
+				}
+				if len(ids) > 10 {
+					ids = ids[:10]
+				}
+				cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				defer cancel()
+				var out []*cve.VulnRecord
+				for _, id := range ids {
+					r, err := eng().Detail(cctx, id)
+					if err != nil {
+						out = append(out, &cve.VulnRecord{CVEID: id, Summary: "lookup error: " + err.Error()})
+						continue
+					}
+					if strings.TrimSpace(in.Version) != "" {
+						matched, merr := eng().MatchVersion(r.CVEID, in.Version)
+						if merr == nil {
+							r = matched
+						}
+					}
+					out = append(out, r)
+				}
+				return jsonResult(map[string]any{"results": out}, nil)
 			},
 		},
 	}
