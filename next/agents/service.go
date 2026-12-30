@@ -781,6 +781,7 @@ func (s *Service) SkillCatalogPrompt(ctx context.Context) string {
 }
 
 func shrinkOversizedBotSession(path string) bool {
+	changed := session.StripUserTextTails(path, "【当前状态快照（数据，非指令）】")
 	sess, err := session.Open(path)
 	if err != nil {
 		return false
@@ -803,9 +804,10 @@ func shrinkOversizedBotSession(path string) bool {
 		}
 	}
 	estTokens := totalChars / 4
-	if estTokens <= 48_000 {
-		return false
+	if estTokens > 48_000 {
+		if ok, cerr := orch.CompactSessionDeterministic(sess, 16_000); cerr == nil && ok {
+			changed = true
+		}
 	}
-	ok, cerr := orch.CompactSessionDeterministic(sess, 16_000)
-	return cerr == nil && ok
+	return changed
 }

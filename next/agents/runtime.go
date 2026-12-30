@@ -692,7 +692,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		soul += "\n\n你是专家 Bot，不能创建其它 Bot；如需其它领域协助，使用 handoff_to_bot。"
 	}
 	ag, err := kagent.New(kagent.Options{
-		SystemPrompt:          soul,
+		SystemPrompt:          soul + "\n\n" + dyn,
 		Model:                 modelName,
 		Provider:              prov,
 		Tools:                 reg,
@@ -724,7 +724,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	var turnText, stepText strings.Builder
 	tools := []map[string]any{}
 
-	for ev, perr := range ag.Prompt(promptCtx, userPrompt+"\n\n"+dyn) {
+	for ev, perr := range ag.Prompt(promptCtx, userPrompt) {
 		if perr != nil {
 			return turnText.String(), tools, perr
 		}

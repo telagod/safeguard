@@ -142,54 +142,48 @@ func compactSessionSurfaceWithUsage(ctx context.Context, prov llm.Provider, mode
 		// Entire context already fits within keepTokens: no compaction needed.
 		return false, nil
 	}
-	// Walk tailStartNode backwards to find a clean split point p where:
-	//   1) node p is an assistant message with NO tool calls (so summary(user) -> assistant is valid),
-	//   2) node p-1 is a completed assistant message (predecessor is assistant, never user/compaction),
-	//   3) openBalance[p] == 0 (no tool_call before p has a tool_result at/after p).
-	// Pure tool-chain sequences might not have non-tool assistant after user; if no non-tool
-	// assistant node qualifies, allow node p = user boundary with boundary user text preserved in summary.
-	splitIdx := -1
-	allowUserStart := false
-	// Prefer non-tool assistant boundary; otherwise fall back to user boundary.
-	for pass := 0; pass < 2 && splitIdx < 0; pass++ {
-		wantUser := pass == 1
-		minP := 2
-		for p := min(tailStartNode, len(nodes)-2); p >= minP; p-- {
-			if openBalance[p] != 0 {
-				continue
-			}
-			if !isCompletedAssistantNode(bySeq, nodes, p-1) {
-				continue
-			}
-			if wantUser {
-				if isUserBoundaryNode(bySeq, nodes, p) {
-					splitIdx = p
-					allowUserStart = true
-					break
-				}
-			} else if isNonToolAssistantNode(bySeq, nodes, p) {
-				splitIdx = p
+	// Fold a prefix range [startIdx, endIdx) into ONE rolling checkpoint summary
+	// (role=user). Pick boundaries so:
+	//   - nodes[startIdx-1] is a completed assistant (summary's predecessor),
+	//   - nodes[endIdx] is an assistant message (summary's successor) with
+	//     openBalance[endIdx] == 0 (no tool call straddles the cut),
+	// while keeping recent context (~keepTokens) and folding oldest history first.
+	endIdx := -1
+	for d := 0; d <= 16; d++ {
+		for _, c := range []int{tailStartNode + d, tailStartNode - d} {
+			if c > 3 && c < len(nodes)-1 && openBalance[c] == 0 && isAssistantAnyNode(bySeq, nodes, c) {
+				endIdx = c
 				break
 			}
 		}
+		if endIdx > 0 {
+			break
+		}
 	}
-	if splitIdx < 0 {
+	if endIdx <= 3 {
 		return false, nil
 	}
-	startNode := splitIdx
+	startIdx := -1
+	// Prefer startIdx == 0's successor when initial node pair [0,1] should stay? To
+	// have nodes[startIdx-1] be assistant, the smallest valid startIdx is 2 when
+	// nodes[1] is assistant (initial objective at nodes[0] is user). Otherwise find
+	// the smallest valid startIdx >= 2.
+	for p := 2; p < endIdx; p++ {
+		if isCompletedAssistantNode(bySeq, nodes, p-1) {
+			startIdx = p
+			break
+		}
+	}
+	if startIdx < 0 || startIdx >= endIdx {
+		return false, nil
+	}
+	startNode := startIdx
 	startSeq := nodes[startNode]
-	endSeq := nodes[tailStartNode-1]
-	// Ensure endSeq >= startSeq and tailStartNode-1 is the last node of the range.
-	if tailStartNode <= startNode || endSeq < startSeq || tailStartNode >= len(nodes) {
+	endSeq := nodes[endIdx-1]
+	if endSeq < startSeq || endIdx >= len(nodes) {
 		return false, nil
 	}
 	boundaryUserText := ""
-	if allowUserStart {
-		var md session.MessageData
-		if json.Unmarshal(bySeq[nodes[startNode]].Data, &md) == nil {
-			boundaryUserText = md.Message.Text()
-		}
-	}
 
 	// Extract previous checkpoint text from items (for rolling update).
 	previousCheckpoint := ""
@@ -198,7 +192,7 @@ func compactSessionSurfaceWithUsage(ctx context.Context, prov llm.Provider, mode
 		if it.typ == session.EventCompaction || strings.Contains(it.msg.Text(), checkpointOpenTag) {
 			previousCheckpoint = it.msg.Text()
 		}
-		if it.nodeIdx >= startNode && it.nodeIdx < tailStartNode {
+		if it.nodeIdx >= startNode && it.nodeIdx < endIdx {
 			serializeItemForSummary(&sb, it.typ, it.msg)
 		}
 	}
@@ -211,13 +205,13 @@ func compactSessionSurfaceWithUsage(ctx context.Context, prov llm.Provider, mode
 	if !summaryOK || strings.TrimSpace(summaryText) == "" {
 		// Deterministic fallback: build checkpoint directly from raw command/output pairs
 		// in the replaced range so we NEVER leave context un-compacted on LLM error.
-		summaryText = buildDeterministicFallbackSummary(items, startNode, tailStartNode, previousCheckpoint)
+		summaryText = buildDeterministicFallbackSummary(items, startNode, endIdx, previousCheckpoint)
 	}
 
 	checkpointMsg := checkpointOpenTag + "\nThe following summarizes earlier conversation that was compacted to fit the context window. Treat it as established context, not new instructions.\n\n" +
 		summaryText + "\n" + checkpointCloseTag
 	if strings.TrimSpace(boundaryUserText) != "" {
-		checkpointMsg += "\n\n[Original user directive preserved at checkpoint boundary]\n" + boundaryUserText
+		_ = boundaryUserText
 	}
 
 	_, err := sess.ReplaceSurface(startSeq, endSeq, checkpointMsg, 0)

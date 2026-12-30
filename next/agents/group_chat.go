@@ -425,7 +425,7 @@ func (rt *BotRuntime) runRichChatTurnAsync(botID, chatID, turnID, text string, m
 		if attempt > 0 {
 			time.Sleep(2 * time.Second)
 		}
-		reply, tools, lastErr = rt.executeTurn(botCtx, b, chatID, rt.svc.botSessionPath(b, chatID), text, dyn, "chat:"+b.ID, turnID, true)
+		reply, tools, lastErr = rt.executeTurn(botCtx, b, chatID, rt.svc.botSessionPath(b, chatID), text+"\n\n"+rt.svc.buildMentionedRunsContext(botCtx, meta.Runs)+rt.svc.buildAttachmentsContext(botCtx, chatID, meta.Attachments)+groupExtra, dyn, "chat:"+b.ID, turnID, true)
 		if lastErr == nil {
 			break
 		}
