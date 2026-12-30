@@ -15,13 +15,14 @@ import {
   WrenchIcon,
 } from "lucide-react";
 
+import { AttachmentBubble } from "@/components/chat/attachment-bubble";
 import { botAvatarClass, botAvatarEmoji } from "@/components/chat/bot-meta";
 import type { LiveToolStep, OptimisticMessage, StreamingDraft } from "@/components/chat/use-chat-stream";
 import { Markdown } from "@/components/markdown";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
-import type { AgentItem, BotInfo, ChatMessage, ChatToolCall } from "@/lib/types";
+import type { AgentItem, AttachmentRef, BotInfo, ChatMessage, ChatToolCall } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function parseToolCalls(raw: unknown): ChatToolCall[] {
@@ -325,6 +326,7 @@ export function MessageFeed({
   loading,
   bots,
   activeBot,
+  emptyTitle,
   onPickSuggestion,
   itemsByNumber,
   onOpenItem,
@@ -335,6 +337,7 @@ export function MessageFeed({
   loading: boolean;
   bots: BotInfo[];
   activeBot: BotInfo | null;
+  emptyTitle?: string;
   onPickSuggestion?: (text: string) => void;
   itemsByNumber?: Map<number, AgentItem>;
   onOpenItem?: (item: AgentItem) => void;
@@ -428,7 +431,9 @@ export function MessageFeed({
         {isEmpty ? (
           <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
             <BotAvatar roleTemplate={activeBot?.role_template ?? "custom"} size="lg" />
-            <h2 className="mt-4 text-lg font-semibold">{activeBot ? activeBot.title : t("Start a conversation")}</h2>
+            <h2 className="mt-4 text-lg font-semibold">
+              {emptyTitle || (activeBot ? activeBot.title : t("Start a conversation"))}
+            </h2>
             <p className="text-muted-foreground mt-1.5 max-w-md text-sm leading-relaxed">{emptyBotIntro(activeBot)}</p>
             {onPickSuggestion && (
               <div className="mt-6 flex w-full max-w-lg flex-col gap-2">
@@ -450,6 +455,9 @@ export function MessageFeed({
             {items.map((item) => {
               if (!isTurnGroup(item)) {
                 const rowKey = `m-${item.id}`;
+                const meta = parseMsgMeta(item.refs);
+                const atts = meta.attachments ?? [];
+                const runRefs = meta.runs ?? [];
                 return (
                   <div
                     key={item.id}
@@ -459,9 +467,31 @@ export function MessageFeed({
                     }}
                     className="flex flex-col items-end"
                   >
-                    <div className="bg-muted dark:bg-muted/70 max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed break-words whitespace-pre-wrap sm:max-w-[76%]">
-                      {item.text}
-                    </div>
+                    {atts.length > 0 && (
+                      <div className="flex flex-wrap justify-end gap-2 pb-1.5">
+                        {atts.map((a, _i) => (
+                          <AttachmentBubble key={a.url || a.name} att={a} />
+                        ))}
+                      </div>
+                    )}
+                    {item.text && (
+                      <div className="bg-muted dark:bg-muted/70 max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] leading-relaxed break-words whitespace-pre-wrap sm:max-w-[76%]">
+                        {item.text}
+                      </div>
+                    )}
+                    {runRefs.length > 0 && (
+                      <div className="mt-1 flex flex-wrap justify-end gap-1.5">
+                        {runRefs.map((rid) => (
+                          <Link
+                            key={rid}
+                            href={`/runs/detail?id=${encodeURIComponent(rid)}`}
+                            className="bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground rounded-lg px-2 py-0.5 font-mono text-[10px] transition-colors"
+                          >
+                            {t("任务")} {rid.slice(0, 16)}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               }
@@ -533,14 +563,26 @@ export function MessageFeed({
               );
             })}
 
-            {optimistic.map((opt) => (
-              <div key={opt.clientId} className="flex flex-col items-end">
-                <div className="bg-muted/80 max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] break-words whitespace-pre-wrap opacity-80 sm:max-w-[76%]">
-                  {opt.text}
+            {optimistic.map((opt) => {
+              const oMeta = parseMsgMeta(opt.refs);
+              return (
+                <div key={opt.clientId} className="flex flex-col items-end">
+                  {oMeta.attachments && oMeta.attachments.length > 0 && (
+                    <div className="flex flex-wrap justify-end gap-2 pb-1.5">
+                      {oMeta.attachments.map((a, _i) => (
+                        <AttachmentBubble key={a.url || a.name} att={a} />
+                      ))}
+                    </div>
+                  )}
+                  {opt.text && (
+                    <div className="bg-muted/80 max-w-[82%] rounded-2xl px-4 py-2.5 text-[14.5px] break-words whitespace-pre-wrap opacity-80 sm:max-w-[76%]">
+                      {opt.text}
+                    </div>
+                  )}
+                  <span className="text-muted-foreground mt-1 text-[11px]">{t("Sending…")}</span>
                 </div>
-                <span className="text-muted-foreground mt-1 text-[11px]">{t("Sending…")}</span>
-              </div>
-            ))}
+              );
+            })}
 
             {drafts.map((draft) => {
               const sender = resolveSenderBot(draft.botId, "bot", botLookup, activeBot, chiefBot);
@@ -598,4 +640,17 @@ function emptyBotIntro(bot: BotInfo | null): string {
     return t("Just describe what you want in plain language. The Bot will plan, dispatch and execute automatically.");
   }
   return bot.soul.length > 90 ? `${bot.soul.slice(0, 90)}…` : bot.soul;
+}
+
+export function parseMsgMeta(raw: unknown): { attachments?: AttachmentRef[]; runs?: string[] } {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  const attachments = Array.isArray(obj.attachments)
+    ? obj.attachments.filter(
+        (a): a is AttachmentRef =>
+          Boolean(a) && typeof a === "object" && typeof (a as { url?: unknown }).url === "string",
+      )
+    : undefined;
+  const runs = Array.isArray(obj.runs) ? obj.runs.filter((r): r is string => typeof r === "string") : undefined;
+  return { attachments, runs };
 }

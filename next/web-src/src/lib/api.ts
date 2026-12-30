@@ -11,6 +11,8 @@ import type {
   AgentItemEvent,
   AgentMemory,
   AgentsSettings,
+  AssetItem,
+  AttachmentRef,
   AuditEntry,
   AuthMe,
   AuthStatus,
@@ -26,10 +28,10 @@ import type {
   DefaultsSettings,
   EgressRule,
   EgressSettings,
-  AssetItem,
   FindingsPolicy,
-  HttpRecord,
+  GroupChatView,
   HealthResponse,
+  HttpRecord,
   IntelSettings,
   IntelTestResult,
   LLMListModelsResult,
@@ -284,7 +286,7 @@ export const api = {
     const form = new FormData();
     form.append("file", file);
     form.append("overwrite", overwrite ? "true" : "false");
-    const r = await apiFetch(`${API_BASE}/skills/upload`, { method: "POST", body: form });
+    const r = await apiFetch("/skills/upload", { method: "POST", body: form });
     if (!r.ok) throw new ApiError(await errorMessage(r, `upload: ${r.status}`), r.status);
     return parseJSON<{ ok: boolean; name: string }>(r);
   },
@@ -360,16 +362,51 @@ export const api = {
   deleteBot: (ref: string) => del<{ ok: boolean }>(`/bots/${encodeURIComponent(ref)}`),
   botChats: (ref: string, signal?: AbortSignal) =>
     get<{ items: ChatInfo[]; home_chat_id: string }>(`/bots/${encodeURIComponent(ref)}/chats`, signal),
-  sendBotMessage: (botRef: string, text: string, chatId?: string) =>
+  sendBotMessage: (
+    botRef: string,
+    text: string,
+    chatId?: string,
+    extra?: { run_ids?: string[]; attachments?: AttachmentRef[] },
+  ) =>
     post<{ turn_id: string; chat_id: string; status: string }>(`/bots/${encodeURIComponent(botRef)}/messages`, {
       text,
       ...(chatId ? { chat_id: chatId } : {}),
+      ...(extra?.run_ids?.length ? { run_ids: extra.run_ids } : {}),
+      ...(extra?.attachments?.length ? { attachments: extra.attachments } : {}),
     }),
   instructBot: (botRef: string, text: string, runIds?: string[]) =>
     post<{ wakeup_id: number; status: string }>(`/bots/${encodeURIComponent(botRef)}/instruct`, {
       text,
       ...(runIds?.length ? { run_ids: runIds } : {}),
     }),
+  groups: (signal?: AbortSignal) => get<{ items: GroupChatView[] }>("/groups", signal),
+  createGroup: (input: { title: string; bot_ids: string[]; ensure_roles?: string[] }) =>
+    post<ChatInfo>("/groups", input),
+  addGroupMember: (groupId: string, botId: string) =>
+    post<{ ok: boolean }>(`/groups/${encodeURIComponent(groupId)}/members`, { bot_id: botId }),
+  removeGroupMember: (groupId: string, botId: string) =>
+    del<{ ok: boolean }>(`/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(botId)}`),
+  sendGroupMessage: (
+    groupId: string,
+    text: string,
+    extra?: { run_ids?: string[]; attachments?: AttachmentRef[]; bot_id?: string },
+  ) =>
+    post<{ turn_id: string; chat_id: string; status: string }>(`/groups/${encodeURIComponent(groupId)}/messages`, {
+      text,
+      ...(extra?.run_ids?.length ? { run_ids: extra.run_ids } : {}),
+      ...(extra?.attachments?.length ? { attachments: extra.attachments } : {}),
+      ...(extra?.bot_id ? { bot_id: extra.bot_id } : {}),
+    }),
+  uploadChatFiles: async (files: File[]) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f, f.name);
+    const r = await apiFetch("/chat/uploads", { method: "POST", body: form });
+    if (!r.ok) {
+      const err = (await r.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error ?? `Upload failed (${r.status})`);
+    }
+    return (await r.json()) as { items: AttachmentRef[] };
+  },
   botMails: (botRef: string, signal?: AbortSignal) =>
     get<{ items: BotMail[] }>(`/bots/${encodeURIComponent(botRef)}/mails`, signal),
   botMemories: (botRef: string, signal?: AbortSignal) =>

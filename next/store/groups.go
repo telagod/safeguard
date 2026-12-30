@@ -1,0 +1,201 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func newGroupHexID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// migrateGroupChats creates tables for multi-Bot group chats and cleans up
+// redundant non-home side conversations of a bot that only exist from legacy
+// reset/seed flows (leaving one default home conversation per bot plus group chats).
+func (s *Store) migrateGroupChats(ctx context.Context) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS v2_chat_members (
+			chat_id TEXT NOT NULL REFERENCES v2_chats(id) ON DELETE CASCADE,
+			bot_id TEXT NOT NULL,
+			joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (chat_id, bot_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_members_bot ON v2_chat_members(bot_id)`,
+	}
+	for _, q := range stmts {
+		if _, err := s.pool.Exec(ctx, q); err != nil {
+			return fmt.Errorf("migrate group chats: %w", err)
+		}
+	}
+	// Remove duplicate home chats for the same bot that are not its current home_chat_id:
+	// close them so ListChatsByBot (closed_at IS NULL) only ever returns one default home chat.
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE v2_chats c SET closed_at = now()
+		WHERE c.kind = 'home' AND c.closed_at IS NULL
+		  AND EXISTS (
+			SELECT 1 FROM v2_chats c2
+			JOIN v2_bots b ON b.home_chat_id = c2.id
+			WHERE c.bot_id = b.id AND c2.id <> c.id
+		  )`)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE v2_chats c SET bot_id = (SELECT b.id FROM v2_bots b WHERE b.home_chat_id = c.id)
+		WHERE c.kind = 'home' AND (c.bot_id IS NULL OR c.bot_id = '')`)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE v2_chats c SET closed_at = now()
+		WHERE c.kind = 'home' AND c.closed_at IS NULL AND EXISTS (
+			SELECT 1 FROM v2_chats other
+			WHERE other.kind = 'home' AND other.bot_id = c.bot_id AND other.closed_at IS NULL
+			  AND other.created_at > c.created_at
+		)`)
+	// Close legacy non-home topic chats so each Bot has only one default conversation.
+	_, _ = s.pool.Exec(ctx, `UPDATE v2_chats SET closed_at = now() WHERE kind = 'chat' AND closed_at IS NULL`)
+	// Orphan home chat without any bot (legacy EnsureHomeChat placeholder): close it so it never appears as a separate conversation.
+	_, _ = s.pool.Exec(ctx, `UPDATE v2_chats SET closed_at = now() WHERE kind = 'home' AND bot_id = '' AND closed_at IS NULL`)
+	return nil
+}
+
+// CreateGroupChat creates a group chat with the given member bot IDs.
+func (s *Store) CreateGroupChat(ctx context.Context, title string, botIDs []string) (*Chat, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "Bot 群聊"
+	}
+	if len([]rune(title)) > 80 {
+		title = string([]rune(title)[:80])
+	}
+	c := &Chat{
+		ID:    "grp-" + newGroupHexID(),
+		Kind:  "group",
+		Title: title,
+	}
+	if err := s.CreateChat(ctx, c); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, bid := range botIDs {
+		bid = strings.TrimSpace(bid)
+		if bid == "" || seen[bid] {
+			continue
+		}
+		seen[bid] = true
+		if err := s.AddGroupMember(ctx, c.ID, bid); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func (s *Store) AddGroupMember(ctx context.Context, chatID, botID string) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO v2_chat_members (chat_id, bot_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, chatID, botID)
+	return err
+}
+
+func (s *Store) RemoveGroupMember(ctx context.Context, chatID, botID string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM v2_chat_members WHERE chat_id=$1 AND bot_id=$2`, chatID, botID)
+	return err
+}
+
+func (s *Store) GroupMemberIDs(ctx context.Context, chatID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT bot_id FROM v2_chat_members WHERE chat_id=$1 ORDER BY joined_at ASC`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ListMyGroupChats returns group chats containing botID (or all open group chats when botID == "").
+func (s *Store) ListGroupChats(ctx context.Context, botID string) ([]*Chat, error) {
+	q := `SELECT ` + chatCols + ` FROM v2_chats WHERE kind='group' AND closed_at IS NULL`
+	args := []any{}
+	if botID != "" {
+		q += ` AND id IN (SELECT chat_id FROM v2_chat_members WHERE bot_id=$1)`
+		args = append(args, botID)
+	}
+	q += ` ORDER BY last_activity_at DESC LIMIT 100`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	return scanChats(rows)
+}
+
+// ListGroupChatsWithMembers returns open group chats and their member bot IDs in two queries (no N+1).
+func (s *Store) ListGroupChatsWithMembers(ctx context.Context) ([]*Chat, map[string][]string, error) {
+	chats, err := s.ListGroupChats(ctx, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	members := map[string][]string{}
+	rows, err := s.pool.Query(ctx, `SELECT chat_id, bot_id FROM v2_chat_members ORDER BY joined_at ASC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, bid string
+		if err := rows.Scan(&cid, &bid); err != nil {
+			return nil, nil, err
+		}
+		members[cid] = append(members[cid], bid)
+	}
+	return chats, members, rows.Err()
+}
+
+// AppendChatMessageRefs inserts a chat message with custom refs metadata (attachments, mentions, run refs).
+func (s *Store) AppendChatMessageRefs(ctx context.Context, chatID, turnID, botID, role, author, text string, refs any) (*ChatMessage, error) {
+	m := &ChatMessage{ChatID: chatID, TurnID: turnID, BotID: botID, Role: role, Author: author, Text: text}
+	if refs != nil {
+		b, err := marshalJSONB(refs)
+		if err != nil {
+			return nil, err
+		}
+		m.Refs = b
+	}
+	if err := s.AppendChatMessage(ctx, m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func marshalJSONB(v any) ([]byte, error) {
+	if b, ok := v.([]byte); ok {
+		return b, nil
+	}
+	if rm, ok := v.(json.RawMessage); ok {
+		return []byte(rm), nil
+	}
+	return json.Marshal(v)
+}
+
+var errChatNotGroup = errors.New("chat is not a group chat")
+
+func (s *Store) IsGroupChat(ctx context.Context, chatID string) (*Chat, error) {
+	c, err := s.GetChat(ctx, chatID)
+	if err != nil {
+		return nil, err
+	}
+	if c.Kind != "group" {
+		return c, errChatNotGroup
+	}
+	return c, nil
+}
+
+var _ = pgx.ErrNoRows

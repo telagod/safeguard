@@ -30,6 +30,7 @@ export interface OptimisticMessage {
   clientId: string;
   turnId?: string;
   text: string;
+  refs?: unknown;
   createdAt: string;
 }
 
@@ -114,10 +115,16 @@ export function useChatStream(
   );
   // Note: flushDeltas references deltaBufRef so the cleanup above stays valid.
 
+  const reqSeqRef = React.useRef(0);
+
   const loadHistory = React.useCallback(async (id: string, signal?: AbortSignal) => {
+    const seq = ++reqSeqRef.current;
+    const timeout = AbortSignal.timeout(12000);
+    const combined =
+      typeof AbortSignal.any === "function" ? AbortSignal.any([...(signal ? [signal] : []), timeout]) : timeout;
     try {
-      const res = await api.chat(id, 0, 100, signal);
-      if (signal?.aborted) return;
+      const res = await api.chat(id, 0, 200, combined);
+      if (seq !== reqSeqRef.current || signal?.aborted) return;
       setMessages(res.messages);
       const serverUserTexts = new Set(res.messages.filter((m) => m.author === "operator").map((m) => m.text.trim()));
       setOptimistic((prev) =>
@@ -127,17 +134,17 @@ export function useChatStream(
         }),
       );
       setStreamError(null);
+      setLoading(false);
     } catch (err) {
-      if (signal?.aborted) return;
-      setStreamError((err as Error).message);
-    } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (seq !== reqSeqRef.current || signal?.aborted) return;
+      setStreamError((err as Error).message || t("加载聊天记录失败"));
+      setLoading(false);
     }
   }, []);
 
-  const addOptimisticUserMessage = React.useCallback((text: string): string => {
+  const addOptimisticUserMessage = React.useCallback((text: string, refs?: unknown): string => {
     const clientId = `opt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-    setOptimistic((prev) => [...prev, { clientId, text, createdAt: new Date().toISOString() }]);
+    setOptimistic((prev) => [...prev, { clientId, text, refs, createdAt: new Date().toISOString() }]);
     return clientId;
   }, []);
 

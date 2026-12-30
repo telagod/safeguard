@@ -823,6 +823,20 @@ export interface ChatToolCall {
   arguments?: string;
 }
 
+export interface AttachmentRef {
+  name: string;
+  mime: string;
+  size: number;
+  url: string;
+  is_image: boolean;
+  text?: string;
+}
+
+export interface ChatMessageMeta {
+  runs?: string[];
+  attachments?: AttachmentRef[];
+}
+
 export interface ChatMessage {
   id: number;
   chat_id: string;
@@ -832,8 +846,17 @@ export interface ChatMessage {
   author: "operator" | "bot" | "chat" | "supervisor" | string;
   text: string;
   tool_calls?: ChatToolCall[] | unknown;
-  refs?: unknown;
+  refs?: ChatMessageMeta | unknown;
   created_at: string;
+}
+
+export interface GroupChatView {
+  id: string;
+  kind: "group" | string;
+  title: string;
+  bot_ids: string[];
+  last_text?: string;
+  updated_at: string;
 }
 
 export interface ItemQuestion {
@@ -946,7 +969,6 @@ export interface SkillSummary {
   size_bytes: number;
   file_count: number;
 }
-
 
 export interface AssetItem {
   id: number;

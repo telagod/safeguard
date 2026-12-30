@@ -70,26 +70,26 @@ type Run struct {
 
 // Loot is one merged finding/credential record (verified loot OR excluded lead).
 type Loot struct {
-	ID            int64     `json:"id"`
-	RunID         string    `json:"run_id"`
-	DedupKey      string    `json:"dedup_key"`
-	Kind          string    `json:"kind"` // credential | vuln
-	Target        string    `json:"target"`
-	VulnClass     string    `json:"vuln_class,omitempty"`
-	Title         string    `json:"title,omitempty"`
-	Category      string    `json:"category,omitempty"`
-	Severity      string    `json:"severity"`
-	SeveritySource string   `json:"severity_source"` // auto | manual
-	Plain         string    `json:"plain"`
-	Fix           string    `json:"fix,omitempty"`
-	Evidence      string    `json:"evidence,omitempty"`
-	Verdict       string    `json:"verdict"`       // verified | sealed | rejected | unverified | out_of_scope | low_value
-	Qualification string    `json:"qualification"` // qualified | sealed | ""
-	SpendUSD      float64   `json:"spend_usd"`
-	SpendKnown    bool      `json:"spend_known"`
-	Reason        string    `json:"reason,omitempty"`
-	Occurrences   int       `json:"occurrences"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             int64     `json:"id"`
+	RunID          string    `json:"run_id"`
+	DedupKey       string    `json:"dedup_key"`
+	Kind           string    `json:"kind"` // credential | vuln
+	Target         string    `json:"target"`
+	VulnClass      string    `json:"vuln_class,omitempty"`
+	Title          string    `json:"title,omitempty"`
+	Category       string    `json:"category,omitempty"`
+	Severity       string    `json:"severity"`
+	SeveritySource string    `json:"severity_source"` // auto | manual
+	Plain          string    `json:"plain"`
+	Fix            string    `json:"fix,omitempty"`
+	Evidence       string    `json:"evidence,omitempty"`
+	Verdict        string    `json:"verdict"`       // verified | sealed | rejected | unverified | out_of_scope | low_value
+	Qualification  string    `json:"qualification"` // qualified | sealed | ""
+	SpendUSD       float64   `json:"spend_usd"`
+	SpendKnown     bool      `json:"spend_known"`
+	Reason         string    `json:"reason,omitempty"`
+	Occurrences    int       `json:"occurrences"`
+	UpdatedAt      time.Time `json:"updated_at"`
 
 	Disposition string   `json:"disposition,omitempty"` // open | confirmed | reported | accepted | rejected | fixed | ignored | duplicate | sealed
 	Note        string   `json:"note,omitempty"`
@@ -643,6 +643,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if err := s.migrateAssetsAndTraffic(ctx); err != nil {
 		return fmt.Errorf("v2 assets/traffic migrate: %w", err)
+	}
+	if err := s.migrateGroupChats(ctx); err != nil {
+		return fmt.Errorf("v2 group chats migrate: %w", err)
 	}
 	return nil
 }

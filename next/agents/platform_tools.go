@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
@@ -161,4 +162,47 @@ func statusOf(r *store.HTTPRecord) int {
 		return 0
 	}
 	return r.StatusCode
+}
+
+func (s *Service) buildAttachmentReadTool() *kernelTool.Tool {
+	return &kernelTool.Tool{
+		Name: "read_chat_attachment", Description: "Read a file/image attachment uploaded by the operator in chat. For images runs OCR text extraction (Chinese + English). Pass file_url (e.g. /api/uploads/xxx.png) or filename.",
+		Parameters:      objSchema(map[string]any{"file": strProp("file_url like /api/uploads/name.ext or bare filename")}, "file"),
+		ConcurrencySafe: true,
+		Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var in struct {
+				File string `json:"file"`
+			}
+			_ = json.Unmarshal(args, &in)
+			name := strings.TrimSpace(in.File)
+			if idx := strings.LastIndex(name, "/"); idx >= 0 {
+				name = name[idx+1:]
+			}
+			data, full, err := s.ReadUploadedFile(name)
+			if err != nil {
+				return "", err
+			}
+			ext := strings.ToLower(filepathExt(name))
+			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp" {
+				txt := OCRImageFile(full)
+				return jsonResult(map[string]any{"name": name, "type": "image", "size": len(data), "ocr_text": truncRunes(txt, 8000)}, nil)
+			}
+			if len(data) > 65536 {
+				data = data[:65536]
+			}
+			return jsonResult(map[string]any{"name": name, "size": len(data), "content": string(data)}, nil)
+		},
+	}
+}
+
+func filepathExt(name string) string {
+	for i := len(name) - 1; i >= 0; i-- {
+		if name[i] == '.' {
+			return name[i:]
+		}
+		if name[i] == '/' {
+			break
+		}
+	}
+	return ""
 }

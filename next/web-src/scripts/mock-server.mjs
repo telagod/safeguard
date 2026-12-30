@@ -2779,6 +2779,74 @@ async function handleApi(req, res, url) {
     }
   }
 
+
+  // --- Group chats & uploads (mock for UI verification) ---
+  if (!globalThis.__mockGroups) globalThis.__mockGroups = [];
+  const groups = globalThis.__mockGroups;
+  if (p === "/groups" && method === "GET") {
+    return json(res, 200, {
+      items: groups.map((g) => {
+        const msgs = chatMessages[g.id] || [];
+        const last = msgs[msgs.length - 1];
+        return { id: g.id, kind: "group", title: g.title, bot_ids: g.bot_ids, last_text: last ? last.text : "", updated_at: g.last_activity_at };
+      }),
+    });
+  }
+  if (p === "/groups" && method === "POST") {
+    const b = await readBody(req);
+    const gid = `grp_${Date.now()}`;
+    const ids = [...(Array.isArray(b.bot_ids) ? b.bot_ids : [])];
+    for (const role of b.ensure_roles || []) {
+      let found = bots.find((x) => x.role_template === role && x.enabled);
+      if (!found) {
+        found = createMockBot({ name: `${role}_${Math.floor(Math.random() * 1000)}`, role_template: role });
+      }
+      if (!ids.includes(found.id)) ids.push(found.id);
+    }
+    const g = { id: gid, kind: "group", title: b.title || "Bot 群聊", bot_ids: ids, last_activity_at: now(), created_at: now() };
+    groups.push(g);
+    chats.push({ id: g.id, kind: "group", title: g.title, last_activity_at: now(), created_at: now() });
+    chatMessages[g.id] = [];
+    return json(res, 201, g);
+  }
+  const gmMatch = p.match(/^\/groups\/([^/]+)\/members(?:\/([^/]+))?$/);
+  if (gmMatch) {
+    const g = groups.find((x) => x.id === decodeURIComponent(gmMatch[1]));
+    if (!g) return json(res, 404, { error: "group not found" });
+    if (method === "POST") {
+      const b = await readBody(req);
+      if (b.bot_id && !g.bot_ids.includes(b.bot_id)) g.bot_ids.push(b.bot_id);
+      return json(res, 200, { ok: true });
+    }
+    if (method === "DELETE" && gmMatch[2]) {
+      g.bot_ids = g.bot_ids.filter((id) => id !== decodeURIComponent(gmMatch[2]));
+      return json(res, 200, { ok: true });
+    }
+  }
+  const gmsgMatch = p.match(/^\/groups\/([^/]+)\/messages$/);
+  if (gmsgMatch && method === "POST") {
+    const g = groups.find((x) => x.id === decodeURIComponent(gmsgMatch[1]));
+    if (!g) return json(res, 404, { error: "group not found" });
+    const b = await readBody(req);
+    const text = String(b.text || "").trim();
+    const um = { id: chatMsgSeq++, chat_id: g.id, role: "user", author: "operator", text, refs: { runs: b.run_ids || [], attachments: b.attachments || [] }, created_at: now() };
+    chatMessages[g.id].push(um);
+    publishChatEvent(g.id, { type: "chat_message", message: um });
+    g.last_activity_at = now();
+    const targets = g.bot_ids.slice(0, 2).map((id) => findBotByRef(id)).filter(Boolean);
+    targets.forEach((bot, idx) => {
+      setTimeout(() => {
+        const rm = { id: chatMsgSeq++, chat_id: g.id, bot_id: bot.id, role: "assistant", author: "bot", text: `【${bot.title}】收到群消息：${text.slice(0, 60)}\n- 已查看群上下文与引用任务\n- 准备协同推进`, created_at: now() };
+        chatMessages[g.id].push(rm);
+        publishChatEvent(g.id, { type: "chat_message", message: rm, bot_id: bot.id });
+      }, 600 + idx * 900);
+    });
+    return json(res, 202, { chat_id: g.id, turn_id: "gt_" + Date.now(), status: "accepted" });
+  }
+  if (p === "/chat/uploads" && method === "POST") {
+    // Minimal mock response for local verification (real multipart parsing tested against Go server separately)
+    return json(res, 200, { items: [{ name: "sample.txt", mime: "text/plain", size: 42, url: "/api/uploads/sample.txt", is_image: false, text: "demo" }] });
+  }
   if (p === "/items" && method === "GET") {
     const st = q.get("status") || "";
     const botId = String(q.get("bot_id") || "").trim();

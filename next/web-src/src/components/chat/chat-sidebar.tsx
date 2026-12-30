@@ -2,61 +2,59 @@
 
 import * as React from "react";
 
-import { HomeIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, XIcon } from "lucide-react";
+import { PlusIcon, SearchIcon, UsersIcon, XIcon } from "lucide-react";
 
-import { botAvatarClass, botAvatarEmoji, botRoleIcon } from "@/components/chat/bot-meta";
+import { botAvatarClass, botAvatarEmoji } from "@/components/chat/bot-meta";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
-import type { BotInfo, ChatInfo } from "@/lib/types";
+import type { BotInfo, GroupChatView } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-export interface BotLastActivity {
-  text: string;
-  at: string;
-}
 
 export function ChatSidebarPanel({
   bots,
-  selectedBotId,
-  activeChatId,
+  groups,
+  activeKind,
+  activeBotId,
+  activeGroupId,
   busyBotIds,
-  lastActivityByBot,
   onSelectBot,
-  onNewBot,
-  botChatsById,
-  onSelectChat,
-  onNewChat,
+  onSelectGroup,
+  onOpenGroupDialog,
 }: {
   bots: BotInfo[];
-  selectedBotId: string | null;
-  activeChatId: string | null;
+  groups: GroupChatView[];
+  activeKind: "bot" | "group";
+  activeBotId: string | null;
+  activeGroupId: string | null;
   busyBotIds: Set<string>;
-  lastActivityByBot: Record<string, BotLastActivity>;
   onSelectBot: (bot: BotInfo) => void;
-  onNewBot: () => void;
-  botChatsById: Record<string, ChatInfo[]>;
-  onSelectChat: (bot: BotInfo, chatId: string) => void;
-  onNewChat: () => void;
+  onSelectGroup: (group: GroupChatView) => void;
+  onOpenGroupDialog: () => void;
 }) {
   const [filter, setFilter] = React.useState("");
+  const botById = React.useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
-  const filteredBots = React.useMemo(() => {
+  const sortedBots = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const sorted = [...bots].sort((a, b) => {
+    const list = [...bots].sort((a, b) => {
       if (a.is_chief !== b.is_chief) return a.is_chief ? -1 : 1;
-      const ta = Date.parse(lastActivityByBot[a.id]?.at ?? a.updated_at) || 0;
-      const tb = Date.parse(lastActivityByBot[b.id]?.at ?? b.updated_at) || 0;
-      return tb - ta;
+      return Date.parse(b.updated_at) - Date.parse(a.updated_at);
     });
-    if (!q) return sorted;
-    return sorted.filter(
+    if (!q) return list;
+    return list.filter(
       (b) =>
         b.title.toLowerCase().includes(q) ||
         b.name.toLowerCase().includes(q) ||
-        (lastActivityByBot[b.id]?.text ?? b.last_summary ?? "").toLowerCase().includes(q),
+        (b.last_summary ?? "").toLowerCase().includes(q),
     );
-  }, [bots, filter, lastActivityByBot]);
+  }, [bots, filter]);
+
+  const filteredGroups = React.useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return groups;
+    return groups.filter((g) => g.title.toLowerCase().includes(q) || (g.last_text ?? "").toLowerCase().includes(q));
+  }, [groups, filter]);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -66,13 +64,13 @@ export function ChatSidebarPanel({
           <Input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder={t("Search bots or messages")}
+            placeholder={t("搜索 Bot 或群聊")}
             className="bg-muted/40 focus-visible:bg-background h-8 rounded-lg border-transparent pr-7 pl-8 text-xs shadow-none"
           />
           {filter && (
             <button
               type="button"
-              aria-label={t("Clear search")}
+              aria-label={t("清除搜索")}
               onClick={() => setFilter("")}
               className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2"
             >
@@ -82,172 +80,128 @@ export function ChatSidebarPanel({
         </div>
       </div>
 
-      <div className="flex items-center justify-between px-3.5 pt-1 pb-1.5">
-        <span className="text-muted-foreground text-xs font-medium">{t("Bots")}</span>
-        <div className="flex items-center gap-0.5">
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t("New conversation")}
-            title={t("New conversation")}
-            onClick={onNewChat}
-            disabled={!selectedBotId}
-          >
-            <MessageSquarePlusIcon className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t("New Bot")}
-            title={t("New Bot")}
-            onClick={onNewBot}
-          >
-            <PlusIcon className="size-3.5" />
-          </Button>
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-3">
-        {filteredBots.length === 0 && (
-          <p className="text-muted-foreground px-3 py-8 text-center text-xs">
-            {filter ? t("No matching bots") : t("No bots yet")}
-          </p>
-        )}
-        {filteredBots.map((bot) => {
-          const botActive = bot.id === selectedBotId;
-          const thinking = bot.enabled && (bot.state === "thinking" || busyBotIds.has(bot.id));
-          const activity = lastActivityByBot[bot.id];
-          const preview = activity?.text || bot.last_summary || bot.last_error || roleSummaryText(bot.role_template);
-          const activityTime = activity?.at || bot.updated_at;
-          const extraChats = (botChatsById[bot.id] ?? [])
-            .filter((c) => c.id !== bot.home_chat_id && c.kind !== "home" && !c.closed_at)
-            .sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at))
-            .slice(0, botActive ? 5 : 1);
-
-          return (
-            <div key={bot.id} className="min-w-0">
-              <button
-                type="button"
-                data-bot-name={bot.name}
-                onClick={() => onSelectBot(bot)}
-                className={cn(
-                  "focus-visible:outline-ring flex w-full min-w-0 items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors focus-visible:outline-2",
-                  botActive ? "bg-accent/70 text-accent-foreground" : "hover:bg-muted/50 text-foreground/90",
-                  !bot.enabled && "opacity-60",
-                )}
-              >
-                <div
-                  className={cn(
-                    "relative flex size-10 shrink-0 items-center justify-center rounded-full text-xl",
-                    botAvatarClass(bot.role_template),
-                  )}
-                >
-                  <span aria-hidden="true">{botAvatarEmoji(bot.role_template)}</span>
-                  {thinking && (
-                    <span className="ring-background absolute -right-0.5 -bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2" />
-                  )}
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="truncate text-sm font-semibold">{bot.title}</span>
-                    <span className="text-muted-foreground shrink-0 text-[11px]">
-                      {formatChatRelativeTime(activityTime)}
-                    </span>
-                  </div>
-                  <div className="text-muted-foreground mt-0.5 line-clamp-1 text-xs leading-snug">
-                    {thinking ? t("Thinking…") : preview}
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5">
-                    {bot.active_runs > 0 && (
-                      <span className="bg-primary/10 text-primary rounded px-1.5 py-0.25 text-[10px] font-medium">
-                        {t("{count} active tasks", { count: bot.active_runs })}
-                      </span>
-                    )}
-                    {!bot.enabled && (
-                      <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.25 text-[10px]">
-                        {t("Paused")}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </button>
-
-              <div className="mt-0.5 ml-6 space-y-0.5 pl-2.5">
-                <button
-                  type="button"
-                  onClick={() => onSelectBot(bot)}
-                  className={cn(
-                    "flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                    botActive && activeChatId && activeChatId === bot.home_chat_id
-                      ? "bg-muted text-foreground font-medium"
-                      : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
-                  )}
-                >
-                  <HomeIcon className="size-3 shrink-0 opacity-75" />
-                  <span className="truncate">{t("Home Chat")}</span>
-                </button>
-                {extraChats.map((c) => (
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2 pb-3">
+        <div>
+          <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
+            <span className="text-muted-foreground text-xs font-medium">{t("群聊")}</span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("新建群聊")}
+              title={t("新建群聊 / 拉 Bot 进群")}
+              onClick={onOpenGroupDialog}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+          </div>
+          {filteredGroups.length === 0 ? (
+            <button
+              type="button"
+              onClick={onOpenGroupDialog}
+              className="text-muted-foreground hover:text-foreground hover:bg-muted/40 mx-1 flex w-[calc(100%-0.5rem)] items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-2.5 text-xs transition-colors"
+            >
+              <UsersIcon className="size-3.5" />
+              {t("新建群聊，拉 Bot 一起干活")}
+            </button>
+          ) : (
+            <div className="space-y-0.5">
+              {filteredGroups.map((g) => {
+                const active = activeKind === "group" && activeGroupId === g.id;
+                const memberBots = g.bot_ids
+                  .map((id) => botById.get(id))
+                  .filter((b): b is BotInfo => Boolean(b))
+                  .slice(0, 3);
+                return (
                   <button
-                    key={c.id}
+                    key={g.id}
                     type="button"
-                    onClick={() => onSelectChat(bot, c.id)}
+                    onClick={() => onSelectGroup(g)}
                     className={cn(
-                      "flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                      botActive && activeChatId === c.id
-                        ? "bg-muted text-foreground font-medium"
-                        : "text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                      "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors",
+                      active ? "bg-accent/80" : "hover:bg-muted/50",
                     )}
                   >
-                    <span className="size-3 shrink-0 text-center opacity-70">#</span>
-                    <span className="truncate">{c.title}</span>
-                    {c.id === activeChatId && botActive && <BotRoleIconInline roleTemplate={bot.role_template} />}
+                    <div className="flex -space-x-2.5 pl-0.5">
+                      {memberBots.length > 0 ? (
+                        memberBots.map((mb) => (
+                          <span
+                            key={mb.id}
+                            className={cn(
+                              "ring-background flex size-6 items-center justify-center rounded-full text-xs ring-2",
+                              botAvatarClass(mb.role_template),
+                            )}
+                          >
+                            {botAvatarEmoji(mb.role_template)}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="bg-muted flex size-7 items-center justify-center rounded-full">
+                          <UsersIcon className="size-3.5" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium">{g.title}</div>
+                      <div className="text-muted-foreground truncate text-[11px]">
+                        {g.last_text || t("{count} 名成员", { count: g.bot_ids.length })}
+                      </div>
+                    </div>
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
-          );
-        })}
+          )}
+        </div>
+
+        <div>
+          <div className="px-2.5 pt-1 pb-1.5">
+            <span className="text-muted-foreground text-xs font-medium">Bots</span>
+          </div>
+          <div className="space-y-0.5">
+            {sortedBots.map((bot) => {
+              const active = activeKind === "bot" && activeBotId === bot.id;
+              const thinking = bot.enabled && (bot.state === "thinking" || busyBotIds.has(bot.id));
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  data-bot-name={bot.name}
+                  onClick={() => onSelectBot(bot)}
+                  className={cn(
+                    "flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors",
+                    active ? "bg-accent/80" : "hover:bg-muted/50",
+                    !bot.enabled && "opacity-55",
+                  )}
+                >
+                  <div
+                    className={cn(
+                      "relative flex size-9 shrink-0 items-center justify-center rounded-full text-lg",
+                      botAvatarClass(bot.role_template),
+                    )}
+                  >
+                    {botAvatarEmoji(bot.role_template)}
+                    {thinking && (
+                      <span className="ring-background absolute -right-0.5 -bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold">{bot.title}</div>
+                    <div className="text-muted-foreground mt-0.5 line-clamp-1 text-[11px]">
+                      {thinking ? t("思考中…") : bot.last_summary || t("给我布置目标即可开始")}
+                    </div>
+                  </div>
+                  {bot.active_runs > 0 && (
+                    <span className="bg-primary/10 text-primary shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium">
+                      {bot.active_runs}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );
-}
-
-function roleSummaryText(roleTemplate: string): string {
-  switch (roleTemplate) {
-    case "chief":
-      return t("Give me a target or goal and I will coordinate specialist bots to get it done.");
-    case "recon":
-      return t("I map attack surfaces, subdomains, ports and fingerprints.");
-    case "vuln":
-      return t("I verify vulnerabilities with PoCs and collect evidence.");
-    case "intel":
-      return t("I research OSINT, threat intel and exposed credentials.");
-    case "report":
-      return t("I summarize verified findings into structured reports.");
-    default:
-      return t("Send a message to start a conversation.");
-  }
-}
-
-function BotRoleIconInline({ roleTemplate }: { roleTemplate: string }) {
-  const Icon = botRoleIcon(roleTemplate);
-  return <Icon className="text-muted-foreground ml-auto size-3 shrink-0" aria-hidden="true" />;
-}
-
-function formatChatRelativeTime(iso: string): string {
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return t("{count} sec ago", { count: Math.max(1, diffSec) });
-  const min = Math.floor(diffSec / 60);
-  if (min < 60) return t("{count} min ago", { count: min });
-  const hour = Math.floor(min / 60);
-  if (hour < 24) return t("{count} hour ago", { count: hour });
-  const day = Math.floor(hour / 24);
-  if (day < 7) return t("{count} day ago", { count: day });
-  const dt = new Date(ts);
-  return `${dt.getMonth() + 1}/${dt.getDate()}`;
 }

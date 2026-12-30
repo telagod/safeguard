@@ -127,10 +127,7 @@ func (s *Server) handleBotSendMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "bot not found")
 		return
 	}
-	var body struct {
-		Text   string `json:"text"`
-		ChatID string `json:"chat_id"`
-	}
+	var body richMessageBody
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, 400, "invalid json")
 		return
@@ -144,7 +141,7 @@ func (s *Server) handleBotSendMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		chatID = hc.ID
 	}
-	cid, turnID, err := s.Agents.SendBotMessage(r.Context(), chatID, b.ID, body.Text)
+	cid, turnID, err := s.Agents.SendRichBotMessage(r.Context(), chatID, b.ID, body.Text, body.RunIDs, body.Attachments)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

@@ -19,15 +19,15 @@ import (
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"github.com/telagod/safeguard/next/audit"
 	"github.com/telagod/safeguard/next/egressctl"
+	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/intel"
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
-	"github.com/telagod/safeguard/next/findings"
-	"github.com/telagod/safeguard/next/platformtools"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/notify"
+	"github.com/telagod/safeguard/next/platformtools"
 	"github.com/telagod/safeguard/next/settings"
 	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/usage"
@@ -1043,14 +1043,14 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	}
 	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
 	orchCfg := orch.Config{
-		ExtraHelpers:       map[string]string{"orch-platform": orchPlatformHelper},
-		ExtraPromptTail:    polTail + "\n\n" + platformPromptTail,
-		WorkDir:            workDir,
-		Provider:           provider,
-		Model:              modelName,
-		Backend:            backend,
-		MaxRounds:          maxRounds,
-		MaxDuration:        maxDur,
+		ExtraHelpers:    map[string]string{"orch-platform": orchPlatformHelper},
+		ExtraPromptTail: polTail + "\n\n" + platformPromptTail,
+		WorkDir:         workDir,
+		Provider:        provider,
+		Model:           modelName,
+		Backend:         backend,
+		MaxRounds:       maxRounds,
+		MaxDuration:     maxDur,
 		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
 		ForkMaxConcurrent:  0,
 		ForkMaxRounds:      0,
@@ -1090,24 +1090,24 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 			cat, sev := pol.Classify(kind, v.VulnClass, "", v.Plain, v.Severity)
 			title := shortFindingTitle(v.Plain, v.VulnClass)
 			_ = m.store.UpsertLoot(context.Background(), &store.Loot{
-				RunID:         r.ID,
-				DedupKey:      v.Key,
-				Kind:          kind,
-				Target:        v.Target,
-				VulnClass:     v.VulnClass,
-				Title:         title,
-				Category:      cat,
-				Severity:      sev,
+				RunID:          r.ID,
+				DedupKey:       v.Key,
+				Kind:           kind,
+				Target:         v.Target,
+				VulnClass:      v.VulnClass,
+				Title:          title,
+				Category:       cat,
+				Severity:       sev,
 				SeveritySource: "auto",
-				Plain:         v.Plain,
-				Fix:           v.Fix,
-				Evidence:      v.PoCEvidence,
-				Verdict:       string(v.Status),
-				Qualification: qual,
-				SpendUSD:      v.SpendUSD,
-				SpendKnown:    v.SpendKnown,
-				Reason:        v.Reason,
-				Occurrences:   v.Occurrences,
+				Plain:          v.Plain,
+				Fix:            v.Fix,
+				Evidence:       v.PoCEvidence,
+				Verdict:        string(v.Status),
+				Qualification:  qual,
+				SpendUSD:       v.SpendUSD,
+				SpendKnown:     v.SpendKnown,
+				Reason:         v.Reason,
+				Occurrences:    v.Occurrences,
 			})
 			if v.Status == orch.VerdictVerified {
 				platformtools.New(m.store).RecordLootAsset(context.Background(), &store.Loot{RunID: r.ID, Target: v.Target, Plain: v.Plain, VulnClass: v.VulnClass, Category: cat})
@@ -1343,7 +1343,9 @@ func (m *Manager) SaveRetryPolicy(ctx context.Context, p models.RetryPolicy) err
 
 func (m *Manager) startIntelBroker(ctx context.Context, r *store.Run) func(*orch.Config) {
 	return func(cfg *orch.Config) {
-		if cfg.ExtraHelpers == nil { cfg.ExtraHelpers = map[string]string{} }
+		if cfg.ExtraHelpers == nil {
+			cfg.ExtraHelpers = map[string]string{}
+		}
 		cfg.ExtraHelpers["orch-intel"] = orchIntelHelper
 		cfg.ExtraPromptTail = strings.TrimSpace(cfg.ExtraPromptTail + "\n\n" + intelPromptTail)
 		if m.cfg.WorkspaceRoot == "" {
@@ -1591,3 +1593,6 @@ func shortFindingTitle(plain, vulnClass string) string {
 
 // SkillsDir returns the configured skills library directory.
 func (m *Manager) SkillsDir() string { return m.cfg.SkillsDir }
+
+// DataDir returns the host data directory root.
+func (m *Manager) DataDir() string { return m.cfg.DataDir }

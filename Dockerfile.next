@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -o /out/safeguard-next ./cmd/safeguard-next
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN apk add --no-cache ca-certificates curl tzdata
+RUN apk add --no-cache ca-certificates curl tzdata tesseract-ocr tesseract-ocr-data-chi_sim tesseract-ocr-data-eng
 # Runs as root so it can chown host run leaf directories to root:10001 (mode 02770)
 # required by strict safeguard-runner Landlock checks. It never mounts docker.sock.
 USER 0:0
