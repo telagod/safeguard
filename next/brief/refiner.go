@@ -98,8 +98,9 @@ func (r *Refiner) refineAsync(runID, key, h, objective, target string, refineFn 
 		card.TargetHint = FromText(objective, target).TargetHint
 	}
 	_ = mergeSlicesFromFallback(&card, FromText(objective, target))
-	b, _ := json.Marshal(cachedBrief{Hash: h, Card: card, Model: model, FromLLM: true, At: time.Now().UTC()})
-	_ = r.cache.SetSetting(context.Background(), key, b, "")
+	// NOTE: store.SetSetting marshals its `value` argument itself; pass the struct directly
+	// (passing []byte here double-encodes into a base64 JSON string and breaks unmarshaling).
+	_ = r.cache.SetSetting(context.Background(), key, cachedBrief{Hash: h, Card: card, Model: model, FromLLM: true, At: time.Now().UTC()}, "")
 }
 
 func mergeSlicesFromFallback(c *Card, base Card) error {
