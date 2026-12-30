@@ -462,7 +462,9 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	if in.MaxDurationSec == 0 && st.Defaults.MaxDurationSec > 0 {
 		in.MaxDurationSec = st.Defaults.MaxDurationSec
 	}
-	allowPub := false
+	// Default to open public internet egress so Bots/workers can autonomously choose and pursue targets.
+	// Baseline private/loopback/link-local/cloud-metadata IP protections in sandbox remain always enforced.
+	allowPub := true
 	if in.AllowPublicEgress != nil {
 		allowPub = *in.AllowPublicEgress
 	}
@@ -1042,7 +1044,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
 	orchCfg := orch.Config{
 		ExtraHelpers:    map[string]string{"orch-platform": orchPlatformHelper},
-		ExtraPromptTail: polTail + "\n\n" + platformPromptTail,
+		ExtraPromptTail: polTail + "\n\n" + platformPromptTail + "\n\n" + workerAutonomyPromptTail,
 		WorkDir:         workDir,
 		Provider:        provider,
 		Model:           modelName,
@@ -1597,3 +1599,9 @@ func (m *Manager) SkillsDir() string { return m.cfg.SkillsDir }
 
 // DataDir returns the host data directory root.
 func (m *Manager) DataDir() string { return m.cfg.DataDir }
+
+const workerAutonomyPromptTail = `## 自主目标决策纪律（worker autonomy）
+- 如果任务目标或主题是宽泛的方向（例如某个技术栈、某类资产主题、某个行业面），你不是只能被动等待一个精确域名：你有权、也有责任自己通过公开检索（orch-intel web_search / Shodan、GitHub/公开代码托管、Shodan 测绘、证书透明度日志 crt.sh 等）去发现、枚举并确定具体的目标域名、IP、Bucket、APK 包名或代码仓库。
+- 你所在的沙箱默认已允许访问公网（AllowPublicEgress=true），network scope 只是默认白名单而非「禁止探索其它公网目标」的限制；内网/回环/云元数据地址由平台硬性保护无需尝试。
+- 持续开拓与换路：一条路径已确认死路或被明确证伪时，总结排除原因并立即切换到其它假设或目标面，不要对同一个公开站点反复翻页/重复请求空转；发现已验证的真实可利用战果及时 CLAIM，发现新资产随时用 orch-platform record_assets 入库。
+- 不要因为「没有主人指定具体域名」就停下来不干活。`

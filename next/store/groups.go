@@ -58,6 +58,8 @@ func (s *Store) migrateGroupChats(ctx context.Context) error {
 		)`)
 	// Close legacy non-home topic chats so each Bot has only one default conversation.
 	_, _ = s.pool.Exec(ctx, `UPDATE v2_chats SET closed_at = now() WHERE kind = 'chat' AND closed_at IS NULL`)
+	// Upgrade unmodified legacy template souls to autonomy-enabled templates.
+	s.refreshLegacyTemplateSouls(ctx)
 	// Orphan home chat without any bot (legacy EnsureHomeChat placeholder): close it so it never appears as a separate conversation.
 	_, _ = s.pool.Exec(ctx, `UPDATE v2_chats SET closed_at = now() WHERE kind = 'home' AND bot_id = '' AND closed_at IS NULL`)
 	return nil
@@ -199,3 +201,49 @@ func (s *Store) IsGroupChat(ctx context.Context, chatID string) (*Chat, error) {
 }
 
 var _ = pgx.ErrNoRows
+
+// refreshLegacyTemplateSouls updates Bot soul prompts that still carry known legacy
+// template marker phrases (leaving operator-customized souls untouched).
+func (s *Store) refreshLegacyTemplateSouls(ctx context.Context) {
+	legacyMarkers := map[string][]string{
+		"chief":  {"理解主人意图：能直接回答的问题直接用只读工具查事实回答；需要执行的任务先登记目标 Item"},
+		"recon":  {"收到 Item 或 handoff 后，规划侦察任务并用 launch_run 在 strict runner 沙箱内执行。"},
+		"vuln":   {"收到 handoff 或 Item 后，用 launch_run 启动验证任务"},
+		"intel":  {"除非主人明确在对话里确认，不触发外部凭据验证外呼。"},
+		"report": {"汇总已确认战果与证据，生成结构化中文报告"},
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, role_template, soul FROM v2_bots`)
+	if err != nil {
+		return
+	}
+	type item struct{ id, role, soul string }
+	var list []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.role, &it.soul); err == nil {
+			list = append(list, it)
+		}
+	}
+	rows.Close()
+	for _, it := range list {
+		t, ok := BotTemplateByName(it.role)
+		if !ok {
+			continue
+		}
+		markers, has := legacyMarkers[it.role]
+		if !has {
+			continue
+		}
+		matched := false
+		for _, m := range markers {
+			if strings.Contains(it.soul, m) {
+				matched = true
+				break
+			}
+		}
+		// For recon/vuln ensure they don't already have the new autonomy line
+		if matched && !strings.Contains(it.soul, "自主开拓：") && !strings.Contains(it.soul, "自主验证：") && !strings.Contains(it.soul, "自主选题、自己发现目标") {
+			_, _ = s.pool.Exec(ctx, `UPDATE v2_bots SET soul=$1, updated_at=now() WHERE id=$2`, t.Soul, it.id)
+		}
+	}
+}
