@@ -143,7 +143,7 @@ func scanBot(row pgx.Row) (*Bot, error) {
 	if err := row.Scan(&b.ID, &b.Name, &b.Title, &b.RoleTemplate, &b.Soul, &b.ModelProfileID, &b.IsChief, &b.Enabled, &b.Autonomy,
 		&b.MaxConcurrentRuns, &b.PublicLaunchRequiresApproval,
 		&b.State, &b.LastSummary, &b.LastError, &b.TurnsTotal, &b.HomeChatID, &b.CreatedBy, &b.CreatedAt, &b.UpdatedAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, err
@@ -188,7 +188,10 @@ func (s *Store) CreateBot(ctx context.Context, b *Bot) error {
 
 // GetBot accepts bot ID, name or title.
 func (s *Store) GetBot(ctx context.Context, ref string) (*Bot, error) {
-	b, err := scanBot(s.pool.QueryRow(ctx, `SELECT `+botCols+` FROM v2_bots WHERE id=$1 OR name=$1 LIMIT 1`, ref))
+	b, err := scanBot(s.pool.QueryRow(ctx, `SELECT `+botCols+` FROM v2_bots WHERE id=$1`, ref))
+	if errors.Is(err, ErrNotFound) {
+		b, err = scanBot(s.pool.QueryRow(ctx, `SELECT `+botCols+` FROM v2_bots WHERE name=$1`, ref))
+	}
 	if err == nil {
 		return b, nil
 	}
@@ -417,7 +420,7 @@ func (s *Store) GetBotMailByID(ctx context.Context, id int64) (*BotMail, error) 
 	err := s.pool.QueryRow(ctx, `SELECT id, from_bot, to_bot, kind, item_id, body, refs, hops, requires_action, status, created_at, done_at
         FROM v2_bot_messages WHERE id=$1`, id).Scan(&m.ID, &m.FromBot, &m.ToBot, &m.Kind, &m.ItemID, &m.Body, &rb, &m.Hops, &m.RequiresAction, &m.Status, &m.CreatedAt, &m.DoneAt)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, err

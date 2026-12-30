@@ -411,3 +411,12 @@ func isAssistantAnyNode(bySeq map[int64]session.Event, nodes []int64, idx int) b
 	}
 	return bySeq[nodes[idx]].Type == session.EventAssistantMessage
 }
+
+// CompactSessionDeterministic compacts a session's surface down to keepTokens
+// using the local deterministic checkpoint builder (no LLM call, never blocks).
+func CompactSessionDeterministic(sess *session.Session, keepTokens int) (bool, error) {
+	if keepTokens < 2048 {
+		keepTokens = 2048
+	}
+	return compactSessionSurfaceWithUsage(context.Background(), nil, "", sess, keepTokens, nil)
+}

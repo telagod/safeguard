@@ -199,7 +199,7 @@ func (m *Monitor) sampleHost() {
 		if m.ema == 0 {
 			m.ema = s.CPUPercent
 		} else {
-			m.ema = 0.5*s.CPUPercent + 0.5*m.ema
+			m.ema = 0.2*s.CPUPercent + 0.8*m.ema
 		}
 		s.CPUEMA = m.ema
 	}
@@ -207,7 +207,7 @@ func (m *Monitor) sampleHost() {
 		if m.memEMA == 0 {
 			m.memEMA = s.MemPercent
 		} else {
-			m.memEMA = 0.5*s.MemPercent + 0.5*m.memEMA
+			m.memEMA = 0.2*s.MemPercent + 0.8*m.memEMA
 		}
 		s.MemEMA = m.memEMA
 	}

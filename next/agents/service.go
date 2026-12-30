@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/telagod/safeguard/kernel/llm"
+	"github.com/telagod/safeguard/kernel/orch"
 	"github.com/telagod/safeguard/kernel/session"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"github.com/telagod/safeguard/next/llmcfg"
@@ -115,6 +116,17 @@ func (s *Service) Start(ctx context.Context) error {
 					q := it.Question
 					q.Answer = "全自动策略已自动关闭（无需人工审批）：" + aerr.Error()
 					_, _ = s.st.UpdateItem(s.ctx, it.ID, store.ItemStatusDone, &q, q.Answer, nil, "auto-full-auto")
+				}
+			}
+		}
+	}
+	// Pre-compact oversized Bot session histories left over from 1M context-window
+	// settings using local deterministic checkpoints (no LLM call, sub-second).
+	for _, b := range bots {
+		if files, gerr := filepath.Glob(filepath.Join(s.cfg.DataDir, "agents", "bots", b.ID, "*.jsonl")); gerr == nil {
+			for _, fp := range files {
+				if shrinkOversizedBotSession(fp) {
+					fmt.Printf("[agents] pre-compacted oversized bot session %s\n", fp)
 				}
 			}
 		}
@@ -766,4 +778,34 @@ func (s *Service) SkillCatalogPrompt(ctx context.Context) string {
 		fmt.Fprintf(&b, "- %s [%s]: %s\n", it.Name, it.Group, desc)
 	}
 	return b.String()
+}
+
+func shrinkOversizedBotSession(path string) bool {
+	sess, err := session.Open(path)
+	if err != nil {
+		return false
+	}
+	defer sess.Close()
+	totalChars := 0
+	events := sess.Events()
+	bySeq := make(map[int64]session.Event, len(events))
+	for _, e := range events {
+		bySeq[e.Seq] = e
+	}
+	for _, seq := range sess.SurfaceNodes() {
+		if ev, ok := bySeq[seq]; ok {
+			var md session.MessageData
+			if json.Unmarshal(ev.Data, &md) == nil {
+				for _, b := range md.Message.Content {
+					totalChars += len(b.Text) + len(b.Content) + len(b.ArgumentsJSON)
+				}
+			}
+		}
+	}
+	estTokens := totalChars / 4
+	if estTokens <= 48_000 {
+		return false
+	}
+	ok, cerr := orch.CompactSessionDeterministic(sess, 16_000)
+	return cerr == nil && ok
 }

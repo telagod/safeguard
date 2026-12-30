@@ -572,6 +572,9 @@ type Manager struct {
 	store Store
 	box   *SecretBox
 	mu    sync.Mutex
+
+	llCache   []*Config
+	llCacheAt time.Time
 }
 
 // NewManager builds a Manager.
@@ -657,6 +660,9 @@ func (m *Manager) Create(ctx context.Context, in Input) (*Config, error) {
 	if err := m.store.InsertModel(ctx, c, enc, encHeaders); err != nil {
 		return nil, err
 	}
+	m.llCache = nil
+	m.llCacheAt = time.Time{}
+
 	if c.IsDefault {
 		if err := m.store.ClearDefaultModels(ctx, c.ID); err != nil {
 			return nil, err
@@ -750,7 +756,23 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 }
 
 // ListFull returns every config with decrypted keys and headers (server-side only).
+func cloneConfigs(in []*Config) []*Config {
+	out := make([]*Config, len(in))
+	for i, c := range in {
+		cp := *c
+		out[i] = &cp
+	}
+	return out
+}
+
 func (m *Manager) ListFull(ctx context.Context) ([]*Config, error) {
+	m.mu.Lock()
+	if len(m.llCache) > 0 && time.Since(m.llCacheAt) < 4*time.Second {
+		out := cloneConfigs(m.llCache)
+		m.mu.Unlock()
+		return out, nil
+	}
+	m.mu.Unlock()
 	list, err := m.store.ListModels(ctx)
 	if err != nil {
 		return nil, err
@@ -768,7 +790,11 @@ func (m *Manager) ListFull(ctx context.Context) ([]*Config, error) {
 		}
 		out = append(out, &cp)
 	}
-	return out, nil
+	m.mu.Lock()
+	m.llCache = out
+	m.llCacheAt = time.Now()
+	m.mu.Unlock()
+	return cloneConfigs(out), nil
 }
 
 // Resolve returns the full model config (decrypted APIKey and custom headers)
@@ -801,6 +827,8 @@ func (m *Manager) Resolve(ctx context.Context, id int64) (*Config, error) {
 			cp.CustomHeaders = h
 		}
 	}
+	m.llCache = nil
+	m.llCacheAt = time.Time{}
 	return &cp, nil
 }
 
@@ -811,7 +839,12 @@ func (m *Manager) SetDefault(ctx context.Context, id int64) error {
 	if err := m.store.ClearDefaultModels(ctx, id); err != nil {
 		return err
 	}
-	return m.store.SetDefaultModel(ctx, id)
+	err := m.store.SetDefaultModel(ctx, id)
+	if err == nil {
+		m.llCache = nil
+		m.llCacheAt = time.Time{}
+	}
+	return err
 }
 
 // Delete removes a model config. The active profile cannot be deleted (activate
@@ -826,5 +859,10 @@ func (m *Manager) Delete(ctx context.Context, id int64) error {
 	if c.IsDefault {
 		return errors.New("cannot delete the active profile; activate another profile first")
 	}
-	return m.store.DeleteModel(ctx, id)
+	err = m.store.DeleteModel(ctx, id)
+	if err == nil {
+		m.llCache = nil
+		m.llCacheAt = time.Time{}
+	}
+	return err
 }

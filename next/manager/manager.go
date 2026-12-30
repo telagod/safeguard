@@ -112,8 +112,9 @@ type Manager struct {
 	// subscribers per runID -> map of sub channels
 	subs map[string]map[chan *store.Event]struct{}
 
-	paused       bool
-	pausedReason string
+	paused          bool
+	pausedReason    string
+	pressureStrikes int
 
 	lifecycleMu  sync.RWMutex
 	lifecycleFns []func(LifecycleEvent)
@@ -215,8 +216,10 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 		m.audit = cfg.Audit
 	} else {
 		m.audit = audit.New(cfg.AuditRoot, st, func(e *store.EgressEvent) {
-			m.emitEvent(e.RunID, &store.Event{Kind: "egress", Text: fmt.Sprintf("%s %s:%d %s", e.Decision, e.Host, e.Port, e.ErrorCode),
-				Data: map[string]any{"host": e.Host, "port": e.Port, "decision": e.Decision, "status_code": e.StatusCode, "error_code": e.ErrorCode}})
+			if e.Decision != "allow" || e.ErrorCode != "" {
+				m.emitEvent(e.RunID, &store.Event{Kind: "egress", Text: fmt.Sprintf("%s %s:%d %s", e.Decision, e.Host, e.Port, e.ErrorCode),
+					Data: map[string]any{"host": e.Host, "port": e.Port, "decision": e.Decision, "status_code": e.StatusCode, "error_code": e.ErrorCode}})
+			}
 		})
 	}
 	m.usageSink = st
@@ -617,7 +620,7 @@ func (m *Manager) effectiveMaxConcurrent() int {
 
 // schedulerLoop admits queued runs while slots are free and pressure allows.
 func (m *Manager) schedulerLoop() {
-	t := time.NewTicker(time.Second)
+	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {
 		select {
@@ -647,7 +650,17 @@ func (m *Manager) scheduleOnce() {
 	if s.Autoscale.Mode == "pressure_aware" {
 		cpu, mem := m.monitor.HostPressure()
 		disk := m.monitor.HostDiskPercent()
-		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh) {
+		hardPressure := mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh)
+		cpuHigh := cpu >= float64(s.Autoscale.PressureCPUHigh)
+		if cpuHigh {
+			m.pressureStrikes++
+		} else {
+			m.pressureStrikes = 0
+		}
+		// CPU spikes (e.g. builds, container startup bursts) must not pause dispatch:
+		// require 4 consecutive pressure-aware checks (>=12s) above threshold, while
+		// memory/disk limits apply immediately.
+		if hardPressure || m.pressureStrikes >= 4 {
 			paused = true
 			reason = fmt.Sprintf("主机压力过高（CPU %.0f%% / 内存 %.0f%% / 磁盘 %.0f%%）", cpu, mem, disk)
 		}
@@ -1176,7 +1189,20 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 
 	// Scope + revision dynamic policy: scope stays FROZEN for fingerprint stability
 	// unless the user explicitly adds scope or deny rules (policy_revision changes).
+	var polMu sync.Mutex
+	var polCachedAt time.Time
+	var polRev int64
+	var polDom, polCid []string
+	var polAllow bool
+	var polDeny []prodsandbox.EgressDenyRule
 	dynPolicy := func(c context.Context) (int64, []string, []string, bool, []prodsandbox.EgressDenyRule, error) {
+		polMu.Lock()
+		if !polCachedAt.IsZero() && time.Since(polCachedAt) < 3*time.Second {
+			rev, dom, cid, ap, dn := polRev, polDom, polCid, polAllow, polDeny
+			polMu.Unlock()
+			return rev, dom, cid, ap, dn, nil
+		}
+		polMu.Unlock()
 		fresh, err := m.store.GetRun(c, r.ID)
 		if err != nil {
 			return 0, nil, nil, false, nil, err
@@ -1188,7 +1214,11 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		if rev <= 0 {
 			rev = 1
 		}
-		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, toProdDeny(mergeComplianceDenyRules(fresh.DenyRules)), nil
+		denyOut := toProdDeny(mergeComplianceDenyRules(fresh.DenyRules))
+		polMu.Lock()
+		polCachedAt, polRev, polDom, polCid, polAllow, polDeny = time.Now(), rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, denyOut
+		polMu.Unlock()
+		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, denyOut, nil
 	}
 
 	var backend *orch.Backend

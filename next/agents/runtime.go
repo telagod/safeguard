@@ -14,6 +14,7 @@ import (
 	kagent "github.com/telagod/safeguard/kernel/agent"
 	"github.com/telagod/safeguard/kernel/llm"
 	"github.com/telagod/safeguard/kernel/orch"
+	"github.com/telagod/safeguard/kernel/session"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"github.com/telagod/safeguard/next/compliance"
 	"github.com/telagod/safeguard/next/findings"
@@ -662,11 +663,15 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	turnCtx = withOriginChat(turnCtx, chatID)
 	promptCtx := llm.WithPurpose(turnCtx, purpose)
 
-	// Derive the compaction threshold from the model's context window (~75%),
-	// falling back to 150k for the 200k default; scale compaction count with the
-	// step budget so longer turns don't run out of compactions mid-turn.
+	// Cap Bot context tightly regardless of an over-optimistic configured window
+	// (e.g. context_window_k=1000): Bot turns only need recent scheduling state,
+	// and letting history reach 700k+ tokens wastes input tokens and triggers
+	// upstream 503 / transport timeouts.
 	windowTokens := rt.modelContextWindow(ctx, b)
 	compactBudget := windowTokens * 3 / 4
+	if compactBudget > 64_000 {
+		compactBudget = 64_000
+	}
 	if compactBudget < 32_000 {
 		compactBudget = 32_000
 	}
@@ -699,6 +704,14 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		PreStep: func(cctx context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
 			if maxSteps > 0 && sc.Step > maxSteps {
 				return kagent.PreStepDecision{Reject: true}
+			}
+			// Proactive compaction: Compact is otherwise only invoked by kagent on
+			// context-exceeded errors. Trim surface history at 48k estimated tokens
+			// down to ~16k kept tokens so Bot turns stay fast and cheap.
+			if estimateSessionTokens(sess) > 48_000 {
+				if ok, err := orch.CompactSessionDeterministic(sess, 16_000); err == nil && ok {
+					// keep step budget accounting intact; compact only replaced old surface
+				}
 			}
 			return kagent.PreStepDecision{}
 		},
@@ -1114,7 +1127,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "send_run_message",
+			Name:        "send_run_message",
 			Description: "Send a message from you (the managing Bot) to a running task agent. The task receives it on its next step and replies back to you via run_message wakeup. Use this for all task guidance, follow-up questions, assigning a specific CVE target/PoC direction, or wrapping up (mode=wrap_up).",
 			Parameters: objSchema(map[string]any{
 				"run_id":  strProp("target task run ID"),
@@ -1141,13 +1154,13 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "verify_in_sandbox",
+			Name:        "verify_in_sandbox",
 			Description: "Launch a dedicated interactive VERIFICATION worker inside the strict isolated Docker sandbox (uid 10001, isolated task network + egress proxy, same safety isolation as deep runs). Use this whenever you want to personally drive or test a specific interactive hypothesis (multi-step login/session flow, PoC interaction, credential check, specific service test) without doing requests from the host. The sandbox worker runs your verification instructions with full bash/tools and replies back to you via run_message / run_finished with full plaintext evidence.",
 			Parameters: objSchema(map[string]any{
-				"target":      strProp("target URL / host:port / domain to verify in sandbox"),
-				"instruction": strProp("concrete verification steps to perform in the sandbox, expected evidence, and any hypotheses to check (Chinese)"),
-				"credential":  strProp("optional plaintext credential/token/key to use in the verification (passed securely into sandbox objective for testing)"),
-				"base_url":    strProp("optional custom gateway/base URL"),
+				"target":        strProp("target URL / host:port / domain to verify in sandbox"),
+				"instruction":   strProp("concrete verification steps to perform in the sandbox, expected evidence, and any hypotheses to check (Chinese)"),
+				"credential":    strProp("optional plaintext credential/token/key to use in the verification (passed securely into sandbox objective for testing)"),
+				"base_url":      strProp("optional custom gateway/base URL"),
 				"scope_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional extra scope domains for this verification"},
 			}, "target", "instruction"),
 			Timeout: 20 * time.Second,
@@ -1189,14 +1202,14 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				return nonceEnvelope(map[string]any{
 					"ok": true, "run_id": run.ID, "status": run.Status, "mode": "isolated_sandbox_verification",
 					"isolation": "strict runner docker sandbox (uid=10001, non-root, isolated network + egress proxy)",
-					"note": "已在隔离 Docker 沙箱中创建验证 worker。它跑完验证后会通过 run_message / run_finished 把完整明文结果发回给你；你可以用 read_run_messages(run_id) 查收它的回执。等待期间不要自己去发 HTTP 探测。",
+					"note":      "已在隔离 Docker 沙箱中创建验证 worker。它跑完验证后会通过 run_message / run_finished 把完整明文结果发回给你；你可以用 read_run_messages(run_id) 查收它的回执。等待期间不要自己去发 HTTP 探测。",
 				}), nil
 			},
 		},
 		{
-			Name: "read_run_messages",
-			Description: "Read recent bidirectional messages between Bots and a task agent (instructions sent to the task and replies/questions back from the task), plus latest task summary and hypothesis counts.",
-			Parameters: objSchema(map[string]any{"run_id": strProp("task run ID"), "limit": intProp("max recent messages, default 30")}, "run_id"),
+			Name:            "read_run_messages",
+			Description:     "Read recent bidirectional messages between Bots and a task agent (instructions sent to the task and replies/questions back from the task), plus latest task summary and hypothesis counts.",
+			Parameters:      objSchema(map[string]any{"run_id": strProp("task run ID"), "limit": intProp("max recent messages, default 30")}, "run_id"),
 			ConcurrencySafe: true, Timeout: 15 * time.Second,
 			Execute: func(c context.Context, args json.RawMessage) (string, error) {
 				id := strings.TrimSpace(argString(args, "run_id"))
@@ -1765,7 +1778,6 @@ func (s *Service) AnswerItem(ctx context.Context, actor, ref, answer string, app
 	return updated, nil
 }
 
-
 func numFieldFromJSON(raw json.RawMessage, key string) int64 {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
@@ -1778,4 +1790,37 @@ func numFieldFromJSON(raw json.RawMessage, key string) int64 {
 		return v
 	}
 	return 0
+}
+
+// estimateSessionTokens estimates token count of active surface messages
+// (matches kernel/orch estEventTokens heuristic of ~4 bytes per token).
+func estimateSessionTokens(sess *session.Session) int {
+	events := sess.Events()
+	bySeq := make(map[int64]session.Event, len(events))
+	for _, e := range events {
+		bySeq[e.Seq] = e
+	}
+	total := 0
+	nodes := sess.SurfaceNodes()
+	for _, seq := range nodes {
+		ev, ok := bySeq[seq]
+		if !ok {
+			continue
+		}
+		var md session.MessageData
+		if json.Unmarshal(ev.Data, &md) != nil {
+			total += 64
+			continue
+		}
+		n := 0
+		for _, b := range md.Message.Content {
+			n += len(b.Text) + len(b.Content) + len(b.ArgumentsJSON)
+		}
+		if n < 32 {
+			total += 16
+		} else {
+			total += n / 4
+		}
+	}
+	return total
 }

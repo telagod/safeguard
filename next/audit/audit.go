@@ -19,7 +19,7 @@ import (
 
 // Sink persists parsed egress rows (implemented by *store.Store).
 type Sink interface {
-	InsertEgressEvent(ctx context.Context, e *store.EgressEvent) error
+	InsertEgressEvent(ctx context.Context, e *store.EgressEvent) (bool, error)
 }
 
 // OnEvent receives each newly inserted row (live SSE fan-out).
@@ -100,6 +100,14 @@ func (t *Tailer) StopAll() {
 
 func (t *Tailer) loop(ctx context.Context, tl *Tailed) {
 	defer close(tl.done)
+	// Start from the end of existing file so pre-existing rows are never replayed.
+	if st, err := os.Stat(tl.path); err == nil {
+		t.mu.Lock()
+		if t.offsets[tl.runID] == 0 {
+			t.offsets[tl.runID] = st.Size()
+		}
+		t.mu.Unlock()
+	}
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -177,12 +185,17 @@ func (t *Tailer) handleLine(ctx context.Context, runID, line string) {
 		Protocol: l.Protocol, Decision: l.Decision, Bytes: l.Bytes, UpstreamID: l.UpstreamID,
 		ErrorCode: l.ErrorCode, Attempts: l.Attempts, StatusCode: l.StatusCode,
 	}
+	inserted := true
 	if t.sink != nil {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		_ = t.sink.InsertEgressEvent(cctx, e)
+		ok, err := t.sink.InsertEgressEvent(cctx, e)
 		cancel()
+		if err != nil {
+			return
+		}
+		inserted = ok
 	}
-	if t.onEvent != nil {
+	if t.onEvent != nil && inserted {
 		t.onEvent(e)
 	}
 }

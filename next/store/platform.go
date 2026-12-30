@@ -310,13 +310,13 @@ func (s *Store) DeleteLLMHealth(ctx context.Context, profileID int64) error {
 // --- Egress events ---
 
 // InsertEgressEvent stores one parsed egress log row (deduplicated).
-func (s *Store) InsertEgressEvent(ctx context.Context, e *EgressEvent) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO v2_egress_events
+func (s *Store) InsertEgressEvent(ctx context.Context, e *EgressEvent) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `INSERT INTO v2_egress_events
         (run_id, ts, host, port, resolved_ip, protocol, decision, bytes, upstream_id, error_code, attempts, status_code)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
         ON CONFLICT (run_id, ts, host, port, decision, resolved_ip) DO NOTHING`,
 		e.RunID, e.TS, e.Host, e.Port, e.ResolvedIP, e.Protocol, e.Decision, e.Bytes, e.UpstreamID, e.ErrorCode, e.Attempts, e.StatusCode)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // ListEgressEvents returns egress rows for a run with id > afterID.

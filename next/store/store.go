@@ -115,8 +115,8 @@ type Loot struct {
 	Tags        []string `json:"tags,omitempty"`
 
 	// L0 plaintext fields (archived in DB permanently, never masked).
-	Secret         string `json:"secret,omitempty"`
-	PoCContent     string `json:"poc_content,omitempty"`
+	Secret          string `json:"secret,omitempty"`
+	PoCContent      string `json:"poc_content,omitempty"`
 	BaselineContent string `json:"baseline_content,omitempty"`
 
 	SecretEnc string `json:"-"`
@@ -398,6 +398,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS v2_events_run_idx ON v2_events(run_id, seq)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_created_idx ON v2_runs(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_status_idx ON v2_runs(status)`,
+		`CREATE INDEX IF NOT EXISTS v2_runs_active_status_idx ON v2_runs(status, created_at) WHERE status IN ('queued','running','interrupted')`,
 
 		// Platform settings (KV + encrypted secrets).
 		`CREATE TABLE IF NOT EXISTS v2_settings (
@@ -699,5 +700,12 @@ func (s *Store) migrateDepthUnlimited(ctx context.Context) error {
             '严禁记录明文密码/密钥。', '关键凭据允许记录明文到平台凭据库（只有平台自身模型渠道的 Key 不写进记忆）。'),
             '验证时对 private_key 等敏感密钥原文严格脱敏、绝不写入报告正文；避免高频刷接口。', '验证与汇报时对 owner 要求查看的凭据原文展示完整明文（打码只针对平台自身模型渠道 Key）；避免无意义高频刷接口，但对已验证的真实凭据要积极挖掘其权限面。')
         WHERE soul LIKE '%严禁记录明文密码/密钥%' OR soul LIKE '%严格脱敏、绝不写入报告正文%'`)
+	if err != nil {
+		return err
+	}
+	// Legacy Bot-created runs carried hard max_rounds=40..500 caps which caused
+	// premature max_rounds terminations. Unlock them (0 = unlimited) while keeping
+	// explicit short-lived sandbox verification runs (<=40 rounds) untouched.
+	_, err = s.pool.Exec(ctx, `UPDATE v2_runs SET max_rounds=0 WHERE origin <> 'verification' AND max_rounds BETWEEN 1 AND 999`)
 	return err
 }
