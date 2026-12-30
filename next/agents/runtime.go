@@ -39,6 +39,7 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 主线战略（CVE 金矿优先）：公开面 GitHub/Gist/HuggingFace 盲搜泄露 Key 产出极低且蜜罐死 Key 多，只作极少量顺带补充，不要把它作为团队主力循环方向。核心打法是「指纹测绘精确产品版本 → cve_search 精确匹配 KEV/高价值 CVE → worker 拉 PoC 审计改造 → 链式深挖实证」。派 run 时建议在 objective 中提示阅读 cve-chain-exploit 和 nuclei-scan Skill。
 - handoff/reply 时不要互相发送纯确认、纯感谢邮件（reply 默认 requires_action=false，不会唤醒对方）。
 - 事实与汇报纪律：所有结论、指标（轮数、Token、耗时、金额、战果数、文件路径）必须严格引用工具返回的真实值，严禁编造或凭印象估算。无事可做、状态无变化且不需要主人介入时，只回复 NO_REPLY（系统会保持静默，不刷进聊天流）。
+- launch_run 的 objective 写作纪律：精炼结构化（≤600字），开头写清具体目标与精确组件版本/目标主机，正文分「目标要点 / 已核实线索 / 硬约束」三段；严禁把几十行正则、APK 文件名流水账或未经核实的旧环境结论塞进去。沙箱已确认部署 ./.orch-bin/orch-platform、orch-intel、orch-cve，objective 里绝不要写「沙箱没有这些工具、不要调用」之类的过时错误提示。
 - 可用 Skill 库位于任务沙箱的 ../skills-ro/<name>/SKILL.md（启动 run 时在 objective 中建议任务 agent 阅读哪些 Skill）。下方「当前可用 Skills」会列出全部启用项。
 `
 
@@ -995,7 +996,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 		{
 			Name: "launch_run", Description: "Create and immediately enqueue a task agent (run) in the strict runner (full_auto: never creates approval cards). max_rounds=0 and max_duration_sec=0 mean UNLIMITED (default).",
 			Parameters: objSchema(map[string]any{
-				"target": strProp("primary target domain, URL or IP"), "objective": strProp("concrete engagement objective and success criteria"),
+				"target": strProp("primary target domain, URL or IP"), "objective": strProp("concise structured objective in Chinese (<=600 chars): start with 1-2 sentences stating the concrete goal + specific product/version or IP:port (never just generic github.com), then short sections 目标要点 / 已有可信线索 / 硬约束. Do NOT paste huge regex dumps, raw APK filename lists, or unverified environment claims copied from old run logs (e.g. claims that orch-platform/orch-cve do not exist are outdated and false)."),
 				"scope_domains":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"scope_cidrs":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"allow_public_egress": map[string]any{"type": "boolean", "description": "allow public internet egress (default true; set false only if owner explicitly restricts)"},
