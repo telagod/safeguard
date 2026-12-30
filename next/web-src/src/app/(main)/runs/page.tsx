@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { firstLinePreview } from "@/components/runs/brief-card";
 import { NewRunSheet } from "@/components/runs/new-run-sheet";
 import { AddScopeDialog, ExtendRunDialog } from "@/components/runs/run-action-dialogs";
 import { IconTip, PageHeader } from "@/components/shell/app-shell";
@@ -72,6 +73,44 @@ function statusFilterLabel(status: (typeof STATUS_FILTERS)[number]): string {
 
 function isTerminal(status: RunCard["status"]): boolean {
   return status === "done" || status === "stopped" || status === "error" || status === "interrupted";
+}
+
+function getRunHeadlinePreview(run: RunCard): string {
+  const headline = run.brief?.headline?.trim() || run.title?.trim();
+  if (headline) return headline;
+  if (run.objective?.trim()) return firstLinePreview(run.objective, 60);
+  return "";
+}
+
+function getRunSummaryPreview(run: RunCard): string {
+  if (run.summary.trim()) return firstLinePreview(run.summary, 100);
+  const headline = run.brief?.headline?.trim() || run.title?.trim();
+  if (headline) return headline;
+  if (run.objective?.trim()) return firstLinePreview(run.objective, 60);
+  if (run.error?.trim()) return firstLinePreview(run.error, 80);
+  return "";
+}
+
+function RunItemBadge({ run }: { run: RunCard }) {
+  const num = run.item_number;
+  if (typeof num === "number" && num > 0) {
+    const title = run.item_title?.trim();
+    return (
+      <Badge
+        variant="secondary"
+        className="max-w-[160px] truncate text-[10px]"
+        title={title ? `${t("Item #{num}", { num })} · ${title}` : undefined}
+      >
+        {t("Item #{num}", { num })}
+      </Badge>
+    );
+  }
+  if (!run.item_id) return null;
+  return (
+    <Badge variant="secondary" className="font-mono text-[10px]" title={run.item_id}>
+      {t("Item {id}", { id: run.item_id.slice(0, 8) })}
+    </Badge>
+  );
 }
 
 function RunDepthCell({ run }: { run: RunCard }) {
@@ -193,6 +232,9 @@ export default function RunsPage() {
         if (!q) return true;
         return (
           r.target.toLowerCase().includes(q) ||
+          (r.title ?? "").toLowerCase().includes(q) ||
+          (r.brief?.headline ?? "").toLowerCase().includes(q) ||
+          (r.item_title ?? "").toLowerCase().includes(q) ||
           (r.objective ?? "").toLowerCase().includes(q) ||
           (r.summary ?? "").toLowerCase().includes(q) ||
           (r.current_hypothesis ?? "").toLowerCase().includes(q) ||
@@ -471,100 +513,109 @@ export default function RunsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredRuns.map((run) => (
-                      <TableRow key={run.id} className="cursor-pointer" onClick={() => openDetail(run.id)}>
-                        <TableCell>
-                          <div className="flex flex-col items-start gap-1">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <StatusBadge
-                                domain="task"
-                                value={run.status}
-                                dot
-                                className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
-                              />
-                              {(run.origin || run.bot_id) && (
-                                <Badge variant="outline" className="text-[10px]">
-                                  {runOriginLabel(run)}
-                                </Badge>
+                    {filteredRuns.map((run) => {
+                      const headlinePreview = getRunHeadlinePreview(run);
+                      const summaryPreview = getRunSummaryPreview(run);
+                      return (
+                        <TableRow key={run.id} className="cursor-pointer" onClick={() => openDetail(run.id)}>
+                          <TableCell>
+                            <div className="flex flex-col items-start gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <StatusBadge
+                                  domain="task"
+                                  value={run.status}
+                                  dot
+                                  className={
+                                    run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined
+                                  }
+                                />
+                                {(run.origin || run.bot_id) && (
+                                  <Badge variant="outline" className="text-[10px]">
+                                    {runOriginLabel(run)}
+                                  </Badge>
+                                )}
+                              </div>
+                              {run.status === "queued" && run.queue_blocked_reason && (
+                                <span
+                                  className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
+                                  title={run.queue_blocked_reason}
+                                >
+                                  {run.queue_blocked_reason}
+                                </span>
+                              )}
+                              <RunItemBadge run={run} />
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="grid max-w-[260px] gap-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="max-w-[200px] truncate font-mono text-xs font-medium"
+                                  title={run.target}
+                                >
+                                  {run.target}
+                                </span>
+                                <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
+                                {run.is_cve_focused && (
+                                  <Badge
+                                    variant="outline"
+                                    className="border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                                  >
+                                    CVE
+                                  </Badge>
+                                )}
+                              </div>
+                              {headlinePreview && (
+                                <p className="text-muted-foreground truncate text-[11px]" title={headlinePreview}>
+                                  {headlinePreview}
+                                </p>
                               )}
                             </div>
-                            {run.status === "queued" && run.queue_blocked_reason && (
-                              <span
-                                className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
-                                title={run.queue_blocked_reason}
-                              >
-                                {run.queue_blocked_reason}
-                              </span>
-                            )}
-                            {run.item_id && (
-                              <Badge variant="secondary" className="font-mono text-[10px]">
-                                {run.item_id}
-                              </Badge>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <span className="max-w-[200px] truncate font-mono text-xs font-medium" title={run.target}>
-                              {run.target}
-                            </span>
-                            <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
-                            {run.is_cve_focused && (
+                          </TableCell>
+                          <TableCell>
+                            <RunDepthCell run={run} />
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {run.verified_count > 0 ? (
                               <Badge
                                 variant="outline"
-                                className="border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                                className="border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300"
                               >
-                                CVE
+                                {run.verified_count}
                               </Badge>
+                            ) : (
+                              <span className="text-muted-foreground font-mono text-xs tabular-nums">0</span>
                             )}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <RunDepthCell run={run} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {run.verified_count > 0 ? (
-                            <Badge
-                              variant="outline"
-                              className="border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300"
-                            >
-                              {run.verified_count}
-                            </Badge>
-                          ) : (
-                            <span className="text-muted-foreground font-mono text-xs tabular-nums">0</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="max-w-[260px]">
-                          <p
-                            className="text-muted-foreground truncate text-xs"
-                            title={run.summary || run.objective || run.error || ""}
-                          >
-                            {run.summary || run.objective || run.error || "—"}
-                          </p>
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {run.rounds}
-                          {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs tabular-nums">
-                          {formatTokens(run.tokens_used)}
-                        </TableCell>
-                        <TableCell className="text-xs">
-                          <div className="grid gap-0.5">
-                            <span
-                              className="font-mono whitespace-nowrap"
-                              title={formatShortDateTime(run.started_at ?? run.created_at)}
-                            >
-                              {formatRelativeTime(run.started_at ?? run.created_at)}
-                            </span>
-                            <span className="text-muted-foreground font-mono text-[11px]">
-                              {run.started_at ? formatRunElapsed(run.started_at, run.ended_at) : t("Waiting")}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">{renderActions(run)}</TableCell>
-                      </TableRow>
-                    ))}
+                          </TableCell>
+                          <TableCell className="max-w-[260px]">
+                            <p className="text-muted-foreground truncate text-xs" title={summaryPreview}>
+                              {summaryPreview || "—"}
+                            </p>
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {run.rounds}
+                            {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {formatTokens(run.tokens_used)}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div className="grid gap-0.5">
+                              <span
+                                className="font-mono whitespace-nowrap"
+                                title={formatShortDateTime(run.started_at ?? run.created_at)}
+                              >
+                                {formatRelativeTime(run.started_at ?? run.created_at)}
+                              </span>
+                              <span className="text-muted-foreground font-mono text-[11px]">
+                                {run.started_at ? formatRunElapsed(run.started_at, run.ended_at) : t("Waiting")}
+                              </span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right">{renderActions(run)}</TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -573,89 +624,92 @@ export default function RunsPage() {
 
           {/* Mobile card list */}
           <div className="grid min-w-0 grid-cols-1 gap-2.5 md:hidden">
-            {filteredRuns.map((run) => (
-              <Card
-                key={run.id}
-                size="sm"
-                className="min-w-0 cursor-pointer overflow-hidden"
-                onClick={() => openDetail(run.id)}
-              >
-                <CardContent className="grid gap-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge
-                          domain="task"
-                          value={run.status}
-                          dot
-                          className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
-                        />
-                        {(run.origin || run.bot_id) && (
-                          <Badge variant="outline" className="text-[10px]">
-                            {runOriginLabel(run)}
-                          </Badge>
+            {filteredRuns.map((run) => {
+              const cardTitle = run.title?.trim() || run.brief?.headline?.trim();
+              const summaryPreview = getRunSummaryPreview(run);
+              return (
+                <Card
+                  key={run.id}
+                  size="sm"
+                  className="min-w-0 cursor-pointer overflow-hidden"
+                  onClick={() => openDetail(run.id)}
+                >
+                  <CardContent className="grid gap-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge
+                            domain="task"
+                            value={run.status}
+                            dot
+                            className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+                          />
+                          {(run.origin || run.bot_id) && (
+                            <Badge variant="outline" className="text-[10px]">
+                              {runOriginLabel(run)}
+                            </Badge>
+                          )}
+                          <span className="text-muted-foreground font-mono text-xs">#{run.run_seq}</span>
+                          <RunItemBadge run={run} />
+                          {run.verified_count > 0 && (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
+                            >
+                              {t("{count} verified", { count: run.verified_count })}
+                            </Badge>
+                          )}
+                        </div>
+                        {run.status === "queued" && run.queue_blocked_reason && (
+                          <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                            {run.queue_blocked_reason}
+                          </p>
                         )}
-                        <span className="text-muted-foreground font-mono text-xs">#{run.run_seq}</span>
-                        {run.item_id && (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
-                            {run.item_id}
-                          </Badge>
-                        )}
-                        {run.verified_count > 0 && (
-                          <Badge
-                            variant="outline"
-                            className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
-                          >
-                            {t("{count} verified", { count: run.verified_count })}
-                          </Badge>
+                        <div className="flex items-center gap-1.5">
+                          <p className={cn("truncate text-sm font-medium", !cardTitle && "font-mono")}>
+                            {cardTitle || run.target}
+                          </p>
+                          {run.is_cve_focused && (
+                            <Badge
+                              variant="outline"
+                              className="shrink-0 border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                            >
+                              CVE
+                            </Badge>
+                          )}
+                        </div>
+                        {cardTitle && (
+                          <p className="text-muted-foreground truncate font-mono text-[11px]">{run.target}</p>
                         )}
                       </div>
-                      {run.status === "queued" && run.queue_blocked_reason && (
-                        <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
-                          {run.queue_blocked_reason}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-1.5">
-                        <p className="truncate font-mono text-sm font-medium">{run.target}</p>
-                        {run.is_cve_focused && (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
-                          >
-                            CVE
-                          </Badge>
-                        )}
-                      </div>
+                      {renderActions(run)}
                     </div>
-                    {renderActions(run)}
-                  </div>
-                  {((run.hyp_total ?? 0) > 0 || run.current_hypothesis || (run.expansion_cycle ?? 0) > 0) && (
-                    <RunDepthCell run={run} />
-                  )}
-                  {(run.summary || run.objective || run.error) && (
-                    <p className="text-muted-foreground line-clamp-2 text-xs">
-                      {run.summary || run.objective || run.error}
-                    </p>
-                  )}
-                  <div className="text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                    <span>
-                      {t("{count} rounds", { count: run.rounds })}
-                      {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatTokens(run.tokens_used)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{formatRelativeTime(run.started_at ?? run.created_at)}</span>
-                    {run.started_at && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span>{formatRunElapsed(run.started_at, run.ended_at)}</span>
-                      </>
+                    {((run.hyp_total ?? 0) > 0 || run.current_hypothesis || (run.expansion_cycle ?? 0) > 0) && (
+                      <RunDepthCell run={run} />
                     )}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                    {summaryPreview && summaryPreview !== cardTitle && (
+                      <p className="text-muted-foreground line-clamp-2 text-xs">{summaryPreview}</p>
+                    )}
+                    <div className="text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <span>
+                        {t("{count} rounds", { count: run.rounds })}
+                        {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatTokens(run.tokens_used)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatRelativeTime(run.started_at ?? run.created_at)}</span>
+                      {run.started_at && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatRunElapsed(run.started_at, run.ended_at)}</span>
+                        </>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
           </div>
         </>
       )}

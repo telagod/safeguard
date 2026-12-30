@@ -20,6 +20,7 @@ import type {
   BotInfo,
   BotMail,
   BotTemplate,
+  BriefCardData,
   ChatInfo,
   ChatMessage,
   CreateBotInput,
@@ -199,7 +200,14 @@ export const api = {
   runStats: (signal?: AbortSignal) => get<RunStats>("/runs/stats", signal),
   createRun: (input: CreateRunInput) => post<CreateRunResult>("/runs", input),
   run: (id: string, signal?: AbortSignal) =>
-    get<{ run: Run; verified: Loot[]; excluded: Loot[] }>(`/runs/${encodeURIComponent(id)}`, signal),
+    get<{
+      run: Run;
+      brief?: BriefCardData;
+      item_number?: number;
+      item_title?: string;
+      verified: Loot[];
+      excluded: Loot[];
+    }>(`/runs/${encodeURIComponent(id)}`, signal),
   runDepth: (id: string, signal?: AbortSignal) => get<RunDepth>(`/runs/${encodeURIComponent(id)}/depth`, signal),
   deleteRun: (id: string) => del<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}`),
   stopRun: (id: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/stop`),

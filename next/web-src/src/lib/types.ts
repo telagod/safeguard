@@ -169,15 +169,30 @@ export interface EgressRule {
   pattern: string;
 }
 
+export interface BriefCardData {
+  headline: string;
+  summary?: string;
+  target_hint?: string;
+  goals: string[];
+  known_facts: string[];
+  constraints: string[];
+  skills: string[];
+  raw: string;
+}
+
 export interface Run {
   id: string;
   run_seq: number;
   target: string;
+  title?: string;
   objective?: string;
+  brief?: BriefCardData;
   origin?: "operator" | "bot" | "supervisor" | string;
   origin_chat_id?: string;
   bot_id?: string;
   item_id?: string;
+  item_number?: number;
+  item_title?: string;
   scope_domains?: string[];
   scope_cidrs?: string[];
   allow_public_egress: boolean;

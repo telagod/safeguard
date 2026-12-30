@@ -12,14 +12,15 @@ import {
   CompassIcon,
   CpuIcon,
   GlobeIcon,
+  MoreHorizontalIcon,
   RefreshCwIcon,
   RotateCcwIcon,
-  SearchIcon,
   ShieldBanIcon,
   SquareIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { BriefCard, truncateText } from "@/components/runs/brief-card";
 import { DepthTab } from "@/components/runs/detail/depth-tab";
 import { EgressTab } from "@/components/runs/detail/egress-tab";
 import { LiveStreamTab } from "@/components/runs/detail/live-stream-tab";
@@ -35,13 +36,17 @@ import {
   ModelChainDialog,
   SteerRunDialog,
 } from "@/components/runs/run-action-dialogs";
-import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
-import { useWorkspace } from "@/components/shell/workspace-provider";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
@@ -60,7 +65,6 @@ import { cn } from "@/lib/utils";
 const DETAIL_TABS = ["overview", "depth", "stream", "loot", "egress", "usage", "report"] as const;
 
 export default function RunDetailPage() {
-  const { openPalette } = useWorkspace();
   const router = useRouter();
   const [runId] = useQueryState("id", "");
   const [tab, setTab] = useQueryState("tab", "depth", DETAIL_TABS);
@@ -83,6 +87,9 @@ export default function RunDetailPage() {
       ]);
       return {
         run: detail.run,
+        brief: detail.brief ?? detail.run.brief,
+        itemNumber: detail.run.item_number ?? detail.item_number,
+        itemTitle: detail.run.item_title ?? detail.item_title,
         verified: detail.verified ?? [],
         excluded: detail.excluded ?? [],
         queue,
@@ -100,12 +107,36 @@ export default function RunDetailPage() {
   );
 
   const run = detailSnap.value?.run;
+  const brief = detailSnap.value?.brief;
+  const itemNumber = detailSnap.value?.itemNumber;
+  const itemTitle = detailSnap.value?.itemTitle;
   const depth = depthSnap.value;
   const verified = detailSnap.value?.verified ?? [];
   const excluded = detailSnap.value?.excluded ?? [];
   const queue = detailSnap.value?.queue;
   const profiles = detailSnap.value?.profiles ?? [];
   const bots = detailSnap.value?.bots ?? [];
+
+  const rawTitle = run ? run.title?.trim() || brief?.headline?.trim() || run.target : "";
+  const displayTitle = rawTitle ? truncateText(rawTitle, 72) : "";
+  const hasItemNumber = typeof itemNumber === "number" && itemNumber > 0;
+  const trimmedItemTitle = itemTitle?.trim() ?? "";
+  const itemBadgeLabel = React.useMemo(() => {
+    if (!run) return null;
+    if (hasItemNumber) {
+      if (trimmedItemTitle) {
+        return t("Item #{num} · {title}", {
+          num: itemNumber,
+          title: truncateText(trimmedItemTitle, 20),
+        });
+      }
+      return t("Item #{num}", { num: itemNumber });
+    }
+    if (run.item_id) {
+      return t("Item {id}", { id: run.item_id.slice(0, 8) });
+    }
+    return null;
+  }, [run, hasItemNumber, itemNumber, trimmedItemTitle]);
 
   const runOriginLabel = React.useMemo(() => {
     if (!run || (!run.origin && !run.bot_id)) return null;
@@ -181,12 +212,14 @@ export default function RunDetailPage() {
           {run && (
             <>
               <span className="text-muted-foreground hidden sm:inline">/</span>
-              <span className="hidden truncate font-mono text-xs font-medium sm:inline">{run.target}</span>
+              <span className="hidden max-w-[280px] truncate text-xs font-medium sm:inline" title={rawTitle}>
+                {displayTitle}
+              </span>
               <span className="text-muted-foreground hidden font-mono text-xs sm:inline">#{run.run_seq}</span>
             </>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             type="button"
             variant="ghost"
@@ -202,11 +235,6 @@ export default function RunDetailPage() {
               className={cn("size-3.5", (detailSnap.refreshing || depthSnap.refreshing) && "animate-spin")}
             />
           </Button>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Command Palette")} onClick={openPalette}>
-            <SearchIcon className="size-4" />
-          </Button>
-          <LocaleSwitcher />
-          <ThemeToggleButton />
         </div>
       </header>
 
@@ -245,54 +273,74 @@ export default function RunDetailPage() {
           <div className="grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0">
             {/* Run header summary + actions */}
             <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-0 space-y-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <StatusBadge
                     domain="task"
                     value={run.status}
                     dot
                     className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
                   />
-                  <h1 className="truncate font-mono text-lg font-semibold tracking-tight sm:text-xl">{run.target}</h1>
+                  <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight sm:text-xl" title={rawTitle}>
+                    {displayTitle}
+                  </h1>
+                  <Badge variant="outline" className="max-w-[240px] truncate font-mono text-xs" title={run.target}>
+                    {run.target}
+                  </Badge>
                   <Badge variant="outline" className="font-mono text-xs">
                     #{run.run_seq}
                   </Badge>
-                  {depth?.is_cve_focused && (
-                    <Badge
-                      variant="outline"
-                      className="border-violet-500/40 bg-violet-500/10 font-mono text-xs text-violet-700 dark:text-violet-300"
-                    >
-                      CVE
-                    </Badge>
-                  )}
-                  {runOriginLabel && (
-                    <Badge variant="outline" className="text-xs">
-                      {runOriginLabel}
-                    </Badge>
-                  )}
-                  {run.item_id && (
-                    <Link href="/chat">
-                      <Badge variant="secondary" className="font-mono text-xs hover:underline">
-                        {t("Item {id}", { id: run.item_id })}
-                      </Badge>
-                    </Link>
-                  )}
-                  {run.stop_reason && (
-                    <Badge variant="secondary" className="font-mono text-xs">
-                      {run.stop_reason}
-                    </Badge>
-                  )}
-                  {queue && (
-                    <Badge variant="outline" className="text-muted-foreground font-mono text-[11px]">
-                      {t("Queue: {running}/{max} running · {queued} queued", {
-                        running: queue.running,
-                        max: queue.max_concurrent,
-                        queued: queue.queued,
-                      })}
-                    </Badge>
-                  )}
                 </div>
-                {run.objective && <p className="text-muted-foreground text-sm">{run.objective}</p>}
+
+                {(depth?.is_cve_focused || runOriginLabel || itemBadgeLabel || run.stop_reason || queue) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {depth?.is_cve_focused && (
+                      <Badge
+                        variant="outline"
+                        className="border-violet-500/40 bg-violet-500/10 font-mono text-xs text-violet-700 dark:text-violet-300"
+                      >
+                        CVE
+                      </Badge>
+                    )}
+                    {runOriginLabel && (
+                      <Badge variant="outline" className="text-xs">
+                        {runOriginLabel}
+                      </Badge>
+                    )}
+                    {itemBadgeLabel && (
+                      <Link href="/chat">
+                        <Badge
+                          variant="secondary"
+                          className={cn(
+                            "max-w-[260px] truncate text-xs hover:underline",
+                            !hasItemNumber && "font-mono",
+                          )}
+                          title={
+                            hasItemNumber && trimmedItemTitle
+                              ? `${t("Item #{num}", { num: itemNumber })} · ${trimmedItemTitle}`
+                              : undefined
+                          }
+                        >
+                          {itemBadgeLabel}
+                        </Badge>
+                      </Link>
+                    )}
+                    {run.stop_reason && (
+                      <Badge variant="secondary" className="font-mono text-xs">
+                        {run.stop_reason}
+                      </Badge>
+                    )}
+                    {queue && (
+                      <Badge variant="outline" className="text-muted-foreground font-mono text-[11px]">
+                        {t("Queue: {running}/{max} running · {queued} queued", {
+                          running: queue.running,
+                          max: queue.max_concurrent,
+                          queued: queue.queued,
+                        })}
+                      </Badge>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -308,28 +356,6 @@ export default function RunDetailPage() {
                     {t("Stop")}
                   </Button>
                 )}
-                {run.status === "running" && (
-                  <Button type="button" size="sm" variant="outline" onClick={() => setExtendOpen(true)}>
-                    <ClockIcon className="size-3.5" />
-                    {t("Extend")}
-                  </Button>
-                )}
-                <Button type="button" size="sm" variant="outline" onClick={() => setScopeOpen(true)}>
-                  <GlobeIcon className="size-3.5" />
-                  {t("Add scope")}
-                </Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => setDenyOpen(true)}>
-                  <ShieldBanIcon className="size-3.5" />
-                  {t("Deny rules")}
-                </Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => setModelOpen(true)}>
-                  <CpuIcon className="size-3.5" />
-                  {t("Model chain")}
-                </Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => setSteerOpen(true)}>
-                  <CompassIcon className="size-3.5" />
-                  {t("Steer run")}
-                </Button>
                 {!isActive && (
                   <Button
                     type="button"
@@ -342,6 +368,38 @@ export default function RunDetailPage() {
                     {t("Rerun")}
                   </Button>
                 )}
+                <Button type="button" size="sm" variant="default" onClick={() => setSteerOpen(true)}>
+                  <CompassIcon className="size-3.5" />
+                  {t("Steer run")}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="sm" variant="outline">
+                      <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
+                      {t("More actions")}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-44">
+                    {run.status === "running" && (
+                      <DropdownMenuItem onSelect={() => setExtendOpen(true)}>
+                        <ClockIcon className="size-3.5" />
+                        {t("Extend")}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem onSelect={() => setScopeOpen(true)}>
+                      <GlobeIcon className="size-3.5" />
+                      {t("Add scope")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setDenyOpen(true)}>
+                      <ShieldBanIcon className="size-3.5" />
+                      {t("Deny rules")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setModelOpen(true)}>
+                      <CpuIcon className="size-3.5" />
+                      {t("Model chain")}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>
 
@@ -358,6 +416,9 @@ export default function RunDetailPage() {
                 <AlertDescription>{detailSnap.error.message}</AlertDescription>
               </Alert>
             )}
+
+            {/* Structured task brief */}
+            <BriefCard brief={brief} objective={run.objective} target={run.target} />
 
             {/* Progress cards */}
             <div className="grid gap-3 sm:grid-cols-3">
@@ -440,6 +501,7 @@ export default function RunDetailPage() {
               <TabsContent value="overview">
                 <OverviewTab
                   run={run}
+                  brief={brief}
                   depth={depth}
                   verified={verified}
                   excluded={excluded}

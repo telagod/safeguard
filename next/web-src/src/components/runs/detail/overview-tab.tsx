@@ -4,19 +4,21 @@ import * as React from "react";
 
 import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 
+import { BriefCard } from "@/components/runs/brief-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { t } from "@/i18n";
 import { formatRunElapsed } from "@/lib/download";
 import { formatDurationMs, formatShortDateTime, formatTokens } from "@/lib/format";
-import type { LLMProfile, Loot, Run, RunDepth } from "@/lib/types";
+import type { BriefCardData, LLMProfile, Loot, Run, RunDepth } from "@/lib/types";
 
 const DENY_RULES_COLLAPSE_THRESHOLD = 12;
 const DENY_RULES_PREVIEW_COUNT = 6;
 
 export function OverviewTab({
   run,
+  brief,
   depth,
   verified,
   excluded,
@@ -25,6 +27,7 @@ export function OverviewTab({
   onOpenDepth,
 }: {
   run: Run;
+  brief?: BriefCardData;
   depth?: RunDepth;
   verified: Loot[];
   excluded: Loot[];
@@ -32,6 +35,7 @@ export function OverviewTab({
   onOpenLoot: () => void;
   onOpenDepth?: () => void;
 }) {
+  const effectiveBrief = brief ?? run.brief;
   const [showAllDenyRules, setShowAllDenyRules] = React.useState(false);
   const denyRules = run.deny_rules ?? [];
   const shouldCollapseDenyRules = denyRules.length > DENY_RULES_COLLAPSE_THRESHOLD;
@@ -45,28 +49,21 @@ export function OverviewTab({
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3 [&>*]:min-w-0">
-      {/* Left 2 columns: objective, summary, scope & policy */}
+      {/* Left 2 columns: summary, compact brief, scope & policy */}
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:col-span-2 [&>*]:min-w-0">
-        {(run.summary || run.objective) && (
+        {run.summary && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">{t("Summary & objective")}</CardTitle>
+              <CardTitle className="text-base">{t("Summary")}</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-3 text-sm">
-              {run.objective && (
-                <div>
-                  <p className="text-muted-foreground mb-1 text-xs font-medium">{t("Objective")}</p>
-                  <p className="leading-relaxed whitespace-pre-wrap">{run.objective}</p>
-                </div>
-              )}
-              {run.summary && (
-                <div className={run.objective ? "border-t pt-3" : undefined}>
-                  <p className="text-muted-foreground mb-1 text-xs font-medium">{t("Summary")}</p>
-                  <p className="leading-relaxed whitespace-pre-wrap">{run.summary}</p>
-                </div>
-              )}
+            <CardContent className="text-sm">
+              <p className="leading-relaxed break-words whitespace-pre-wrap">{run.summary}</p>
             </CardContent>
           </Card>
+        )}
+
+        {(Boolean(effectiveBrief) || Boolean(run.objective?.trim())) && (
+          <BriefCard brief={effectiveBrief} objective={run.objective} target={run.target} compact />
         )}
 
         <Card>

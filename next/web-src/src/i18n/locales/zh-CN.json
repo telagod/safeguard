@@ -1353,5 +1353,17 @@
   "{count} verified keys": "{count} 项已验证凭据/战果",
   "{done} completed": "{done} 已完成",
   "{verified} verified · {active} active · {open} open": "{verified} 已验证 · {active} 进行中 · {open} 待打",
-  "{verified}/{total} verified": "{verified}/{total} 已验证"
+  "{verified}/{total} verified": "{verified}/{total} 已验证",
+  "Task brief": "任务简报",
+  "Target: {target}": "目标：{target}",
+  "Task goals": "任务要点",
+  "Boundaries & constraints": "边界与约束",
+  "Known intel (for reference)": "已知情报（供参考）",
+  "Expand all {count} known facts": "展开全部 {count} 条已知情报",
+  "View raw task instruction (incl. full regex / params)": "查看原始任务指令（含完整正则/参数）",
+  "More actions": "更多操作",
+  "Item #{num} · {title}": "事项 #{num} · {title}",
+  "{count} goals": "{count} 条要点",
+  "{count} constraints": "{count} 条约束",
+  "{count} known facts": "{count} 条已知情报"
 }
