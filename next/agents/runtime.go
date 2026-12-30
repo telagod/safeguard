@@ -425,10 +425,25 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 	if hc, err := rt.svc.EnsureBotHomeChat(ctx, b); err == nil {
 		homeChatID = hc.ID
 	}
-	rt.svc.publishChatEvent(homeChatID, map[string]any{"type": "turn_start", "turn_id": turnID, "bot_id": b.ID})
+	reportChatID := chatHint
+	if reportChatID == "" {
+		reportChatID = homeChatID
+	}
+	isGroupTarget := false
+	if cObj, gerr := rt.svc.st.GetChat(ctx, reportChatID); gerr == nil && cObj.Kind == "group" {
+		isGroupTarget = true
+	}
+	sessPath := rt.svc.wakeSessionPath(b)
+	if isGroupTarget {
+		sessPath = rt.svc.botSessionPath(b, reportChatID)
+	}
+	rt.svc.publishChatEvent(reportChatID, map[string]any{"type": "turn_start", "turn_id": turnID, "bot_id": b.ID})
 
 	dyn := rt.buildDynamicContext(ctx, b)
-	text, _, terr := rt.executeTurn(ctx, b, homeChatID, rt.svc.wakeSessionPath(b), prompt, dyn, "bot:"+b.ID, turnID, false)
+	if isGroupTarget {
+		dyn += "\n\n【当前汇报渠道】你正在群聊中处理本群派给你的任务或事项，你的本次回复会直接发到该群聊供主人和同群 Bot 查看；简明汇报关键进展/结论即可，无需重复派单。"
+	}
+	text, _, terr := rt.executeTurn(ctx, b, reportChatID, sessPath, prompt, dyn, "bot:"+b.ID, turnID, true)
 	if terr != nil {
 		// Transient model/gateway errors (502/504/timeout) must NOT permanently lose
 		// deduplicated wakeups like run_finished:<run_id> — requeue with backoff and
@@ -456,12 +471,15 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 	// Decide whether to post to owner chat:
 	// - Always post when the turn came from operator instruction (or reply_to_chat set).
 	// - For pure lifecycle events, skip boilerplate "nothing to do" replies unless meaningful.
-	reportChatID := chatHint
-	if reportChatID == "" {
-		reportChatID = homeChatID
-	}
-	if text != "" && !looksLikeNoopReport(text) {
-		rt.svc.postBotMessage(b.ID, reportChatID, text)
+	text = strings.TrimSpace(text)
+	if text != "" && !strings.EqualFold(text, "NO_REPLY") && !looksLikeNoopReport(text) {
+		if isGroupTarget {
+			rt.svc.publishGroupMessage(context.Background(), b, reportChatID, turnID, text, nil)
+		} else {
+			rt.svc.postBotMessage(b.ID, reportChatID, text)
+		}
+	} else {
+		rt.svc.publishChatEvent(reportChatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "silent": true, "error": "no_reply"})
 	}
 }
 
@@ -612,6 +630,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	}
 	defer cancel()
 	turnCtx = withTurnMeta(turnCtx, turnID)
+	turnCtx = withOriginChat(turnCtx, chatID)
 	promptCtx := llm.WithPurpose(turnCtx, purpose)
 
 	// Derive the compaction threshold from the model's context window (~75%),
@@ -796,6 +815,19 @@ type turnMetaKey struct{}
 
 func withTurnMeta(ctx context.Context, turnID string) context.Context {
 	return context.WithValue(ctx, turnMetaKey{}, turnID)
+}
+
+type originChatKey struct{}
+
+func withOriginChat(ctx context.Context, chatID string) context.Context {
+	return context.WithValue(ctx, originChatKey{}, chatID)
+}
+
+func originChatFromCtx(ctx context.Context, fallback string) string {
+	if v, ok := ctx.Value(originChatKey{}).(string); ok && strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
 }
 
 // --- Policy-gated launch + tools for any Bot ---
@@ -1015,8 +1047,10 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 						ap = v
 					}
 				}
+				originChat := originChatFromCtx(c, "")
 				run, err := rt.createRunDirect(c, actorTag, manager.CreateInput{
-					Target: in.Target, Objective: in.Objective, ScopeDomains: in.ScopeDomains, ScopeCIDRs: in.ScopeCIDRs,
+					OriginChatID: originChat,
+					Target:       in.Target, Objective: in.Objective, ScopeDomains: in.ScopeDomains, ScopeCIDRs: in.ScopeCIDRs,
 					AllowPublicEgress: &ap, ProfileIDs: in.ProfileIDs, EnableIntel: in.EnableIntel, DenyRules: in.DenyRules,
 					MaxRounds: in.MaxRounds, MaxDurationSec: in.MaxDurationSec,
 					BotID: b.ID, ItemID: in.ItemID, DispatchKey: dispatchKey,
@@ -1166,8 +1200,9 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 						ownerBotID = ob.ID
 					}
 				}
+				oc := originChatFromCtx(c, homeChatID())
 				it := &store.Item{
-					ChatID: homeChatID(), BotID: ownerBotID, OriginBot: b.ID,
+					ChatID: oc, BotID: ownerBotID, OriginBot: b.ID,
 					Title: argString(args, "title"), DoneMeans: argString(args, "done_means"),
 					Kind: "goal", Status: store.ItemStatusInProgress, Origin: "bot",
 				}
@@ -1177,10 +1212,10 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				if ownerBotID != b.ID {
 					// Hand off to the target bot to start work.
 					res := rt.sendBotMail(c, b, ownerBotID, "handoff", it.ID, fmt.Sprintf("请接管目标：%s（完成标准：%s）", it.Title, it.DoneMeans), nil, true)
-					rt.svc.publishChatEvent(homeChatID(), map[string]any{"type": "item_updated", "item": it})
+					rt.svc.publishChatEvent(it.ChatID, map[string]any{"type": "item_updated", "item": it})
 					return nonceEnvelope(map[string]any{"item_id": it.ID, "item_number": it.Number, "assigned_bot": ownerBotID, "handoff": res}), nil
 				}
-				rt.svc.publishChatEvent(homeChatID(), map[string]any{"type": "item_updated", "item": it})
+				rt.svc.publishChatEvent(it.ChatID, map[string]any{"type": "item_updated", "item": it})
 				return nonceEnvelope(map[string]any{"item_id": it.ID, "item_number": it.Number, "assigned_bot": ownerBotID, "status": it.Status}), nil
 			},
 		},
@@ -1330,7 +1365,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "handoff_to_bot", Description: "Hand off a goal/task to another bot (passing item reference + summary, not raw chat history). Increments item handoff_count; max 8 handoffs per item (beyond that it escalates to owner).",
+			Name: "handoff_to_bot", Description: "Hand off a goal/task to another bot in the current conversation/group (replies and run completions return to this group automatically). Increments item handoff_count; max 8 handoffs per item (beyond that it escalates to owner).",
 			Parameters: objSchema(map[string]any{
 				"to_bot": strProp("target bot name, title or id"), "item_id": strProp("existing item id/number (recommended)"),
 				"task_summary": strProp("what needs to be done and relevant context"), "create_item_title": strProp("if item_id empty, title for a new item"),

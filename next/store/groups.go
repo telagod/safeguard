@@ -30,6 +30,7 @@ func (s *Store) migrateGroupChats(ctx context.Context) error {
 			PRIMARY KEY (chat_id, bot_id)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_members_bot ON v2_chat_members(bot_id)`,
+		`ALTER TABLE v2_runs ADD COLUMN IF NOT EXISTS origin_chat_id TEXT NOT NULL DEFAULT ''`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {
@@ -58,6 +59,23 @@ func (s *Store) migrateGroupChats(ctx context.Context) error {
 		)`)
 	// Close legacy non-home topic chats so each Bot has only one default conversation.
 	_, _ = s.pool.Exec(ctx, `UPDATE v2_chats SET closed_at = now() WHERE kind = 'chat' AND closed_at IS NULL`)
+	// Bind open Items that belong to Bots which are in exactly one group back to that group
+	// when their chat_id currently points to a private home chat or is empty (created before group routing fix).
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE v2_items i SET chat_id = sub.gid
+		FROM (
+			SELECT m.bot_id, MIN(c.id) AS gid
+			FROM v2_chat_members m JOIN v2_chats c ON c.id = m.chat_id AND c.kind='group' AND c.closed_at IS NULL
+			GROUP BY m.bot_id HAVING COUNT(*) = 1
+		) sub
+		WHERE i.bot_id = sub.bot_id AND i.closed_at IS NULL AND i.status IN ('planned','in_progress','waiting')
+		  AND (i.chat_id = '' OR EXISTS (SELECT 1 FROM v2_chats pc WHERE pc.id = i.chat_id AND pc.kind <> 'group'))`)
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE v2_runs r SET origin_chat_id = i.chat_id
+		FROM v2_items i
+		WHERE r.item_id = i.id AND i.chat_id IN (SELECT id FROM v2_chats WHERE kind='group' AND closed_at IS NULL)
+		  AND r.origin_chat_id = '' AND r.status IN ('queued','running')`)
+
 	// Upgrade unmodified legacy template souls to autonomy-enabled templates.
 	s.refreshLegacyTemplateSouls(ctx)
 	// Orphan home chat without any bot (legacy EnsureHomeChat placeholder): close it so it never appears as a separate conversation.

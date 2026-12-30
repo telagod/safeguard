@@ -48,10 +48,11 @@ type Run struct {
 	ProfileIDs     []int64 `json:"profile_ids,omitempty"` // optional per-run fallback chain
 	Rotate         bool    `json:"rotate,omitempty"`
 	EnableIntel    bool    `json:"enable_intel,omitempty"`
-	Origin         string  `json:"origin,omitempty"`  // operator | supervisor
-	ItemID         string  `json:"item_id,omitempty"` // owning v2_items.id when created for a goal item
-	BotID          string  `json:"bot_id,omitempty"`  // bot that owns/created this run
-	DispatchKey    string  `json:"-"`                 // idempotency key (unique when non-empty)
+	Origin         string  `json:"origin,omitempty"`         // operator | supervisor
+	ItemID         string  `json:"item_id,omitempty"`        // owning v2_items.id when created for a goal item
+	BotID          string  `json:"bot_id,omitempty"`         // bot that owns/created this run
+	OriginChatID   string  `json:"origin_chat_id,omitempty"` // originating chat/group this run belongs to
+	DispatchKey    string  `json:"-"`                        // idempotency key (unique when non-empty)
 
 	MaxRounds      int `json:"max_rounds"`
 	MaxDurationSec int `json:"max_duration_sec"`

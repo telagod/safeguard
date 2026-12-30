@@ -258,18 +258,20 @@ func (s *Service) runGroupRound(chatID string, speakerIDs []string, operatorText
 		groupPrompt := s.buildGroupTurnPrompt(context.Background(), b, chatID, operatorText, meta, depth, i > 0)
 		rt := s.Runtime(b.ID)
 
+		// Serialize with this Bot's wakeup turns so two LLM turns never race on the same runtime/session state.
+		rt.mu.Lock()
 		var reply string
 		var lastErr error
 		for attempt := 0; attempt < 2; attempt++ {
 			if attempt > 0 {
 				time.Sleep(2 * time.Second)
 			}
-			// streaming=true streams text deltas into the group chat in real time.
 			reply, _, lastErr = rt.executeTurn(context.Background(), b, chatID, s.botSessionPath(b, chatID), groupPrompt, "", "group:"+b.ID, turnID, true)
 			if lastErr == nil {
 				break
 			}
 		}
+		rt.mu.Unlock()
 		if lastErr != nil {
 			errMsg := fmt.Sprintf("（%s 本轮处理出错：%s）", b.Title, truncRunes(lastErr.Error(), 200))
 			s.postBotMessageToGroup(context.Background(), chatID, errMsg)

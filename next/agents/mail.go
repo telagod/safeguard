@@ -108,7 +108,19 @@ func (rt *BotRuntime) sendBotMailInternal(ctx context.Context, from *store.Bot, 
 
 	// Only action-bearing mail wakes the receiver (prevents ack ping-pong loops).
 	if requiresAction {
-		payload, _ := json.Marshal(map[string]any{"mail_id": m.ID, "from_bot": from.ID})
+		originChat := originChatFromCtx(ctx, "")
+		if itemID != "" {
+			if itObj, ierr := rt.svc.st.GetItem(ctx, itemID); ierr == nil && itObj.ChatID != "" {
+				if chObj, cerr := rt.svc.st.GetChat(ctx, itObj.ChatID); cerr == nil && chObj.Kind == "group" {
+					originChat = itObj.ChatID
+				}
+			}
+		}
+		payloadMap := map[string]any{"mail_id": m.ID, "from_bot": from.ID}
+		if originChat != "" {
+			payloadMap["chat_id"] = originChat
+		}
+		payload, _ := json.Marshal(payloadMap)
 		w := &store.Wakeup{
 			Agent:     "bot:" + ob.ID,
 			Kind:      "bot_mail",
@@ -119,8 +131,24 @@ func (rt *BotRuntime) sendBotMailInternal(ctx context.Context, from *store.Bot, 
 			rt.svc.wakeBotIfEnabled(ob.ID)
 		}
 	} else {
-		// Non-action reply: mark as processed informational record immediately.
 		_, _ = rt.svc.st.MarkBotMailProcessed(ctx, m.ID)
+		// In a group context, never silently swallow a Bot's report — post it into the group
+		// with the sender's identity so the owner sees cross-Bot results in one timeline.
+		originChat := originChatFromCtx(ctx, "")
+		if originChat == "" && itemID != "" {
+			if itObj, ierr := rt.svc.st.GetItem(ctx, itemID); ierr == nil {
+				originChat = itObj.ChatID
+			}
+		}
+		if originChat != "" {
+			if chObj, cerr := rt.svc.st.GetChat(ctx, originChat); cerr == nil && chObj.Kind == "group" {
+				summaryText := strings.TrimSpace(body)
+				if len([]rune(summaryText)) > 900 {
+					summaryText = string([]rune(summaryText)[:900]) + "…"
+				}
+				rt.svc.publishGroupMessage(ctx, from, originChat, "", summaryText, nil)
+			}
+		}
 	}
 
 	// Emit a small info event in target bot's home chat if it is a handoff so owner can trace it.
@@ -159,7 +187,7 @@ func (rt *BotRuntime) handleHandoff(ctx context.Context, from *store.Bot, args j
 			title = truncRunes(taskSummary, 80)
 		}
 		item = &store.Item{
-			ChatID: ob.HomeChatID, BotID: ob.ID, OriginBot: from.ID,
+			ChatID: originChatFromCtx(ctx, ob.HomeChatID), BotID: ob.ID, OriginBot: from.ID,
 			Title: title, DoneMeans: "由接手 Bot 在回复中说明完成依据",
 			Kind: "goal", Status: store.ItemStatusInProgress, Origin: "bot_handoff",
 		}

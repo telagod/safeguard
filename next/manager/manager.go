@@ -426,6 +426,7 @@ type CreateInput struct {
 	Origin            string             `json:"origin,omitempty"`
 	BotID             string             `json:"bot_id,omitempty"`
 	ItemID            string             `json:"item_id,omitempty"`
+	OriginChatID      string             `json:"origin_chat_id,omitempty"`
 	DispatchKey       string             `json:"-"`
 }
 
@@ -499,6 +500,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		Origin:            in.Origin,
 		BotID:             in.BotID,
 		ItemID:            in.ItemID,
+		OriginChatID:      in.OriginChatID,
 		DispatchKey:       in.DispatchKey,
 	}
 	if r.Origin == "" {

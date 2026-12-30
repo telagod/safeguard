@@ -156,10 +156,28 @@ func (s *Service) Start(ctx context.Context) error {
 		if botID == "" {
 			return
 		}
-		payload, _ := json.Marshal(map[string]any{
+		originGroupChat := ""
+		if rObj, rerr := s.st.GetRun(context.Background(), ev.RunID); rerr == nil {
+			originGroupChat = rObj.OriginChatID
+			if originGroupChat == "" && rObj.ItemID != "" {
+				if itObj, ierr := s.st.GetItem(context.Background(), rObj.ItemID); ierr == nil {
+					originGroupChat = itObj.ChatID
+				}
+			}
+			if originGroupChat != "" {
+				if cObj, cerr := s.st.GetChat(context.Background(), originGroupChat); cerr != nil || cObj.Kind != "group" {
+					originGroupChat = ""
+				}
+			}
+		}
+		lifeMap := map[string]any{
 			"run_id": ev.RunID, "target": ev.Target, "status": ev.Status,
 			"summary": ev.Summary, "plain": ev.Summary, "kind": ev.VulnType,
-		})
+		}
+		if originGroupChat != "" {
+			lifeMap["chat_id"] = originGroupChat
+		}
+		payload, _ := json.Marshal(lifeMap)
 		dedupe := ""
 		if ev.Kind == "run_finished" {
 			dedupe = "run_finished:" + ev.RunID
@@ -377,12 +395,16 @@ func (s *Service) patrolStaleItems(ctx context.Context) {
 				}
 			}
 		}
-		payload, _ := json.Marshal(map[string]any{
+		pMap := map[string]any{
 			"item_id": it.ID, "item_number": it.Number, "title": it.Title,
 			"idle_minutes": it.IdleMinutes, "patrol_wakes": wakes,
-			"note": fmt.Sprintf("巡检：#%d「%s」已 %d 分钟无活动（状态 %s），此前巡检唤醒 %d 次。检查关联 run 是否卡住：推进、steer、补充 scope 或标记阻塞；确实无事可做则简短记录并保持静默。",
+			"note": fmt.Sprintf("巡检：#%d「%s」已 %d 分钟无活动（状态 %s），此前巡检唤醒 %d 次。检查关联 run 是否卡住：推进、steer、补充 scope 或标记阻塞；确实无事可做则只输出 NO_REPLY 保持静默，有实质进展或风险才汇报。",
 				it.Number, truncRunes(it.Title, 80), it.IdleMinutes, it.Status, wakes),
-		})
+		}
+		if cObj, cerr := s.st.GetChat(ctx, it.ChatID); cerr == nil && cObj.Kind == "group" {
+			pMap["chat_id"] = it.ChatID
+		}
+		payload, _ := json.Marshal(pMap)
 		bucket := time.Now().Unix() / 300
 		w := &store.Wakeup{
 			Agent:     agentKey,
