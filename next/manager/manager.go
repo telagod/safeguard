@@ -1223,14 +1223,14 @@ func (m *Manager) DeleteRun(ctx context.Context, id string) error {
 	return nil
 }
 
-// Recover marks any orphaned 'running' rows (from a previous process) as interrupted.
+// Recover requeues orphaned 'running' (and previously server_restarted) rows so work resumes after restart.
 func (m *Manager) Recover(ctx context.Context) error {
 	n, err := m.store.RecoverInterruptedRuns(ctx)
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		fmt.Fprintf(os.Stderr, "[safeguard-next] marked %d orphaned running tasks as interrupted\n", n)
+		fmt.Fprintf(os.Stderr, "[safeguard-next] requeued %d interrupted running tasks for resume after restart\n", n)
 	}
 	return nil
 }

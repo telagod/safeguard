@@ -425,12 +425,12 @@ func containsString(list []string, v string) bool {
 	return false
 }
 
-// RecoverInterruptedRuns marks any v2_runs still 'running' after a server restart
-// as 'interrupted' (a single active process owns in-memory runs). Queued runs
-// stay queued so the scheduler can pick them up. Returns count.
+// RecoverInterruptedRuns requeues runs that were 'running' when the server restarted
+// (or were marked interrupted by server_restarted previously and not user-stopped),
+// so restarts never kill autonomous work. Rounds and tokens_used are preserved.
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, stop_reason='server_restarted', ended_at=now() WHERE status=$2`,
-		RunStatusInterrupted, RunStatusRunning)
+	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, stop_reason='', ended_at=NULL, restarts=restarts+1 WHERE status=$2 OR (status=$3 AND stop_reason='server_restarted')`,
+		RunStatusQueued, RunStatusRunning, RunStatusInterrupted)
 	if err != nil {
 		return 0, err
 	}
