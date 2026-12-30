@@ -125,12 +125,14 @@ func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "chat not found")
 		return
 	}
-	msgs, err := s.Store.ListChatMessages(r.Context(), id, int64(queryInt(r, "after", 0)), queryInt(r, "limit", 100))
+	beforeID, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	afterID, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	msgs, hasMore, err := s.Store.ListChatMessagesPage(r.Context(), id, beforeID, afterID, queryInt(r, "limit", 30))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"chat": c, "messages": msgs})
+	writeJSON(w, 200, map[string]any{"chat": c, "messages": msgs, "has_more": hasMore})
 }
 
 func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {

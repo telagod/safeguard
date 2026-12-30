@@ -1071,15 +1071,18 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		MaxRounds:       maxRounds,
 		MaxDuration:     maxDur,
 		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
-		ForkMaxConcurrent:  0,
-		ForkMaxRounds:      0,
-		ForkTimeout:        0,
-		ContextTokenBudget: contextBudget,
-		ModelMaxTokens:     modelMaxTokens,
-		ReasoningEffort:    mc.ReasoningEffort,
-		Temperature:        mc.Temperature,
-		ThinkingType:       mc.ThinkingType,
-		MaxTokensField:     mc.MaxTokensField,
+		MaxHypothesisAttempts: -1, // unlimited attempts per hypothesis (only refuted by evidence)
+		DeepLoop:              true,
+		DeepExpansionRounds:   8,
+		ForkMaxConcurrent:     0,
+		ForkMaxRounds:         0,
+		ForkTimeout:           0,
+		ContextTokenBudget:    contextBudget,
+		ModelMaxTokens:        modelMaxTokens,
+		ReasoningEffort:       mc.ReasoningEffort,
+		Temperature:           mc.Temperature,
+		ThinkingType:          mc.ThinkingType,
+		MaxTokensField:        mc.MaxTokensField,
 		OnEvent: func(ev orch.Event) {
 			switch ev.Kind {
 			case "round_start":

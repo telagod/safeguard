@@ -212,15 +212,53 @@ func scanChatMessages(rows pgx.Rows) ([]*ChatMessage, error) {
 }
 
 func (s *Store) ListChatMessages(ctx context.Context, chatID string, afterID int64, limit int) ([]*ChatMessage, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
+	msgs, _, err := s.ListChatMessagesPage(ctx, chatID, 0, afterID, limit)
+	return msgs, err
+}
+
+// ListChatMessagesPage pages chat history newest-first (returned in chronological order).
+// - beforeID > 0: returns messages with id < beforeID (older page for "load earlier").
+// - afterID > 0: returns messages with id > afterID (incremental sync).
+// - both 0: returns the LATEST `limit` messages so entering a chat lands on newest messages.
+func (s *Store) ListChatMessagesPage(ctx context.Context, chatID string, beforeID, afterID int64, limit int) ([]*ChatMessage, bool, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
-        FROM v2_chat_messages WHERE chat_id=$1 AND id>$2 ORDER BY id ASC LIMIT $3`, chatID, afterID, limit)
+	var rows pgx.Rows
+	var err error
+	if beforeID > 0 {
+		rows, err = s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at FROM (
+            SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
+            FROM v2_chat_messages WHERE chat_id=$1 AND id<$2 ORDER BY id DESC LIMIT $3) sub ORDER BY id ASC`, chatID, beforeID, limit)
+	} else if afterID > 0 {
+		rows, err = s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
+            FROM v2_chat_messages WHERE chat_id=$1 AND id>$2 ORDER BY id ASC LIMIT $3`, chatID, afterID, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at FROM (
+            SELECT id, chat_id, turn_id, bot_id, role, author, text, tool_calls, refs, created_at
+            FROM v2_chat_messages WHERE chat_id=$1 ORDER BY id DESC LIMIT $2) sub ORDER BY id ASC`, chatID, limit)
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return scanChatMessages(rows)
+	msgs, err := scanChatMessages(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := false
+	if beforeID > 0 || (beforeID == 0 && afterID == 0) {
+		// Peek existence of one older message before the oldest returned id.
+		var oldest int64
+		if len(msgs) > 0 {
+			oldest = msgs[0].ID
+		}
+		if oldest > 0 {
+			var one int
+			_ = s.pool.QueryRow(ctx, `SELECT 1 FROM v2_chat_messages WHERE chat_id=$1 AND id<$2 LIMIT 1`, chatID, oldest).Scan(&one)
+			hasMore = one == 1
+		}
+	}
+	return msgs, hasMore, nil
 }
 
 // ListRecentChatMessages returns up to limit most recent messages in chronological order.

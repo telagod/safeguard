@@ -569,6 +569,9 @@ export default function ChatPage() {
             optimistic={stream.optimistic}
             drafts={stream.activeDrafts}
             loading={stream.loading}
+            hasMore={stream.hasMore}
+            loadingEarlier={stream.loadingEarlier}
+            onLoadEarlier={() => void stream.loadEarlier()}
             bots={bots}
             activeBot={selectedBot}
             emptyTitle={activeKind === "group" ? (selectedGroup?.title ?? t("群聊")) : undefined}

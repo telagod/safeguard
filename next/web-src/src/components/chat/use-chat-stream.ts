@@ -63,6 +63,9 @@ function upsertMessage(list: ChatMessage[], incoming: ChatMessage): ChatMessage[
     next[idx] = incoming;
     return next;
   }
+  if (list.length === 0 || incoming.id >= list[list.length - 1].id) {
+    return [...list, incoming];
+  }
   return [...list, incoming].sort((a, b) => a.id - b.id);
 }
 
@@ -78,6 +81,12 @@ export function useChatStream(
   const [optimistic, setOptimistic] = React.useState<OptimisticMessage[]>([]);
   const [drafts, setDrafts] = React.useState<Record<string, StreamingDraft>>({});
   const [loading, setLoading] = React.useState(Boolean(chatId));
+  const [loadingEarlier, setLoadingEarlier] = React.useState(false);
+  const [hasMore, setHasMore] = React.useState(false);
+  const hasMoreRef = React.useRef(false);
+  React.useEffect(() => {
+    hasMoreRef.current = hasMore;
+  }, [hasMore]);
   const [streamState, setStreamState] = React.useState<ChatStreamState>("connecting");
   const [streamError, setStreamError] = React.useState<string | null>(null);
 
@@ -123,9 +132,11 @@ export function useChatStream(
     const combined =
       typeof AbortSignal.any === "function" ? AbortSignal.any([...(signal ? [signal] : []), timeout]) : timeout;
     try {
-      const res = await api.chat(id, 0, 200, combined);
+      // Load ONLY the latest 30 messages on entry (fast, small payload, newest shown immediately).
+      const res = await api.chat(id, 0, 30, combined);
       if (seq !== reqSeqRef.current || signal?.aborted) return;
       setMessages(res.messages);
+      setHasMore(Boolean(res.has_more) || res.messages.length >= 30);
       const serverUserTexts = new Set(res.messages.filter((m) => m.author === "operator").map((m) => m.text.trim()));
       setOptimistic((prev) =>
         prev.filter((o) => {
@@ -141,6 +152,33 @@ export function useChatStream(
       setLoading(false);
     }
   }, []);
+
+  const loadEarlier = React.useCallback(async () => {
+    const targetChat = chatIdRef.current;
+    if (!targetChat || !hasMoreRef.current) return;
+    const first = messagesRef.current[0];
+    if (!first) return;
+    setLoadingEarlier(true);
+    try {
+      const res = await api.chat(targetChat, 0, 30, undefined, first.id);
+      if (chatIdRef.current !== targetChat) return;
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const merged = [...res.messages.filter((m) => !seen.has(m.id)), ...prev];
+        return merged.sort((a, b) => a.id - b.id);
+      });
+      setHasMore(Boolean(res.has_more) || res.messages.length >= 30);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, []);
+
+  const messagesRef = React.useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
+  const chatIdRef = React.useRef<string | null>(chatId);
+  chatIdRef.current = chatId;
 
   const addOptimisticUserMessage = React.useCallback((text: string, refs?: unknown): string => {
     const clientId = `opt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
@@ -160,6 +198,7 @@ export function useChatStream(
     setMessages([]);
     setOptimistic([]);
     setDrafts({});
+    setHasMore(false);
     setStreamError(null);
 
     if (!chatId) {
@@ -385,10 +424,30 @@ export function useChatStream(
     };
   }, [chatId, loadHistory, flushDeltas]);
 
-  const refreshHistory = React.useCallback(() => {
-    if (!chatId) return Promise.resolve();
-    return loadHistory(chatId);
-  }, [chatId, loadHistory]);
+  const refreshHistory = React.useCallback(async () => {
+    const id = chatIdRef.current;
+    if (!id) return Promise.resolve();
+    const last = messagesRef.current[messagesRef.current.length - 1];
+    try {
+      if (!last) {
+        return loadHistory(id);
+      }
+      const res = await api.chat(id, last.id, 100, undefined);
+      if (chatIdRef.current !== id) return;
+      if (res.messages.length > 0) {
+        setMessages((prev) => {
+          const next = [...prev];
+          for (const m of res.messages) next.push(m);
+          const dedup = new Map<number, ChatMessage>();
+          for (const m of next) dedup.set(m.id, m);
+          return [...dedup.values()].sort((a, b) => a.id - b.id);
+        });
+      }
+      setStreamError(null);
+    } catch {
+      // ignore incremental errors
+    }
+  }, [loadHistory]);
 
   const activeDrafts = React.useMemo(() => Object.values(drafts).sort((a, b) => a.startedAt - b.startedAt), [drafts]);
 
@@ -397,6 +456,9 @@ export function useChatStream(
     optimistic,
     activeDrafts,
     loading,
+    hasMore,
+    loadingEarlier,
+    loadEarlier,
     streamState,
     streamError,
     clearError: () => setStreamError(null),

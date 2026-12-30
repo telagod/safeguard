@@ -95,6 +95,13 @@ type Config struct {
 	// hypothesis gets before it is marked exhausted (default 2).
 	MaxHypothesisAttempts int
 
+	// DeepLoop keeps a run going after all ledger hypotheses close by running fresh
+	// multi-round expansion passes instead of exiting with all_hypotheses_closed.
+	// Only ctx cancellation or positive MaxRounds stops the run.
+	DeepLoop bool
+	// DeepExpansionRounds is how many exploration rounds each expansion cycle runs (default 6).
+	DeepExpansionRounds int
+
 	// DisableInitPass skips the initial recon & ledger-building pass and starts
 	// directly on hypotheses (default false; init pass runs if ledger is empty).
 	DisableInitPass bool
@@ -159,6 +166,7 @@ type Orch struct {
 	verdicts        map[string]Verdict // merged by dedup key
 	seenAutoSecrets map[string]bool
 	hasExpansionRun bool
+	expansionCycle  int
 	lastCommand     string
 	repeatCount     int
 
@@ -363,11 +371,16 @@ func (c *Config) defaults() {
 	if c.NoProgressToolLimit == 0 {
 		c.NoProgressToolLimit = 30
 	}
-	if c.MaxHypothesisAttempts <= 0 {
+	// MaxHypothesisAttempts: <0 = unlimited attempts per hypothesis (never force-exhaust);
+	// 0 = library default (5); >0 = explicit cap.
+	if c.MaxHypothesisAttempts == 0 {
 		c.MaxHypothesisAttempts = 5
 	}
 	if c.InitPassBudget <= 0 {
 		c.InitPassBudget = 20
+	}
+	if c.DeepExpansionRounds <= 0 {
+		c.DeepExpansionRounds = 6
 	}
 	// Fork limits (ForkMaxConcurrent / ForkMaxRounds / ForkTimeout): <=0 means unlimited.
 	if c.Persona == "" {

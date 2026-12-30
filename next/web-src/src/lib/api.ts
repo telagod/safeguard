@@ -420,9 +420,13 @@ export const api = {
   chats: (signal?: AbortSignal) => get<{ items: ChatInfo[]; home_chat_id: string }>("/chats", signal),
   createChat: (title: string, botId?: string) =>
     post<ChatInfo>("/chats", { title, ...(botId ? { bot_id: botId } : {}) }),
-  chat: (id: string, after = 0, limit = 100, signal?: AbortSignal) =>
-    get<{ chat: ChatInfo; messages: ChatMessage[] }>(
-      `/chats/${encodeURIComponent(id)}${qs({ after: after > 0 ? after : undefined, limit })}`,
+  chat: (id: string, after = 0, limit = 30, signal?: AbortSignal, before?: number) =>
+    get<{ chat: ChatInfo; messages: ChatMessage[]; has_more?: boolean }>(
+      `/chats/${encodeURIComponent(id)}${qs({
+        after: after > 0 ? after : undefined,
+        before: before && before > 0 ? before : undefined,
+        limit,
+      })}`,
       signal,
     ),
   sendChatMessage: (id: string, text: string, botId?: string) =>

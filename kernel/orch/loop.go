@@ -101,18 +101,36 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 
 		hyp := o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
 		if hyp == nil {
-			// All current hypotheses closed/exhausted. If almost nothing was discovered,
-			// run one fresh-angle expansion pass before final stop (only if budget allows).
 			hyps, _ := o.ledger.Snapshot()
-			if len(hyps) <= 2 && !o.hasExpansionRun {
-				o.hasExpansionRun = true
-				o.runDiscoveryExpansionPass(ctx, sandboxWorkdir, &res)
+			if o.cfg.DeepLoop {
+				// Deep exploration cycle: reopen exhausted-but-not-refuted hypotheses or run a
+				// fresh multi-round discovery cycle to seed new directions and keep drilling.
+				if o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds {
+					stopReason = "max_rounds"
+					break
+				}
+				o.expansionCycle++
+				o.reopenExhaustedForDeepCycle()
+				o.runDeepExpansionCycle(ctx, sandboxWorkdir, &res, o.expansionCycle)
 				hyp = o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
-			}
-			if hyp == nil {
-				done = true
-				stopReason = "all_hypotheses_closed"
-				break
+				if hyp == nil {
+					// Expansion produced no new hypotheses (all angles reported refuted for this cycle):
+					// seed a fresh exploratory meta-hypothesis from previously verified findings/assets so
+					// the worker keeps drilling deeper instead of exiting.
+					hyp = o.seedDeepContinuationHypothesis(o.expansionCycle)
+				}
+			} else {
+				// Legacy non-deep mode: one bounded expansion pass when almost nothing was discovered.
+				if len(hyps) <= 2 && !o.hasExpansionRun {
+					o.hasExpansionRun = true
+					o.runDiscoveryExpansionPass(ctx, sandboxWorkdir, &res)
+					hyp = o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
+				}
+				if hyp == nil {
+					done = true
+					stopReason = "all_hypotheses_closed"
+					break
+				}
 			}
 		}
 
@@ -160,7 +178,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				vStatus = HypRefuted
 				lastErrVal = firstNonEmptyStr(seg.Verdict.Reason, "模型提交了证伪理由")
 			case "blocked":
-				if attemptNo >= o.cfg.MaxHypothesisAttempts {
+				if o.cfg.MaxHypothesisAttempts > 0 && attemptNo >= o.cfg.MaxHypothesisAttempts {
 					vStatus = HypExhausted
 					lastErrVal = "多次尝试受阻：" + seg.Verdict.Reason
 					deadEntry = hyp.Title + ": " + clipRunesStr(seg.Verdict.Reason, 150)
@@ -171,7 +189,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				}
 			case "verified":
 				lastReason := firstNonEmptyStr(seg.LastHostReason(), seg.Verdict.Reason)
-				if attemptNo >= o.cfg.MaxHypothesisAttempts {
+				if o.cfg.MaxHypothesisAttempts > 0 && attemptNo >= o.cfg.MaxHypothesisAttempts {
 					vStatus = HypExhausted
 					lastErrVal = "声称已验证但宿主独立验证未通过：" + lastReason
 					deadEntry = hyp.Title + ": 战果未通过宿主复现验证"
@@ -200,7 +218,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 
 		default: // hot_handoff | context_budget | stalled | idle
 			res.Restarts++
-			if attemptNo >= o.cfg.MaxHypothesisAttempts {
+			if o.cfg.MaxHypothesisAttempts > 0 && attemptNo >= o.cfg.MaxHypothesisAttempts {
 				var lastSig, extraErr string
 				o.ledger.Mutate(hyp.ID, func(h *Hypothesis) {
 					h.Status = HypExhausted
@@ -1368,4 +1386,85 @@ func countAssistantUsageEvents(sess *session.Session, afterSeq int64) int {
 		}
 	}
 	return count
+}
+
+// reopenExhaustedForDeepCycle reopens previously exhausted (NOT refuted) hypotheses with a small
+// priority bump in early cycles so deep chains are revisited with new knowledge.
+func (o *Orch) reopenExhaustedForDeepCycle() {
+	hyps, _ := o.ledger.Snapshot()
+	for _, h := range hyps {
+		if h.Status == HypExhausted {
+			o.ledger.Mutate(h.ID, func(m *Hypothesis) {
+				m.Status = HypOpen
+				if m.PriorityScore < 0 {
+					m.PriorityScore = 0
+				}
+			})
+		}
+	}
+}
+
+func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *primaryResult, cycle int) {
+	o.emit("status", res.Rounds, fmt.Sprintf("深度探索第 %d 轮：全量重审死路与已确认情报，开拓新攻击面与深层链条", cycle))
+	sess := o.createFreshSession(workdir)
+	compactions := 0
+	ag := o.buildAgentForSession(ctx, sess, fmt.Sprintf("deep-expand-%d", cycle), &compactions, nil)
+	defer func() {
+		_ = ag.Cancel(true)
+		_ = sess.Close()
+	}()
+	hyps, dead := o.ledger.Snapshot()
+	var known strings.Builder
+	var deadText strings.Builder
+	for _, h := range hyps {
+		if h.Status == HypVerified || len(h.VerifiedKeys) > 0 {
+			known.WriteString(fmt.Sprintf("- [已确认成果] %s (%s)\n", h.Title, h.Target))
+		} else {
+			deadText.WriteString(fmt.Sprintf("- [%s] %s (%s): %s\n", h.Status, h.Title, h.Target, firstNonEmptyStr(h.LastError, "曾试过")))
+		}
+	}
+	for _, d := range dead {
+		deadText.WriteString("- " + d + "\n")
+	}
+	maxRounds := o.cfg.DeepExpansionRounds
+	prompt := o.initialPrompt() + fmt.Sprintf(`
+
+## 深度开拓第 %d 轮（必须真刀真枪跑工具，不要空谈）
+之前账本里的主要战线已处理过一轮。现在要求你往【更深一层】或【新攻击维度】钻：
+- 已有已确认成果（优先围绕它们扩大战果、横向/纵向深挖、组合利用，例如拿到未授权接口→尝试拿配置/密钥/数据库/云权限/内网可达面）：
+%s
+- 已试过的死路与受阻线索（避免原样重复 payload，但要换机制/编码/协议/新端点）：
+%s
+
+行动要求（最多 %d 轮工具调用，必须充分利用工具）：
+1. 读取 NOTES.md、facts.log 与 ../skills-ro/ 里相关 Skill 指南，用 bash 真实执行探测脚本。
+2. 挖掘新的攻击维度：隐藏接口/参数、子域或相关 IP 资产（可调用 ./.orch-bin/orch-platform list_assets 和 ./.orch-bin/orch-intel web_search / shodan 情报，也可用 orch-platform record_assets 记录新资产）、JS bundle 源码审计、配置/备份泄露、认证绕过变体、SSRF/反序列化/RCE 链条组合等。
+3. 每发现值得验证的新方向立即输出一行 HYPOTHESIS: {"title":"...","target":"具体 host:port 或 URL","kind":"...","location":"...","note":"线索与测法"}（至少尝试提出 2-5 个具体可执行的新战线假设）。
+4. 如果发现确认的可利用战果，直接写 PoC 脚本并输出 CLAIM。最后一行输出 INIT_DONE。`, cycle, firstNonEmptyStr(clipRunesStr(known.String(), 3000), "（暂无）"), firstNonEmptyStr(clipRunesStr(deadText.String(), 3500), "（暂无）"), maxRounds)
+
+	processedSeq := int64(0)
+	for r := 0; r < maxRounds; r++ {
+		if ctx.Err() != nil || (o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds) {
+			return
+		}
+		stats := runOnePrompt(ctx, ag, prompt)
+		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
+		res.ToolCalls += stats.ToolCalls
+		res.Rounds = int(o.roundsUsedSnapshot())
+		o.collectLedgerItems(sess, processedSeq)
+		o.verifyModelClaimsInSegment(ctx, sess, &processedSeq, nil)
+		if stats.Text == "" && r > 0 {
+			break
+		}
+		prompt = "继续执行，输出尚未覆盖的新 HYPOTHESIS 或推进 CLAIM，最后写 INIT_DONE。"
+	}
+}
+
+func (o *Orch) seedDeepContinuationHypothesis(cycle int) *Hypothesis {
+	brief := o.brief
+	title := fmt.Sprintf("深度开拓第%d轮：围绕既有目标与资产库自主发现新攻击面并深入利用", cycle)
+	target := brief.Target
+	kind := classifyKindFromText(brief.ObjectiveOrDefault() + " rce unauth auth_bypass idor credential ssrf")
+	o.ledger.AddHypothesis(title, target, kind, "", fmt.Sprintf("深度循环第 %d 轮自动派生的探索战线：使用 orch-platform list_assets / orch-intel / 公开情报自行寻找高价值目标并验证", cycle))
+	return o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
 }

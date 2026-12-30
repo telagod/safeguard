@@ -330,6 +330,9 @@ export function MessageFeed({
   onPickSuggestion,
   itemsByNumber,
   onOpenItem,
+  hasMore,
+  loadingEarlier,
+  onLoadEarlier,
 }: {
   messages: ChatMessage[];
   optimistic: OptimisticMessage[];
@@ -341,6 +344,9 @@ export function MessageFeed({
   onPickSuggestion?: (text: string) => void;
   itemsByNumber?: Map<number, AgentItem>;
   onOpenItem?: (item: AgentItem) => void;
+  hasMore?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
 }) {
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -432,7 +438,7 @@ export function MessageFeed({
           <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
             <BotAvatar roleTemplate={activeBot?.role_template ?? "custom"} size="lg" />
             <h2 className="mt-4 text-lg font-semibold">
-              {emptyTitle || (activeBot ? activeBot.title : t("Start a conversation"))}
+              {emptyTitle ?? (activeBot ? activeBot.title : t("Start a conversation"))}
             </h2>
             <p className="text-muted-foreground mt-1.5 max-w-md text-sm leading-relaxed">{emptyBotIntro(activeBot)}</p>
             {onPickSuggestion && (
@@ -452,6 +458,23 @@ export function MessageFeed({
           </div>
         ) : (
           <div className="mx-auto w-full max-w-3xl flex-1 space-y-7 px-4 py-6 pr-6 sm:px-8 sm:pr-10">
+            {(hasMore || messages.length > 0) && onLoadEarlier && (
+              <div className="flex justify-center pb-1">
+                {hasMore ? (
+                  <button
+                    type="button"
+                    disabled={loadingEarlier}
+                    onClick={onLoadEarlier}
+                    className="bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs transition-colors disabled:opacity-60"
+                  >
+                    {loadingEarlier && <Loader2Icon className="size-3 animate-spin" />}
+                    {loadingEarlier ? t("加载更早的消息中…") : t("加载更早的消息")}
+                  </button>
+                ) : (
+                  <span className="text-muted-foreground/60 text-[11px]">{t("已显示全部消息记录")}</span>
+                )}
+              </div>
+            )}
             {items.map((item) => {
               if (!isTurnGroup(item)) {
                 const rowKey = `m-${item.id}`;
