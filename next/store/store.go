@@ -691,6 +691,13 @@ func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) migrateDepthUnlimited(ctx context.Context) error {
 	// Unlock Bot per-run concurrency caps that were strangling parallel deep work
 	// (official role templates had recon=2, vuln=2, intel=1).
-	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET max_concurrent_runs = 0 WHERE role_template IN ('recon','vuln','intel') AND max_concurrent_runs IN (1,2)`)
+	if _, err := s.pool.Exec(ctx, `UPDATE v2_bots SET max_concurrent_runs = 0 WHERE role_template IN ('recon','vuln','intel') AND max_concurrent_runs IN (1,2)`); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET
+        soul = replace(replace(soul,
+            '严禁记录明文密码/密钥。', '关键凭据允许记录明文到平台凭据库（只有平台自身模型渠道的 Key 不写进记忆）。'),
+            '验证时对 private_key 等敏感密钥原文严格脱敏、绝不写入报告正文；避免高频刷接口。', '验证与汇报时对 owner 要求查看的凭据原文展示完整明文（打码只针对平台自身模型渠道 Key）；避免无意义高频刷接口，但对已验证的真实凭据要积极挖掘其权限面。')
+        WHERE soul LIKE '%严禁记录明文密码/密钥%' OR soul LIKE '%严格脱敏、绝不写入报告正文%'`)
 	return err
 }

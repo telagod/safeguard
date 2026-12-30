@@ -107,3 +107,11 @@ func TestLibraryUpgradesBuiltinWhenManifestMissingInImage(t *testing.T) {
 		t.Fatalf("builtin update not propagated without image manifest:\n%s", got)
 	}
 }
+
+func TestRefreshBannerAddsPlaintextPolicyOverride(t *testing.T) {
+	oldDoc := []byte("---\nname: ai-key-valuation\ndescription: old\n---\n\n> **运行环境说明（safeguard-next 沙箱）**：本指南源自 main 平台的 ai-key-valuation Skill，已适配。\n\n# AI/LLM 凭据验活\n严格 $5 门槛\n")
+	out := string(RefreshBanner(oldDoc))
+	if !strings.Contains(out, "凭据资格与明文政策覆盖") || !strings.Contains(out, "# AI/LLM 凭据验活") || strings.Count(out, "运行环境说明") != 1 {
+		t.Fatalf("RefreshBanner override failed:\n%s", out)
+	}
+}

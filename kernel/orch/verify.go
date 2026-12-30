@@ -455,18 +455,27 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 	}
 	// Keep plaintext in evidence per owner policy (vault stores master-key encrypted; UI displays plaintext).
 
+	isRevokedOrDead := out.Verdict == verifier.VerdictRejected || string(out.Liveness) == "revoked" || string(out.Liveness) == "exhausted"
+	isLive := string(out.Liveness) == "live" || string(out.Liveness) == "limited"
+	modelCallable := metaBool(out.Metadata, "model_callable")
 	switch {
 	case qual.Qualified():
 		vd.Status = VerdictVerified
-		vd.Reason = "存活 + 模型调用成功 + 额度超过门槛，已独立验证"
-	case out.Verdict == verifier.VerdictRejected || string(out.Liveness) == "revoked" || string(out.Liveness) == "exhausted":
+		vd.Reason = "存活 + 验证探针确认可用，已独立验证"
+	case isRevokedOrDead:
 		vd.Status = VerdictSealed
 		vd.Reason = reasonLabel(qual.Reason, out.Summary)
+	case isLive && (modelCallable || out.Verdict == verifier.VerdictConfirmed):
+		// Owner policy: a credential that is LIVE / usable is a real finding even if its provider does
+		// not expose a USD balance field (e.g. GCP SA, DB passwords, SaaS tokens, free-tier model keys).
+		// Never seal live credentials solely for missing dollar balance — Bots should keep using them.
+		vd.Status = VerdictVerified
+		vd.Reason = "凭据存活且已验证可用（未展示美元余额不影响资格），明文已收入凭据库"
 	case qual.Status == verifier.QualificationUnverified || out.Verdict == verifier.VerdictError:
 		vd.Status = VerdictUnverified
 		vd.Reason = reasonLabel(qual.Reason, out.Summary)
 	default:
-		vd.Status = VerdictSealed
+		vd.Status = VerdictUnverified
 		vd.Reason = reasonLabel(qual.Reason, out.Summary)
 	}
 	return vd
