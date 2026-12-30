@@ -82,3 +82,28 @@ func TestAdaptMainSkillStripsStaleBodyToolsAndSkipsNative(t *testing.T) {
 		t.Fatalf("native next skill must not be modified by AdaptMainSkill")
 	}
 }
+
+func TestLibraryUpgradesBuiltinWhenManifestMissingInImage(t *testing.T) {
+	builtin := t.TempDir()
+	libDir := filepath.Join(t.TempDir(), "skills")
+	os.MkdirAll(filepath.Join(builtin, "skill-x"), 0o755)
+	v1 := []byte("---\nname: skill-x\ndescription: A\ntools: [ingest_scan_output]\n---\n# v1 ingest_scan_output\n")
+	os.WriteFile(filepath.Join(builtin, "skill-x", "SKILL.md"), v1, 0o644)
+	l := New(libDir, builtin)
+	if err := l.Init(); err != nil {
+		t.Fatal(err)
+	}
+	// Second Init without manifest file in builtin: v2 must still upgrade untouched local skill.
+	v2 := []byte("---\nname: skill-x\ndescription: A\n---\n# v2 upgraded body\n")
+	os.WriteFile(filepath.Join(builtin, "skill-x", "SKILL.md"), v2, 0o644)
+	// Simulate legacy manifestless state
+	os.WriteFile(filepath.Join(libDir, ".builtin-manifest.json"), []byte("{}"), 0o644)
+	l2 := New(libDir, builtin)
+	if err := l2.Init(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(libDir, "skill-x", "SKILL.md"))
+	if !strings.Contains(string(got), "v2 upgraded body") {
+		t.Fatalf("builtin update not propagated without image manifest:\n%s", got)
+	}
+}

@@ -121,7 +121,7 @@ func (l *Library) Init() error {
 	if l.BuiltinDir == "" {
 		return nil
 	}
-	bm := loadManifest(l.BuiltinDir)
+	bmHashes := map[string]map[string]string{}
 	entries, err := os.ReadDir(l.BuiltinDir)
 	if err != nil {
 		return nil // builtin dir missing is non-fatal
@@ -136,6 +136,7 @@ func (l *Library) Init() error {
 		}
 		src := filepath.Join(l.BuiltinDir, name)
 		dst := filepath.Join(l.Dir, name)
+		bmHashes[name] = computeAdaptedDirHashes(src)
 		_, statErr := os.Stat(dst)
 		if os.IsNotExist(statErr) {
 			// Brand new builtin skill in this release.
@@ -143,9 +144,9 @@ func (l *Library) Init() error {
 				continue
 			}
 			_ = os.WriteFile(filepath.Join(dst, ".from-builtin"), []byte("1"), 0o644)
-		} else if oldHashes, tracked := lm[name]; tracked && sameHashes(oldHashes, bm[name]) {
-			// Previously synced and untouched by operator: safe to update in place.
-			// Preserve .disabled state if operator disabled it.
+		} else if lastLocal, tracked := lm[name]; (tracked && lastLocal != nil && sameHashes(lastLocal, skillDirSHA(dst))) || legacyUntouchedBuiltin(dst, src) {
+			// Local skill is still in our last-synced state (or untouched legacy import):
+			// safe to refresh from builtin while preserving .disabled.
 			_, disErr := os.Stat(filepath.Join(dst, disabledMarker))
 			disabled := disErr == nil
 			_ = os.RemoveAll(dst)
@@ -178,13 +179,67 @@ func (l *Library) Init() error {
 			}
 		}
 	}
-	// Record current builtin hashes for future upgrade comparison.
+	// Record current adapted local hashes for future upgrade comparison.
 	nb := manifest{}
-	for name, hashes := range bm {
-		nb[name] = hashes
+	for name := range bmHashes {
+		nb[name] = skillDirSHA(filepath.Join(l.Dir, name))
 	}
 	saveManifest(l.Dir, nb)
 	return nil
+}
+
+func computeAdaptedDirHashes(src string) map[string]string {
+	out := map[string]string{}
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(src, p)
+		if rerr != nil {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return nil
+		}
+		if strings.EqualFold(filepath.Base(rel), "SKILL.md") {
+			data = AdaptMainSkill(data, filepath.Base(src))
+		}
+		out[filepath.ToSlash(rel)] = hashBytes(data)
+		return nil
+	})
+	return out
+}
+
+// legacyUntouchedBuiltin recognizes directories synced by older versions whose
+// manifest was always empty (so tracked==false). Only matches dirs carrying the
+// .from-builtin marker, no unexpected files, and SKILL.md still carrying the legacy banner.
+func legacyUntouchedBuiltin(dst, src string) bool {
+	if _, err := os.Stat(filepath.Join(dst, ".from-builtin")); err != nil {
+		return false
+	}
+	allowed := map[string]bool{}
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if rel, rerr := filepath.Rel(src, p); rerr == nil {
+				allowed[filepath.ToSlash(rel)] = true
+			}
+		}
+		return nil
+	})
+	for k := range skillDirSHA(dst) {
+		if strings.HasPrefix(k, ".") {
+			continue
+		}
+		if !allowed[k] {
+			return false
+		}
+	}
+	md, err := os.ReadFile(filepath.Join(dst, "SKILL.md"))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(md), "本指南源自 main 平台的")
 }
 
 func sameHashes(a, b map[string]string) bool {
