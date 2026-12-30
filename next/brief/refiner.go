@@ -84,7 +84,7 @@ func (r *Refiner) Get(ctx context.Context, runID, objective, target string, refi
 }
 
 func (r *Refiner) refineAsync(runID, key, h, objective, target string, refineFn func(context.Context, string) (Card, string, error)) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	card, model, err := refineFn(ctx, objective)
 	if err != nil || (strings.TrimSpace(card.Headline) == "" && len(card.Goals) == 0) {
