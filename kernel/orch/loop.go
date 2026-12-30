@@ -313,6 +313,7 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 		}
 
 		afterSeq := processedSeq
+		o.flushNewBotMessages(sess)
 		o.collectLedgerItems(sess, afterSeq)
 		claimCursor := afterSeq
 		o.verifyModelClaimsInSegment(ctx, sess, &claimCursor, nil)
@@ -381,7 +382,8 @@ func (o *Orch) runDiscoveryExpansionPass(ctx context.Context, workdir string, re
 	stats := runOnePrompt(ctx, ag, p)
 	o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 	res.ToolCalls += stats.ToolCalls
-	o.collectLedgerItems(sess, processedSeq)
+	o.flushNewBotMessages(sess)
+		o.collectLedgerItems(sess, processedSeq)
 	o.verifyModelClaimsInSegment(ctx, sess, &processedSeq, nil)
 }
 
@@ -474,6 +476,7 @@ func (o *Orch) runAttackSegment(
 		o.emit("round_end", rn, fmt.Sprintf("[%s] %s", hyp.ID, promptLine(stats.Text)))
 
 		afterSeq := segProcessedSeq
+		o.flushNewBotMessages(sess)
 		o.collectLedgerItems(sess, afterSeq)
 		claimCursor := afterSeq
 		newVds := o.verifyModelClaimsInSegment(ctx, sess, &claimCursor, hyp)
@@ -681,6 +684,7 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 		MaxCompactionsPerTurn: 4,
 		Compact:               compact,
 		PreStep: func(c context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
+			o.flushNewBotMessages(sess)
 			if preStepStop != nil && preStepStop() {
 				return kagent.PreStepDecision{Reject: true}
 			}
@@ -732,6 +736,7 @@ func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, co
 		Compact:               compact,
 		PreStep: func(c context.Context, sc kagent.StepContext, claimed []llm.Message) kagent.PreStepDecision {
 			stepCounter++
+			o.flushNewBotMessages(sess)
 			if preStepStop != nil && preStepStop() {
 				return kagent.PreStepDecision{Reject: true}
 			}
@@ -1468,6 +1473,7 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 		res.ToolCalls += stats.ToolCalls
 		res.Rounds = int(o.roundsUsedSnapshot())
+		o.flushNewBotMessages(sess)
 		o.collectLedgerItems(sess, processedSeq)
 		o.verifyModelClaimsInSegment(ctx, sess, &processedSeq, nil)
 		if stats.Text == "" && r > 0 {
@@ -1527,19 +1533,40 @@ func parseBotMessagesFromText(text string) []botMsgParsed {
 	return out
 }
 
-func (o *Orch) emitRunMessagesFromText(text string, seq int64) {
-	o.repliedSeqMu.Lock()
-	if seq <= o.lastBotMsgSeq {
-		o.repliedSeqMu.Unlock()
+// flushNewBotMessages scans session events newer than lastBotMsgSeq and emits
+// any REPLY_TO_BOT / ASK_BOT messages immediately (called every PreStep and at segment end).
+func (o *Orch) flushNewBotMessages(sess *session.Session) {
+	if sess == nil {
 		return
 	}
-	o.lastBotMsgSeq = seq
-	o.repliedSeqMu.Unlock()
-	for _, pm := range parseBotMessagesFromText(text) {
-		extra := map[string]any{"msg_kind": pm.Kind, "seq": seq}
+	events := sess.Events()
+	o.repliedSeqMu.Lock()
+	defer o.repliedSeqMu.Unlock()
+	maxSeen := o.lastBotMsgSeq
+	var emitList []botMsgParsed
+	for _, ev := range events {
+		if ev.Seq <= o.lastBotMsgSeq {
+			continue
+		}
+		if ev.Seq > maxSeen {
+			maxSeen = ev.Seq
+		}
+		if ev.Type != session.EventAssistantMessage {
+			continue
+		}
+		var md session.MessageData
+		if json.Unmarshal(ev.Data, &md) != nil {
+			continue
+		}
+		emitList = append(emitList, parseBotMessagesFromText(md.Message.Text())...)
+	}
+	o.lastBotMsgSeq = maxSeen
+	roundsSnap := int(o.roundsUsedSnapshot())
+	for _, pm := range emitList {
+		extra := map[string]any{"msg_kind": pm.Kind}
 		for k, v := range pm.Extra {
 			extra[k] = v
 		}
-		o.emitData("run_message", int(o.roundsUsedSnapshot()), pm.Body, extra)
+		o.emitData("run_message", roundsSnap, pm.Body, extra)
 	}
 }
