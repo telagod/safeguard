@@ -429,7 +429,12 @@ func containsString(list []string, v string) bool {
 // (or were marked interrupted by server_restarted previously and not user-stopped),
 // so restarts never kill autonomous work. Rounds and tokens_used are preserved.
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, stop_reason='', ended_at=NULL, restarts=restarts+1 WHERE status=$2 OR (status=$3 AND stop_reason='server_restarted')`,
+	// Requeue runs interrupted by server restarts or transient backend/model errors (bounded by restarts<20
+	// so permanently broken tasks never loop forever). Never requeue user-stopped or clean done runs.
+	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET status=$1, stop_reason='', ended_at=NULL, error='', restarts=restarts+1
+WHERE status=$2
+   OR (status=$3 AND stop_reason='server_restarted')
+   OR (status='error' AND restarts < 20 AND (stop_reason LIKE 'backend_init_error%' OR stop_reason LIKE 'error:%' OR error LIKE '%backend_init_error%' OR error LIKE '%sandbox%'))`,
 		RunStatusQueued, RunStatusRunning, RunStatusInterrupted)
 	if err != nil {
 		return 0, err

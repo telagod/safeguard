@@ -63,8 +63,27 @@ type agentRoundStats struct {
 func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 	res := primaryResult{StopReason: "completed", Rounds: o.resumeRound}
 	sandboxWorkdir := path.Join(o.backend.Root(), "work")
-	if err := o.backend.EnsureDir(ctx, sandboxWorkdir); err != nil {
-		res.StopReason = "backend_init_error: " + err.Error()
+	var dirErr error
+	for attempt := 1; attempt <= 6; attempt++ {
+		dirErr = o.backend.EnsureDir(ctx, sandboxWorkdir)
+		if dirErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			res.StopReason = o.stopReasonForCtx(ctx)
+			return res
+		}
+		o.emit("verify", 0, fmt.Sprintf("沙箱工作目录初始化暂遇校验冲突（第 %d/6 次），退避重试中：%s", attempt, dirErr.Error()))
+		wait := time.Duration(1<<minInt(attempt, 4)) * time.Second
+		select {
+		case <-ctx.Done():
+			res.StopReason = o.stopReasonForCtx(ctx)
+			return res
+		case <-time.After(wait):
+		}
+	}
+	if dirErr != nil {
+		res.StopReason = "backend_init_error: " + dirErr.Error()
 		return res
 	}
 
@@ -383,7 +402,7 @@ func (o *Orch) runDiscoveryExpansionPass(ctx context.Context, workdir string, re
 	o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 	res.ToolCalls += stats.ToolCalls
 	o.flushNewBotMessages(sess)
-		o.collectLedgerItems(sess, processedSeq)
+	o.collectLedgerItems(sess, processedSeq)
 	o.verifyModelClaimsInSegment(ctx, sess, &processedSeq, nil)
 }
 
@@ -1498,7 +1517,6 @@ func (o *Orch) seedDeepContinuationHypothesis(cycle int) *Hypothesis {
 	return o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
 }
 
-
 var reReplyToBot = regexp.MustCompile(`(?m)^\s*REPLY_TO_BOT:\s*(.+)$`)
 var reAskBotJSON = regexp.MustCompile(`ASK_BOT:\s*(\{[^
 ]+\})`)
@@ -1570,3 +1588,14 @@ func (o *Orch) flushNewBotMessages(sess *session.Session) {
 		o.emitData("run_message", roundsSnap, pm.Body, extra)
 	}
 }
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// RoundCount and TokenCount expose real-time model-step progress for UI display.
+func (o *Orch) RoundCount() int   { return int(o.roundsUsedSnapshot()) }
+func (o *Orch) TokenCount() int64 { return o.totalTokensUsed() }

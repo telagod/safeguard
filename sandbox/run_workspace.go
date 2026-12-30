@@ -31,7 +31,7 @@ func (c runChecks) matches(other runChecks) bool {
 }
 
 func (c runChecks) bind(ctx context.Context, base, id, leaf string) (runChecks, error) {
-	const attempts = 3
+	const attempts = 12
 	for attempt := 1; ; attempt++ {
 		err := c.verify(ctx, base, id, leaf, 0, WorkerGID)
 		if err == nil {
@@ -42,10 +42,16 @@ func (c runChecks) bind(ctx context.Context, base, id, leaf string) (runChecks, 
 		}
 		var transient transientRunChange
 		if attempt < attempts && errors.As(err, &transient) {
+			// Writers (panel tools / concurrent bash sessions) continuously create files in work/.
+			// Back off 80ms..500ms instead of 3x10ms which caused false untrusted-run verdicts.
+			wait := time.Duration(80*attempt) * time.Millisecond
+			if wait > 500*time.Millisecond {
+				wait = 500 * time.Millisecond
+			}
 			select {
 			case <-ctx.Done():
 				return runChecks{}, ctx.Err()
-			case <-time.After(10 * time.Millisecond):
+			case <-time.After(wait):
 			}
 			continue
 		}

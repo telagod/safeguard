@@ -1,16 +1,16 @@
 package manager
 
 import (
-	"sort"
 	"context"
-	"encoding/base64"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,13 +20,13 @@ import (
 	"github.com/telagod/safeguard/kernel/orch"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"github.com/telagod/safeguard/next/audit"
+	briefpkg "github.com/telagod/safeguard/next/brief"
 	"github.com/telagod/safeguard/next/compliance"
+	"github.com/telagod/safeguard/next/credvault"
+	"github.com/telagod/safeguard/next/cve"
 	"github.com/telagod/safeguard/next/egressctl"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/intel"
-	"github.com/telagod/safeguard/next/cve"
-	briefpkg "github.com/telagod/safeguard/next/brief"
-	"github.com/telagod/safeguard/next/credvault"
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
@@ -88,22 +88,22 @@ type Manager struct {
 	models  *models.Manager
 	prodCli *prodsandbox.Client
 
-	settings  *settings.Manager
-	guard     *netguard.Guard
-	health    *llmpool.Registry
-	intel     *intel.Service
-	cveEng    *cve.Engine
-	notify    *notify.Service
-	monitor   *metrics.Monitor
-	egress    *egressctl.Controller
-	audit     *audit.Tailer
-	usageSink usage.Sink
-	depthMu    sync.Mutex
-	depthLive  map[string]*runDepthLive
-	briefMu    sync.Mutex
-	briefRef   *briefpkg.Refiner
-	box        *models.SecretBox
-	credVault  *credvault.Service
+	settings        *settings.Manager
+	guard           *netguard.Guard
+	health          *llmpool.Registry
+	intel           *intel.Service
+	cveEng          *cve.Engine
+	notify          *notify.Service
+	monitor         *metrics.Monitor
+	egress          *egressctl.Controller
+	audit           *audit.Tailer
+	usageSink       usage.Sink
+	depthMu         sync.Mutex
+	depthLive       map[string]*runDepthLive
+	briefMu         sync.Mutex
+	briefRef        *briefpkg.Refiner
+	box             *models.SecretBox
+	credVault       *credvault.Service
 	runMsgBatchesMu sync.Mutex
 	runMsgBatches   map[string]*runMsgBatch
 
@@ -1036,6 +1036,25 @@ func (m *Manager) AddScope(ctx context.Context, id string, domains, cidrs []stri
 	return updated, nil
 }
 
+// UpdateDenyRulesFromBot updates deny rules requested by a Bot, stripping global
+// kill-switch rules (0.0.0.0/0, ::/0, * wildcard domains) so Bots cannot self-sabotage
+// running tasks by cutting off all network egress.
+func FilterBotDenyRules(rules []store.EgressRule) []store.EgressRule {
+	filtered := make([]store.EgressRule, 0, len(rules))
+	for _, r := range rules {
+		p := strings.TrimSpace(r.Pattern)
+		if p == "0.0.0.0/0" || p == "::/0" || p == "*" || strings.EqualFold(p, "0.0.0.0") {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	return filtered
+}
+
+func (m *Manager) UpdateDenyRulesFromBot(ctx context.Context, id string, rules []store.EgressRule) (*store.Run, error) {
+	return m.UpdateDenyRules(ctx, id, FilterBotDenyRules(rules))
+}
+
 // UpdateDenyRules replaces the run's network deny rules.
 func (m *Manager) UpdateDenyRules(ctx context.Context, id string, rules []store.EgressRule) (*store.Run, error) {
 	clean := make([]store.EgressRule, 0, len(rules))
@@ -1264,7 +1283,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		MaxDuration:     maxDur,
 		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
 		MaxHypothesisAttempts: map[bool]int{true: 3, false: -1}[isVerification], // interactive verification bounded; deep runs unlimited
-		DeepLoop:              !isVerification, // interactive verification exits after completing the requested test & reporting back to Bot
+		DeepLoop:              !isVerification,                                  // interactive verification exits after completing the requested test & reporting back to Bot
 		DeepExpansionRounds:   map[bool]int{true: 2, false: 8}[isVerification],
 		ForkMaxConcurrent:     0,
 		ForkMaxRounds:         0,
@@ -1361,27 +1380,27 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				}
 			}
 			_ = m.store.UpsertLoot(lc, &store.Loot{
-				SecretEnc:      secretToEnc(m, v.Secret),
-				PoCContent:     v.PoCContent,
+				SecretEnc:       secretToEnc(m, v.Secret),
+				PoCContent:      v.PoCContent,
 				BaselineContent: v.BaselineContent,
-				RunID:          r.ID,
-				DedupKey:       v.Key,
-				Kind:           kind,
-				Target:         v.Target,
-				VulnClass:      v.VulnClass,
-				Title:          title,
-				Category:       cat,
-				Severity:       sev,
-				SeveritySource: "auto",
-				Plain:          v.Plain,
-				Fix:            v.Fix,
-				Evidence:       v.PoCEvidence,
-				Verdict:        string(v.Status),
-				Qualification:  qual,
-				SpendUSD:       v.SpendUSD,
-				SpendKnown:     v.SpendKnown,
-				Reason:         v.Reason,
-				Occurrences:    v.Occurrences,
+				RunID:           r.ID,
+				DedupKey:        v.Key,
+				Kind:            kind,
+				Target:          v.Target,
+				VulnClass:       v.VulnClass,
+				Title:           title,
+				Category:        cat,
+				Severity:        sev,
+				SeveritySource:  "auto",
+				Plain:           v.Plain,
+				Fix:             v.Fix,
+				Evidence:        v.PoCEvidence,
+				Verdict:         string(v.Status),
+				Qualification:   qual,
+				SpendUSD:        v.SpendUSD,
+				SpendKnown:      v.SpendKnown,
+				Reason:          v.Reason,
+				Occurrences:     v.Occurrences,
 			})
 			if v.Status == orch.VerdictVerified {
 				platformtools.New(m.store).RecordLootAsset(context.Background(), &store.Loot{RunID: r.ID, Target: v.Target, Plain: v.Plain, VulnClass: v.VulnClass, Category: cat})
@@ -1427,6 +1446,22 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	}
 	ar.orch.Store(o)
 
+	// Live progress flusher: persist real model-step round & token counts every 8s
+	// so the UI never looks stuck at "round 3, 0 tokens" during a long exploit chain.
+	flusherCtx, stopFlusher := context.WithCancel(ctx)
+	go func() {
+		t := time.NewTicker(8 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-flusherCtx.Done():
+				return
+			case <-t.C:
+				_ = m.store.UpdateRunProgress(context.Background(), r.ID, o.RoundCount(), curRestarts, o.TokenCount())
+			}
+		}
+	}()
+	defer stopFlusher()
 	rep, runErr := o.Run(ctx)
 
 	finalStatus := store.RunStatusDone
@@ -1921,7 +1956,6 @@ func briefSanitizeWorkerPrompt(obj string) string {
 	return briefpkg.SanitizeForWorker(obj)
 }
 
-
 // salvageRunL1BeforeDelete packs sessions and saves report.md / NOTES.md into v2_settings (no FK to runs).
 func (m *Manager) salvageRunL1BeforeDelete(ctx context.Context, id string) error {
 	for _, base := range []string{m.cfg.DataDir, filepath.Join(m.cfg.DataDir, "artifacts")} {
@@ -1961,7 +1995,6 @@ func (m *Manager) salvageRunL1BeforeDelete(ctx context.Context, id string) error
 	}
 	return nil
 }
-
 
 // stripLegacyMaskInstructions neutralizes legacy "no plaintext echo / only masked hash / never use these credentials" clauses
 // in Bot-generated objectives so workers never refuse plaintext or stop testing live credentials.
