@@ -216,9 +216,9 @@ func (m *Manager) RunDepthFor(ctx context.Context, r *store.Run) *RunDepth {
 	}
 	if !liveFound {
 		// Read persisted ledger.json from host WorkDir.
-		lr := loadLedgerFile(filepath.Join(m.cfg.DataDir, "runs", r.ID, "ledger.json"))
+		lr := loadLedgerFile(m.ledgerFilePath(r.ID))
 		hyps = lr
-		deadEnds = loadDeadEndsFromJournalOrFile(filepath.Join(m.cfg.DataDir, "runs", r.ID, "ledger.json"))
+		deadEnds = loadDeadEndsFromJournalOrFile(m.ledgerFilePath(r.ID))
 		// Also merge any fork_start/fork_end or deep_cycle signals already persisted in v2_events.
 		forks, expansionCycle, activeID = m.reconstructFromEvents(ctx, r.ID, hyps)
 	}
@@ -486,7 +486,7 @@ func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map
 	for _, r := range runs {
 		cd := RunCardDepth{IsCVEFocused: IsCVEFocusedRun(r)}
 		if r.Status == store.RunStatusRunning || r.Status == store.RunStatusDone {
-			hyps := loadLedgerFile(filepath.Join(m.cfg.DataDir, "runs", r.ID, "ledger.json"))
+			hyps, _ := m.readLedgerDisk(r.ID)
 			cd.HypTotal = len(hyps)
 			for _, h := range hyps {
 				switch h.Status {
@@ -570,4 +570,70 @@ func (m *Manager) BatchQueueBlockedReasons(ctx context.Context, runs []*store.Ru
 		}
 	}
 	return out
+}
+
+
+// ledgerCandidates lists possible on-disk ledger.json paths for a run regardless
+// of whether DATA_DIR was configured as the parent or the artifacts dir itself.
+func (m *Manager) ledgerCandidates(runID string) []string {
+	var paths []string
+	for _, base := range []string{m.cfg.DataDir, filepath.Join(m.cfg.DataDir, "artifacts"), filepath.Dir(m.cfg.DataDir)} {
+		if base == "" {
+			continue
+		}
+		p := filepath.Join(base, "runs", runID, "ledger.json")
+		already := false
+		for _, e := range paths {
+			if e == p {
+				already = true
+				break
+			}
+		}
+		if !already {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+func (m *Manager) ledgerFilePath(runID string) string {
+	cands := m.ledgerCandidates(runID)
+	for _, p := range cands {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			return p
+		}
+	}
+	return cands[0]
+}
+
+func (m *Manager) readLedgerDisk(runID string) ([]*HypothesisView, []string) {
+	// Prefer newest mtime among existing files (in case old runs left stale ones in another root).
+	var bestPath string
+	var bestTime time.Time
+	for _, p := range m.ledgerCandidates(runID) {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			if bestPath == "" || st.ModTime().After(bestTime) {
+				bestPath = p
+				bestTime = st.ModTime()
+			}
+		}
+	}
+	if bestPath == "" {
+		return []*HypothesisView{}, nil
+	}
+	raw, err := os.ReadFile(bestPath)
+	if err != nil {
+		return []*HypothesisView{}, nil
+	}
+	var data struct {
+		Hypotheses []*HypothesisView `json:"hypotheses"`
+		DeadEnds   []string          `json:"dead_ends"`
+	}
+	if json.Unmarshal(raw, &data) != nil {
+		return []*HypothesisView{}, nil
+	}
+	if data.Hypotheses == nil {
+		data.Hypotheses = []*HypothesisView{}
+	}
+	return data.Hypotheses, data.DeadEnds
 }

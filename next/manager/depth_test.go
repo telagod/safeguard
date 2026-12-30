@@ -40,9 +40,14 @@ func TestLoadLedgerAndLiveDepthEvents(t *testing.T) {
 	if err := os.WriteFile(p, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := loadLedgerFile(p)
-	if len(got) != 2 || got[0].ID != "h001" || got[0].BestSignal != "成功执行 id 命令 uid=0" {
-		t.Fatalf("loadLedgerFile got %+v", got)
+	m := &Manager{cfg: Config{DataDir: dir}}
+	// Simulate nested artifacts/runs layout used by cmd/safeguard-next
+	nested := filepath.Join(dir, "runs", "r-test")
+	_ = os.MkdirAll(nested, 0o755)
+	_ = os.WriteFile(filepath.Join(nested, "ledger.json"), b, 0o644)
+	got, dead := m.readLedgerDisk("r-test")
+	if len(got) != 2 || got[0].ID != "h001" || got[0].BestSignal != "成功执行 id 命令 uid=0" || len(dead) != 1 {
+		t.Fatalf("readLedgerDisk got %+v dead=%v", got, dead)
 	}
 
 	dl := &runDepthLive{forks: map[int]*forkLive{}}
