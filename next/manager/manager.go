@@ -18,6 +18,7 @@ import (
 	"github.com/telagod/safeguard/kernel/orch"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
 	"github.com/telagod/safeguard/next/audit"
+	"github.com/telagod/safeguard/next/compliance"
 	"github.com/telagod/safeguard/next/egressctl"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/intel"
@@ -437,6 +438,17 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	if target == "" {
 		return nil, errors.New("target is required")
 	}
+	if ok, why := compliance.IsForbiddenTarget(target); ok {
+		return nil, fmt.Errorf("forbidden target (platform compliance policy): %s", why)
+	}
+	for _, d := range in.ScopeDomains {
+		if ok, why := compliance.IsForbiddenHost(d); ok {
+			return nil, fmt.Errorf("forbidden scope domain %q: %s", d, why)
+		}
+	}
+	if ok, why := compliance.CheckURLsInText(in.Objective); ok {
+		return nil, fmt.Errorf("forbidden target URL in objective: %s", why)
+	}
 	// Validate model config exists early so the user gets immediate feedback.
 	mc, err := m.models.Resolve(ctx, in.ModelConfigID)
 	if err != nil {
@@ -479,6 +491,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		if k := strings.ToLower(strings.TrimSpace(d.Kind)); k != "" {
 			deny = append(deny, store.EgressRule{Kind: k, Pattern: strings.TrimSpace(d.Pattern)})
 		}
+		deny = mergeComplianceDenyRules(deny)
 	}
 	id := newRunID()
 	r := &store.Run{
@@ -844,7 +857,14 @@ func (m *Manager) UpdateProfiles(ctx context.Context, id string, ids []int64, ro
 // AddScope appends operator-supplied domains/CIDRs to a run and bumps its
 // policy_revision so subsequent commands carry an expanded network allowlist.
 func (m *Manager) AddScope(ctx context.Context, id string, domains, cidrs []string, allowPublic bool) (*store.Run, error) {
-	updated, err := m.store.AddRunScope(ctx, id, cleanStrings(domains), cleanStrings(cidrs), allowPublic)
+	var cleanDom []string
+	for _, d := range domains {
+		if ok, _ := compliance.IsForbiddenHost(d); ok {
+			continue
+		}
+		cleanDom = append(cleanDom, d)
+	}
+	updated, err := m.store.AddRunScope(ctx, id, cleanStrings(cleanDom), cleanStrings(cidrs), allowPublic)
 	if err != nil {
 		return nil, err
 	}
@@ -862,11 +882,18 @@ func (m *Manager) UpdateDenyRules(ctx context.Context, id string, rules []store.
 		if k == "" || p == "" {
 			continue
 		}
-		if k != "domain" && k != "cidr" && k != "ip" {
+		switch k {
+		case "domain":
+			k = "domain_suffix"
+		case "ip":
+			k = "exact_ip"
+		case "domain_suffix", "exact_domain", "fuzzy_domain", "cidr", "exact_ip", "fuzzy_ip":
+		default:
 			return nil, fmt.Errorf("invalid deny rule kind %q", r.Kind)
 		}
 		clean = append(clean, store.EgressRule{Kind: k, Pattern: p})
 	}
+	clean = mergeComplianceDenyRules(clean)
 	if _, err := prodsandbox.ValidateDenyRules(toProdDeny(clean)); err != nil {
 		return nil, err
 	}
@@ -979,7 +1006,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		if rev <= 0 {
 			rev = 1
 		}
-		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, toProdDeny(fresh.DenyRules), nil
+		return rev, fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.AllowPublicEgress, toProdDeny(mergeComplianceDenyRules(fresh.DenyRules)), nil
 	}
 
 	var backend *orch.Backend
@@ -995,7 +1022,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 			ScopeDomains:      r.ScopeDomains,
 			ScopeCIDRs:        r.ScopeCIDRs,
 			AllowPublicEgress: r.AllowPublicEgress,
-			DenyRules:         toProdDeny(r.DenyRules),
+			DenyRules:         toProdDeny(mergeComplianceDenyRules(r.DenyRules)),
 			DynamicPolicy:     dynPolicy,
 			MaxTimeoutMS:      300_000,
 		})
@@ -1015,7 +1042,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		ScopeDomains:      r.ScopeDomains,
 		ScopeCIDRs:        r.ScopeCIDRs,
 		AllowPublicEgress: &r.AllowPublicEgress,
-		DenyRules:         toOrchDeny(r.DenyRules),
+		DenyRules:         toOrchDeny(mergeComplianceDenyRules(r.DenyRules)),
 	}
 
 	// Always-on platform bridge: HTTP recording + asset ledger + traffic search inside sandbox.
@@ -1063,7 +1090,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
 	orchCfg := orch.Config{
 		ExtraHelpers:    map[string]string{"orch-platform": orchPlatformHelper},
-		ExtraPromptTail: polTail + "\n\n" + platformPromptTail + "\n\n" + workerAutonomyPromptTail,
+		ExtraPromptTail: polTail + "\n\n" + platformPromptTail + "\n\n" + workerAutonomyPromptTail + "\n\n" + compliance.PromptBlock(),
 		WorkDir:         workDir,
 		Provider:        provider,
 		Model:           modelName,
@@ -1627,3 +1654,31 @@ const workerAutonomyPromptTail = `## 自主目标决策纪律（worker autonomy�
 - 你所在的沙箱默认已允许访问公网（AllowPublicEgress=true），network scope 只是默认白名单而非「禁止探索其它公网目标」的限制；内网/回环/云元数据地址由平台硬性保护无需尝试。
 - 持续开拓与换路：一条路径已确认死路或被明确证伪时，总结排除原因并立即切换到其它假设或目标面，不要对同一个公开站点反复翻页/重复请求空转；发现已验证的真实可利用战果及时 CLAIM，发现新资产随时用 orch-platform record_assets 入库。
 - 不要因为「没有主人指定具体域名」就停下来不干活。`
+
+// mergeComplianceDenyRules merges non-disableable platform exclusion rules into run deny rules.
+func mergeComplianceDenyRules(userRules []store.EgressRule) []store.EgressRule {
+	seen := map[store.EgressRule]bool{}
+	out := make([]store.EgressRule, 0, len(userRules)+300)
+	for _, r := range userRules {
+		k := strings.ToLower(strings.TrimSpace(r.Kind))
+		switch k {
+		case "domain":
+			k = "domain_suffix"
+		case "ip":
+			k = "exact_ip"
+		}
+		cr := store.EgressRule{Kind: k, Pattern: strings.TrimSpace(r.Pattern)}
+		if cr.Pattern != "" && !seen[cr] {
+			seen[cr] = true
+			out = append(out, cr)
+		}
+	}
+	for _, cr := range compliance.DenyRules() {
+		r := store.EgressRule{Kind: cr.Kind, Pattern: cr.Pattern}
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}

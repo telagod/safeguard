@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/telagod/safeguard/next/compliance"
 	"io"
 	"net"
 	"net/http"
@@ -29,30 +30,30 @@ type Service struct {
 func New(st *store.Store) *Service { return &Service{st: st} }
 
 var (
-	portRe    = regexp.MustCompile(`:(\d{1,5})\b`)
-	cidrRe    = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2})\b`)
-	urlRe     = regexp.MustCompile(`https?://[^\s"'<>\\]+`)
-	ipv4Re    = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
-	titleRe   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	portRe  = regexp.MustCompile(`:(\d{1,5})\b`)
+	cidrRe  = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d{1,2})\b`)
+	urlRe   = regexp.MustCompile(`https?://[^\s"'<>\\]+`)
+	ipv4Re  = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
+	titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 )
 
 // AssetInput is one asset observation.
 type AssetInput struct {
-	Type         string   `json:"type"`
-	Domain       string   `json:"domain"`
-	RootDomain   string   `json:"root_domain"`
-	IP           string   `json:"ip"`
-	Port         int      `json:"port"`
-	URL          string   `json:"url"`
-	ServiceName  string   `json:"service_name"`
-	ServiceType  string   `json:"service_type"`
-	AppName      string   `json:"app_name"`
-	Method       string   `json:"method"`
-	StatusCode   int      `json:"status_code"`
-	ContentLength int64   `json:"content_length"`
-	PageTitle    string   `json:"page_title"`
-	ICP          string   `json:"icp"`
-	Technologies []string `json:"technologies"`
+	Type          string   `json:"type"`
+	Domain        string   `json:"domain"`
+	RootDomain    string   `json:"root_domain"`
+	IP            string   `json:"ip"`
+	Port          int      `json:"port"`
+	URL           string   `json:"url"`
+	ServiceName   string   `json:"service_name"`
+	ServiceType   string   `json:"service_type"`
+	AppName       string   `json:"app_name"`
+	Method        string   `json:"method"`
+	StatusCode    int      `json:"status_code"`
+	ContentLength int64    `json:"content_length"`
+	PageTitle     string   `json:"page_title"`
+	ICP           string   `json:"icp"`
+	Technologies  []string `json:"technologies"`
 }
 
 // rootDomainOf extracts an approximate registrable root domain (handles common 2-level TLDs).
@@ -277,6 +278,10 @@ func ExtractAssetsFromText(text string) []AssetInput {
 
 // ScopeCheck verifies rawURL belongs to run scope when scope is restricted.
 func ScopeCheck(r *store.Run, rawURL string) error {
+	// Platform-wide compliance exclusion always precedes scope/public-egress checks.
+	if ok, why := compliance.IsForbiddenURL(rawURL); ok {
+		return fmt.Errorf("blocked by platform target compliance policy: %s (%s)", rawURL, why)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("invalid http(s) URL: %s", rawURL)
@@ -420,6 +425,12 @@ func (s *Service) ExecuteHTTPRequest(ctx context.Context, run *store.Run, method
 }
 
 func (s *Service) checkHostSafe(ctx context.Context, host, port string, run *store.Run) error {
+	// Reject if DNS resolves into forbidden mainland China IP ranges.
+	if ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host); err == nil {
+		if ok, why := compliance.CheckResolvedIPs(ips); ok {
+			return errors.New("blocked by platform target compliance policy: " + why)
+		}
+	}
 	if run != nil && ScopeCheck(run, fmt.Sprintf("https://%s", net.JoinHostPort(host, port))) == nil {
 		// In-scope host/CIDR: allow explicit IP match, for domain names resolve and forbid link-local/metadata only.
 	} else if err := ScopeCheck(run, fmt.Sprintf("http://%s", net.JoinHostPort(host, port))); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/telagod/safeguard/kernel/llm"
 	"github.com/telagod/safeguard/kernel/orch"
 	kernelTool "github.com/telagod/safeguard/kernel/tool"
+	"github.com/telagod/safeguard/next/compliance"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/notify"
@@ -656,7 +657,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 			maxCompactions = 16
 		}
 	}
-	soul := b.Soul + "\n\n" + botSafetyPreamble
+	soul := b.Soul + "\n\n" + botSafetyPreamble + "\n\n" + compliance.PromptBlock()
 	soul += "\n\n" + findings.LoadPolicy(ctx, rt.svc.st).PromptBlock()
 	if sc := rt.svc.SkillCatalogPrompt(ctx); sc != "" {
 		soul += "\n\n" + sc
