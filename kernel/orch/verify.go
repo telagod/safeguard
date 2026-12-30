@@ -457,7 +457,6 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 
 	isRevokedOrDead := out.Verdict == verifier.VerdictRejected || string(out.Liveness) == "revoked" || string(out.Liveness) == "exhausted"
 	isLive := string(out.Liveness) == "live" || string(out.Liveness) == "limited"
-	modelCallable := metaBool(out.Metadata, "model_callable")
 	switch {
 	case qual.Qualified():
 		vd.Status = VerdictVerified
@@ -465,12 +464,12 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 	case isRevokedOrDead:
 		vd.Status = VerdictSealed
 		vd.Reason = reasonLabel(qual.Reason, out.Summary)
-	case isLive && (modelCallable || out.Verdict == verifier.VerdictConfirmed):
-		// Owner policy: a credential that is LIVE / usable is a real finding even if its provider does
-		// not expose a USD balance field (e.g. GCP SA, DB passwords, SaaS tokens, free-tier model keys).
-		// Never seal live credentials solely for missing dollar balance — Bots should keep using them.
+	case isLive && out.Verdict == verifier.VerdictConfirmed:
+		// Owner policy: a credential that is LIVE and VerdictConfirmed (权限/登录已实证可用) is a real finding
+		// even if the provider does not report a USD dollar balance (e.g. GCP SA, DB password, SaaS token, Vertex Express).
+		// Unknown dollar spend must NEVER seal such confirmed credentials — only keys with unconfirmed access or revoked keys do not qualify.
 		vd.Status = VerdictVerified
-		vd.Reason = "凭据存活且已验证可用（未展示美元余额不影响资格），明文已收入凭据库"
+		vd.Reason = "凭据存活且权限/访问已实证确认（未展示美元余额不影响资格），明文已收入凭据库"
 	case qual.Status == verifier.QualificationUnverified || out.Verdict == verifier.VerdictError:
 		vd.Status = VerdictUnverified
 		vd.Reason = reasonLabel(qual.Reason, out.Summary)

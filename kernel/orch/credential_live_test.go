@@ -63,7 +63,7 @@ func TestDefaultCredentialVerifierRealProbesAndGates(t *testing.T) {
 		want   VerdictStatus
 	}{
 		{"rich_key", "sk-rich-1234567890abcdef", VerdictVerified},
-		{"cheap_key", "sk-cheap1234567890abc", VerdictSealed},
+		{"cheap_key", "sk-cheap1234567890abc", VerdictVerified}, // live & confirmed gateway access stays verified even with low dollar budget (owner policy: no $5 hard seal)
 		{"dead_key", "sk-dead1234567890abcdef", VerdictSealed},
 	}
 	for _, tc := range cases {
@@ -81,8 +81,8 @@ func TestDefaultCredentialVerifierRealProbesAndGates(t *testing.T) {
 		}
 		if vds[0].Status == VerdictVerified {
 			// Also verify verifier.EvaluateQualification agrees.
-			if strings.Contains(vds[0].PoCEvidence, tc.secret) {
-				t.Errorf("%s: secret leaked in evidence", tc.name)
+			if vds[0].Secret != tc.secret {
+				t.Errorf("%s: Verdict must carry full plaintext Secret per owner policy", tc.name)
 			}
 		}
 	}

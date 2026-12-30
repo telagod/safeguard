@@ -234,18 +234,16 @@ func TestOrchCredentialQualificationAndRedaction(t *testing.T) {
 	if len(rep.Verified) != 1 {
 		t.Fatalf("expected 1 verified credential, got %+v / excluded %+v", rep.Verified, rep.Excluded)
 	}
-	if len(rep.Excluded) != 1 || rep.Excluded[0].Status != VerdictSealed {
-		t.Fatalf("expected 1 sealed credential, got %+v", rep.Excluded)
+	// New owner policy: unproven balance key is unverified (NOT sealed away as dead), and retains plaintext.
+	if len(rep.Excluded) != 1 || rep.Excluded[0].Status != VerdictUnverified || rep.Excluded[0].Secret == "" {
+		t.Fatalf("expected 1 unverified plaintext credential (not sealed), got %+v", rep.Excluded)
 	}
 	if !rep.Verified[0].SpendKnown || rep.Verified[0].SpendUSD <= 5 {
 		t.Fatalf("expected spend > $5 recorded, got %+v", rep.Verified[0])
 	}
-	// Raw secret must NOT appear in report.md PoC evidence.
-	if strings.Contains(rep.Verified[0].PoCEvidence, secret) {
-		t.Fatalf("raw secret leaked into PoCEvidence: %s", rep.Verified[0].PoCEvidence)
-	}
-	if strings.Contains(rep.Verified[0].PoCEvidence, secret) {
-		t.Fatalf("raw secret leaked in PoCEvidence: %s", rep.Verified[0].PoCEvidence)
+	// Raw secret IS preserved on Verdict.Secret (owner requires plaintext visibility).
+	if rep.Verified[0].Secret != secret {
+		t.Fatalf("Verdict.Secret must contain full plaintext secret, got %q", rep.Verified[0].Secret)
 	}
 }
 
