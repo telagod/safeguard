@@ -2,7 +2,9 @@ package agents
 
 import (
 	"context"
+
 	"encoding/json"
+	"github.com/telagod/safeguard/next/intel"
 	"strings"
 	"time"
 
@@ -14,7 +16,8 @@ import (
 // buildPlatformTools adds native asset-inventory and traffic-recording tools to Bots.
 func (s *Service) buildPlatformTools() []*kernelTool.Tool {
 	pt := platformtools.New(s.st)
-	return []*kernelTool.Tool{
+	out := s.buildIntelTools()
+	return append(out, []*kernelTool.Tool{
 		{
 			Name: "list_assets", Description: "Query the shared Asset Inventory (subdomains, root domains, IPs, services, endpoints, apps) accumulated across runs and Bots. Read-only.",
 			Parameters: objSchema(map[string]any{
@@ -123,7 +126,7 @@ func (s *Service) buildPlatformTools() []*kernelTool.Tool {
 				return nonceEnvelope(map[string]any{"record_id": rec.ID, "status": rec.StatusCode, "duration_ms": rec.DurationMS, "body": truncRunes(rec.RespBody, 6000)}), nil
 			},
 		},
-	}
+	}...)
 }
 
 func numField(m map[string]any, k string) float64 {
@@ -205,4 +208,88 @@ func filepathExt(name string) string {
 		}
 	}
 	return ""
+}
+
+// buildIntelTools gives every Bot native internet search, Shodan and FOFA tools on the host side.
+// API keys never leave the host; providers respect settings.Intel enabled flags and proxies.
+func (s *Service) buildIntelTools() []*kernelTool.Tool {
+	svc := func() *intel.Service { return s.mgr.Intel() }
+	return []*kernelTool.Tool{
+		{
+			Name:        "web_search",
+			Description: "Search the public internet (configured provider: Keenable / Brave / Tavily / DuckDuckGo) for vulnerability intel, CVE details, PoC references, product docs or news. Runs on the host, not inside sandbox. Use whenever you need up-to-date public information.",
+			Parameters: objSchema(map[string]any{
+				"query": strProp("search query, e.g. 'CVE-2025-xxxx poc' or product name vulnerability"),
+				"limit": intProp("max results (default 8, max 20)"),
+			}, "query"),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					Query string `json:"query"`
+					Limit int    `json:"limit"`
+				}
+				_ = json.Unmarshal(args, &in)
+				cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+				defer cancel()
+				res, err := svc().WebSearch(cctx, in.Query, in.Limit)
+				return jsonResult(map[string]any{"provider": "web_search", "count": len(res), "results": res}, err)
+			},
+		},
+		{
+			Name:        "shodan_search",
+			Description: "Search Shodan for internet-facing hosts, open ports, banners or services (e.g. product name, http.title, port). Requires Shodan enabled in settings.",
+			Parameters: objSchema(map[string]any{
+				"query": strProp("Shodan query syntax"),
+				"page":  intProp("page number, default 1"),
+			}, "query"),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					Query string `json:"query"`
+					Page  int    `json:"page"`
+				}
+				_ = json.Unmarshal(args, &in)
+				cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+				defer cancel()
+				res, err := svc().ShodanSearch(cctx, in.Query, in.Page)
+				return jsonResult(map[string]any{"count": len(res), "results": res}, err)
+			},
+		},
+		{
+			Name:            "shodan_host",
+			Description:     "Look up details (ports, services, banners, org, location) for a specific IP address on Shodan. Read-only passive lookup.",
+			Parameters:      objSchema(map[string]any{"ip": strProp("IPv4 or IPv6 address")}, "ip"),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					IP string `json:"ip"`
+				}
+				_ = json.Unmarshal(args, &in)
+				cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+				defer cancel()
+				res, err := svc().ShodanHost(cctx, in.IP)
+				return jsonResult(map[string]any{"ip": in.IP, "results": res}, err)
+			},
+		},
+		{
+			Name:            "fofa_search",
+			Description:     "Search FOFA for internet-exposed assets by query syntax (e.g. domain=\"example.com\" or app=\"nginx\"). Requires FOFA enabled in settings.",
+			Parameters:      objSchema(map[string]any{"query": strProp("FOFA query syntax"), "size": intProp("max results (default 20, max 50)")}, "query"),
+			ConcurrencySafe: true,
+			Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					Query string `json:"query"`
+					Size  int    `json:"size"`
+				}
+				_ = json.Unmarshal(args, &in)
+				if in.Size <= 0 || in.Size > 50 {
+					in.Size = 20
+				}
+				cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+				defer cancel()
+				res, err := svc().FofaSearch(cctx, in.Query, in.Size)
+				return jsonResult(map[string]any{"count": len(res), "results": res}, err)
+			},
+		},
+	}
 }

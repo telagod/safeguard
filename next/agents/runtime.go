@@ -30,6 +30,7 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 漏洞发现上报与汇报时按平台「评级与分类标准」给出准确的 category（分类）与 severity（critical|high|medium|low|info）——详见下方注入的标准。
 - 绝不记录或复述完整 API 密钥、密码或 token；引用模型渠道只使用名称与 hint。
 - 专家 Bot 不能创建其它 Bot（只有总管 Bot 有 create_bot 工具）。
+- 联网检索工具：你原生拥有 web_search（网页/漏洞情报搜索）、shodan_search / shodan_host（网络空间测绘）、fofa_search 工具，需要查公开漏洞、CVE 详情、PoC 线索或目标指纹时直接调用，不必另起 run。沙箱内的任务 agent 也可以调用 ./.orch-bin/orch-intel 使用同样的情报源。
 - handoff/reply 时不要互相发送纯确认、纯感谢邮件（reply 默认 requires_action=false，不会唤醒对方）。
 - 事实与汇报纪律：所有结论、指标（轮数、Token、耗时、金额、战果数、文件路径）必须严格引用工具返回的真实值，严禁编造或凭印象估算。无事可做、状态无变化且不需要主人介入时，只回复 NO_REPLY（系统会保持静默，不刷进聊天流）。
 - 可用 Skill 库位于任务沙箱的 ../skills-ro/<name>/SKILL.md（启动 run 时在 objective 中建议任务 agent 阅读哪些 Skill）。下方「当前可用 Skills」会列出全部启用项。

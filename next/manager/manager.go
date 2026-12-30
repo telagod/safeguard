@@ -1005,11 +1005,9 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		_ = m.startPlatformBridge(ctx, r, bridgeWorkHost)
 	}
 
-	// Optional external-intelligence broker (file bridge inside the sandbox work dir).
-	var intelCfg func(*orch.Config)
-	if r.EnableIntel {
-		intelCfg = m.startIntelBroker(ctx, r)
-	}
+	// External-intelligence broker (file bridge inside the sandbox work dir).
+	// Always available; individual providers check settings.Intel enabled flags at call time.
+	intelCfg := m.startIntelBroker(ctx, r)
 
 	// Track progress for periodic DB flush.
 	var curRounds, curRestarts int
@@ -1354,9 +1352,12 @@ func (m *Manager) startIntelBroker(ctx context.Context, r *store.Run) func(*orch
 		leaf := fmt.Sprintf("i%d", r.RunSeq)
 		// Host path of the sandbox work directory (mounted identically into the runner).
 		hostWork := filepath.Join(m.cfg.WorkspaceRoot, r.ID, leaf, "work")
-		_ = os.MkdirAll(filepath.Join(hostWork, ".intel", "req"), 0o777)
-		_ = os.MkdirAll(filepath.Join(hostWork, ".intel", "res"), 0o777)
-		go m.runIntelBroker(ctx, hostWork, 30*time.Second)
+		intelDir := filepath.Join(hostWork, ".intel")
+		for _, d := range []string{intelDir, filepath.Join(intelDir, "req"), filepath.Join(intelDir, "res")} {
+			_ = os.MkdirAll(d, 0o1777)
+			_ = os.Chmod(d, 0o1777)
+		}
+		go m.runIntelBroker(ctx, hostWork)
 	}
 }
 
@@ -1367,22 +1368,21 @@ const intelPromptTail = `External intelligence helper (only if the host enabled 
 - ./.orch-bin/orch-intel fofa '<query>'              — FOFA asset search
 The helper is a plain Python script run via bash; it sends the query to the host (which holds the API keys) and prints JSON results. Use it for passive OSINT on the target; it does not consume the sandbox network scope.`
 
-func (m *Manager) runIntelBroker(ctx context.Context, workDir string, perRunTimeout time.Duration) {
-	reqDir := filepath.Join(workDir, ".intel", "req")
-	resDir := filepath.Join(workDir, ".intel", "res")
-	deadline := time.Now().Add(perRunTimeout * 60) // capped per-run window (30 min)
-	handled := 0
-	const maxPerRun = 20
-	t := time.NewTicker(500 * time.Millisecond)
+func (m *Manager) runIntelBroker(ctx context.Context, workDir string) {
+	intelRoot := filepath.Join(workDir, ".intel")
+	reqDir := filepath.Join(intelRoot, "req")
+	resDir := filepath.Join(intelRoot, "res")
+	for _, d := range []string{intelRoot, reqDir, resDir} {
+		_ = os.MkdirAll(d, 0o1777)
+		_ = os.Chmod(d, 0o1777)
+	}
+	t := time.NewTicker(400 * time.Millisecond)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-		}
-		if time.Now().After(deadline) {
-			return
 		}
 		entries, err := os.ReadDir(reqDir)
 		if err != nil {
@@ -1408,24 +1408,20 @@ func (m *Manager) runIntelBroker(ctx context.Context, workDir string, perRunTime
 				continue
 			}
 			resp := map[string]any{"id": id, "ok": false}
-			if handled >= maxPerRun {
-				resp["error"] = "intel quota for this run exceeded (max 20 calls)"
+			cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+			out, xerr := m.intel.Execute(cctx, req.Cmd)
+			cancel()
+			if xerr != nil {
+				resp["error"] = xerr.Error()
 			} else {
-				cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-				out, xerr := m.intel.Execute(cctx, req.Cmd)
-				cancel()
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["output"] = out
-				}
-				handled++
+				resp["ok"] = true
+				resp["output"] = out
 			}
 			b, _ := json.Marshal(resp)
+			_ = os.MkdirAll(resDir, 0o1777)
 			tmp := filepath.Join(resDir, id+".json.tmp")
-			_ = os.MkdirAll(resDir, 0o777)
 			if os.WriteFile(tmp, b, 0o666) == nil {
+				_ = os.Chmod(tmp, 0o666)
 				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
 			}
 		}
@@ -1447,7 +1443,12 @@ the JSON answer under .intel/res/ (up to 45 seconds) and prints it.
 """
 import json, os, sys, time, uuid
 
-BASE = '.intel'
+# .orch-bin lives under the sandbox work root (work/.orch-bin/orch-intel)
+_script_dir = os.path.dirname(os.path.abspath(__file__))
+if os.path.basename(_script_dir) == '.orch-bin':
+    BASE = os.path.join(os.path.dirname(_script_dir), '.intel')
+else:
+    BASE = os.path.join(os.getcwd(), '.intel')
 REQ = os.path.join(BASE, 'req')
 RES = os.path.join(BASE, 'res')
 
