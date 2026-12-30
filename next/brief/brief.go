@@ -154,7 +154,11 @@ func FromText(objective, target string) Card {
 		case "facts":
 			c.KnownFacts = appendLimited(c.KnownFacts, cleanFact(seg), 10)
 		default:
-			c.Goals = appendLimited(c.Goals, cleanGoal(seg), 8)
+			g := cleanGoal(seg)
+			if strings.HasPrefix(g, "先读并遵循") || strings.HasPrefix(g, "先阅读") || (strings.Contains(g, "../skills-ro/") && strings.Count(g, "SKILL.md") >= 2 && len([]rune(g)) < 220) {
+				continue // pure skill-reading instruction, skills chips already display this cleanly
+			}
+			c.Goals = appendLimited(c.Goals, g, 8)
 		}
 	}
 
@@ -164,6 +168,17 @@ func FromText(objective, target string) Card {
 	if c.Headline == "" {
 		c.Headline = target
 	}
+	// Deduplicate goals that are nearly identical to the headline.
+	var filteredGoals []string
+	headNorm := strings.TrimRight(c.Headline, "。…")
+	for _, g := range c.Goals {
+		gn := strings.TrimRight(g, "。…")
+		if gn == headNorm || strings.HasPrefix(gn, headNorm) {
+			continue
+		}
+		filteredGoals = append(filteredGoals, g)
+	}
+	c.Goals = filteredGoals
 	// Target hint: prefer a concrete IP:port or host:port URL inside objective that differs from a generic platform domain.
 	c.TargetHint = extractTargetHint(raw, target)
 	// Summary: short join of headline plus first 1-2 sentences that add context (not identical to goals).
@@ -256,7 +271,14 @@ func firstMeaningfulHeadline(segs []string) string {
 			continue
 		}
 		if t != "" {
-			return t
+			// Cut at first Chinese period so headline never drags in "原 run xxx 已挂死" follow-on noise
+			if i := strings.Index(t, "。"); i > 4 {
+				t = t[:i]
+			}
+			if i := strings.Index(t, "原 run "); i > 0 {
+				t = strings.TrimSpace(t[:i])
+			}
+			return strings.TrimRight(t, "。；; ")
 		}
 	}
 	return ""

@@ -2,6 +2,8 @@ package brief
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -86,7 +88,8 @@ func (r *Refiner) refineAsync(runID, key, h, objective, target string, refineFn 
 	defer cancel()
 	card, model, err := refineFn(ctx, objective)
 	if err != nil || (strings.TrimSpace(card.Headline) == "" && len(card.Goals) == 0) {
-		// Do not cache failures; deterministic fallback stays shown.
+		// Do not cache failures; deterministic fallback stays shown. Log for diagnostics.
+		fmt.Fprintf(os.Stderr, "[safeguard-next] brief LLM refine failed for run %s: err=%v headline_empty=%v\n", runID, err, strings.TrimSpace(card.Headline) == "")
 		return
 	}
 	card = sanitizeCard(card)
@@ -173,7 +176,8 @@ func CallLLMForCard(ctx context.Context, prov llm.Provider, model, rawObjective 
 		Model:     model,
 		System:    sys,
 		Messages:  []llm.Message{llm.NewTextMessage(llm.RoleUser, clipRunes(rawObjective, 9000))},
-		MaxTokens: 1800,
+		MaxTokens:    4096,
+		ThinkingType: "disabled",
 	}
 	var b strings.Builder
 	for ev, err := range prov.Stream(ctx, req) {

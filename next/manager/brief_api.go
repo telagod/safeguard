@@ -60,6 +60,9 @@ func (m *Manager) refineBriefWithLLM(ctx context.Context, rawObj string) (briefp
 }
 
 func (m *Manager) resolveSummaryProvider(ctx context.Context, mc *models.Config) (llm.Provider, string, error) {
+	mcLocal := *mc
+	mcLocal.ThinkingType = "disabled" // brief extraction is a formatting task: skip chain-of-thought for fast, non-empty JSON
+	_ = mcLocal
 	st := m.settings.Current(ctx)
 	prov := llmcfg.BuildForRun(m.guard, llmcfg.ResolverAdapter{M: m.models}, m.usageSink, m.health,
 		st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(m.retryPolicy()), mc.ID, nil)
