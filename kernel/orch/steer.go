@@ -37,3 +37,15 @@ func (o *Orch) drainSteer() []llm.Message {
 		}
 	}
 }
+
+// SteerFromBot injects a message from the responsible Bot (bidirectional channel).
+// It frames the text clearly as an instruction from the supervising Bot and asks
+// the worker to reply with REPLY_TO_BOT: ... once acted upon.
+func (o *Orch) SteerFromBot(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	wrapped := "【负责 Bot 发来的消息 · 请优先执行，并在执行后用 `REPLY_TO_BOT: <执行结果与下一步建议>` 汇报给 Bot】\n" + text
+	return o.Steer(wrapped)
+}

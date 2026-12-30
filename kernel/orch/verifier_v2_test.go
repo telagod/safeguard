@@ -277,8 +277,10 @@ func TestAutoHarvestCredentialsFindsLeakedKeyWithoutModelClaim(t *testing.T) {
 		t.Fatal("expected one unverified lead keyed by credential hash")
 	}
 	_, leads := Render(Report{Excluded: got})
-	if !strings.Contains(leads, vd.Reason) || strings.Contains(leads+mustJSONString(got)+mustJSONString(callbacks)+mustJSONString(o.verdicts), secret) {
-		t.Fatal("missing or unredacted credential lead")
+	// Owner policy: credentials are stored and displayed in plaintext (never masked);
+	// auto-discovery still never sends external verification probes by itself.
+	if !strings.Contains(leads, vd.Reason) || vd.Secret != secret {
+		t.Fatal("credential lead should carry plaintext Secret field on Verdict")
 	}
 	// Explicitly authorized verification remains available for a later CLAIM.
 	claim := map[string]string{"kind": "credential", "target": "openai", "provider": "openai", "secret": secret, "plain": "配置中出现了疑似泄露的凭据", "fix": "轮换凭据"}
@@ -303,7 +305,7 @@ func TestCredentialClaimRequiresExplicitVerifier(t *testing.T) {
 	if vd.Status != VerdictUnverified || !strings.Contains(vd.Reason, "未启用") || v.cfg.Credentials != nil {
 		t.Fatal("credential verification should be disabled by default")
 	}
-	if !strings.Contains(vd.Reason, maskSecretHash(claim.Secret)) || strings.Contains(mustJSONString(vd), claim.Secret) {
-		t.Fatal("expected a redacted credential verdict")
+	if !strings.Contains(vd.Reason, maskSecretHash(claim.Secret)) || vd.Secret != claim.Secret {
+		t.Fatal("expected unverified credential verdict to carry full plaintext secret per owner policy")
 	}
 }

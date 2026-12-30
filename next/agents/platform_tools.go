@@ -15,7 +15,10 @@ import (
 	"github.com/telagod/safeguard/next/store"
 )
 
-// buildPlatformTools adds native asset-inventory and traffic-recording tools to Bots.
+// buildPlatformTools adds read-only inventory/traffic query tools to Bots.
+// NOTE: `http_request` was intentionally REMOVED from Bots — Bots are managers/dispatchers
+// that send messages to task agents (`send_run_message` / `launch_run`); active HTTP probing
+// of targets belongs exclusively to sandbox task agents.
 func (s *Service) buildPlatformTools() []*kernelTool.Tool {
 	pt := platformtools.New(s.st)
 	out := s.buildIntelTools()
@@ -102,30 +105,6 @@ func (s *Service) buildPlatformTools() []*kernelTool.Tool {
 					return "", err
 				}
 				return nonceEnvelope(map[string]any{"record": rec}), nil
-			},
-		},
-		{
-			Name: "http_request", Description: "Send an HTTP request from the host (subject to scope & SSRF checks) and record full headers/body into Traffic so it can be retrieved later with traffic_get. For heavy probing prefer launch_run in the sandbox.",
-			Parameters: objSchema(map[string]any{
-				"method": strProp("GET|POST|PUT|DELETE|OPTIONS|HEAD"), "url": strProp("full http(s) URL"),
-				"body": strProp("request body (optional)"), "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
-			}, "method", "url"),
-			Timeout: 45 * time.Second,
-			Execute: func(c context.Context, args json.RawMessage) (string, error) {
-				var b struct {
-					Method  string            `json:"method"`
-					URL     string            `json:"url"`
-					Body    string            `json:"body"`
-					Headers map[string]string `json:"headers"`
-				}
-				if err := decodeArgs(args, &b); err != nil {
-					return "", err
-				}
-				rec, err := pt.ExecuteHTTPRequest(c, nil, b.Method, b.URL, b.Body, b.Headers, 25)
-				if err != nil {
-					return nonceEnvelope(map[string]any{"error": err.Error(), "record_id": recID(rec), "status": statusOf(rec)}), nil
-				}
-				return nonceEnvelope(map[string]any{"record_id": rec.ID, "status": rec.StatusCode, "duration_ms": rec.DurationMS, "body": truncRunes(rec.RespBody, 6000)}), nil
 			},
 		},
 	}...)

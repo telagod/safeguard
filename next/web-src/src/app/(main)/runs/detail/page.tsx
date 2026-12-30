@@ -23,6 +23,7 @@ import { toast } from "sonner";
 import { BriefCard, truncateText } from "@/components/runs/brief-card";
 import { DepthTab } from "@/components/runs/detail/depth-tab";
 import { EgressTab } from "@/components/runs/detail/egress-tab";
+import { FilesTab } from "@/components/runs/detail/files-tab";
 import { LiveStreamTab } from "@/components/runs/detail/live-stream-tab";
 import { LootTab } from "@/components/runs/detail/loot-tab";
 import { OverviewTab } from "@/components/runs/detail/overview-tab";
@@ -62,7 +63,7 @@ import { formatDurationMs, formatTokens } from "@/lib/format";
 import type { BotInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const DETAIL_TABS = ["overview", "depth", "stream", "loot", "egress", "usage", "report"] as const;
+const DETAIL_TABS = ["overview", "depth", "stream", "loot", "files", "egress", "usage", "report"] as const;
 
 export default function RunDetailPage() {
   const router = useRouter();
@@ -492,6 +493,7 @@ export default function RunDetailPage() {
                       {verified.length + excluded.length}
                     </Badge>
                   </TabsTrigger>
+                  <TabsTrigger value="files">{t("Files")}</TabsTrigger>
                   <TabsTrigger value="egress">{t("Network (Egress)")}</TabsTrigger>
                   <TabsTrigger value="usage">{t("Usage")}</TabsTrigger>
                   <TabsTrigger value="report">{t("Report")}</TabsTrigger>
@@ -533,6 +535,10 @@ export default function RunDetailPage() {
 
               <TabsContent value="loot">
                 <LootTab verified={verified} excluded={excluded} onUpdated={() => void detailSnap.refresh(true)} />
+              </TabsContent>
+
+              <TabsContent value="files">
+                <FilesTab runId={run.id} />
               </TabsContent>
 
               <TabsContent value="egress">

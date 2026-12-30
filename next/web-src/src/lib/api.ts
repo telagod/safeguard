@@ -24,8 +24,10 @@ import type {
   ChatInfo,
   ChatMessage,
   CreateBotInput,
+  CreateCredentialInput,
   CreateRunInput,
   CreateRunResult,
+  CredentialItem,
   DefaultsSettings,
   EgressRule,
   EgressSettings,
@@ -62,11 +64,15 @@ import type {
   RunDepth,
   RunEgressEvent,
   RunEvent,
+  RunFileContent,
+  RunFileEntry,
   RunStats,
   SandboxResponse,
   SchedulerInfo,
   SettingsResponse,
   SkillSummary,
+  StorageGuardResult,
+  StorageStats,
   SupervisorStatus,
   SupervisorWakeup,
   UpdateBotPatch,
@@ -229,6 +235,23 @@ export const api = {
     get<{ items: RunEgressEvent[] }>(`/runs/${encodeURIComponent(id)}/egress${qs({ after, limit })}`, signal),
   runUsage: (id: string, limit = 200, signal?: AbortSignal) =>
     get<{ totals: UsageTotals; items: LLMUsage[] }>(`/runs/${encodeURIComponent(id)}/usage${qs({ limit })}`, signal),
+  runFiles: (id: string, signal?: AbortSignal) =>
+    get<{ items: RunFileEntry[]; work_dir_bytes: number; archive_bytes: number }>(
+      `/runs/${encodeURIComponent(id)}/files`,
+      signal,
+    ),
+  runFileContent: (id: string, path: string, signal?: AbortSignal) =>
+    get<RunFileContent>(`/runs/${encodeURIComponent(id)}/files/content${qs({ path })}`, signal),
+
+  // --- credentials ---
+  credentials: (signal?: AbortSignal) => get<{ items: CredentialItem[] }>("/credentials", signal),
+  createCredential: (body: CreateCredentialInput) => post<{ item: CredentialItem }>("/credentials", body),
+  probeCredential: (id: number) => post<{ item: CredentialItem }>(`/credentials/${id}/probe`),
+  deleteCredential: (id: number) => del<{ ok: boolean }>(`/credentials/${id}`),
+
+  // --- storage ---
+  storageStats: (signal?: AbortSignal) => get<StorageStats>("/storage/stats", signal),
+  runStorageGuard: (mode: "compress" | "hard") => post<StorageGuardResult>("/storage/guard", { mode }),
 
   // --- loot ---
   loot: (
@@ -471,10 +494,46 @@ export const api = {
       ...(run_ids?.length ? { run_ids } : {}),
     }),
 
-  // --- exports ---
+// --- exports ---
   usageExportUrl: (limit = 1000) => `${API_BASE}/usage/export.csv${qs({ limit })}`,
   runReportUrl: (id: string) => `${API_BASE}/runs/${encodeURIComponent(id)}/report`,
 };
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const starMatch = /filename\*\s*=\s*UTF-8''([^;\n]+)/i.exec(header);
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim());
+    } catch {
+      return starMatch[1].trim();
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";\n]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() || null;
+}
+
+export async function downloadRunFile(id: string, path?: string): Promise<void> {
+  const cleanPath = path?.trim() ?? "";
+  const endpoint = cleanPath
+    ? `/runs/${encodeURIComponent(id)}/files/download${qs({ path: cleanPath })}`
+    : `/runs/${encodeURIComponent(id)}/export-zip`;
+  const r = await apiFetch(endpoint, { method: "GET" });
+  if (!r.ok) {
+    throw new ApiError(await errorMessage(r, `GET ${endpoint}: ${r.status}`), r.status);
+  }
+  const blob = await r.blob();
+  const fallbackName = cleanPath ? cleanPath.split("/").pop() || "file" : `run-${id}-bundle.zip`;
+  const filename = parseContentDispositionFilename(r.headers.get("content-disposition")) || fallbackName;
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
 
 async function publicGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   const r = await publicFetch(path, { signal });

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { categoryLabel, SeverityBadge } from "@/components/findings-meta";
+import { LootPlaintextBlocks } from "@/components/loot-plaintext-blocks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -108,6 +109,8 @@ function LootItemCard({ item, onSaved }: { item: Loot; onSaved: () => void }) {
       </CardHeader>
       <CardContent className="grid gap-3 text-xs">
         <p className="text-sm leading-relaxed whitespace-pre-wrap">{item.plain}</p>
+
+        <LootPlaintextBlocks item={item} />
 
         {item.reason && (
           <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-800 dark:text-amber-300">

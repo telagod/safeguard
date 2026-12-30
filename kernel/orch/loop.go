@@ -1491,3 +1491,55 @@ func (o *Orch) seedDeepContinuationHypothesis(cycle int) *Hypothesis {
 	}
 	return o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
 }
+
+
+var reReplyToBot = regexp.MustCompile(`(?m)^\s*REPLY_TO_BOT:\s*(.+)$`)
+var reAskBotJSON = regexp.MustCompile(`ASK_BOT:\s*(\{[^
+]+\})`)
+
+type botMsgParsed struct {
+	Kind  string
+	Body  string
+	Extra map[string]any
+}
+
+func parseBotMessagesFromText(text string) []botMsgParsed {
+	var out []botMsgParsed
+	for _, m := range reReplyToBot.FindAllStringSubmatch(text, -1) {
+		body := strings.TrimSpace(m[1])
+		if body == "" {
+			continue
+		}
+		if len([]rune(body)) > 1500 {
+			body = string([]rune(body)[:1500]) + "…"
+		}
+		out = append(out, botMsgParsed{Kind: "reply", Body: body})
+	}
+	for _, m := range reAskBotJSON.FindAllStringSubmatch(text, -1) {
+		var q struct {
+			Question string   `json:"question"`
+			Options  []string `json:"options"`
+		}
+		if json.Unmarshal([]byte(m[1]), &q) == nil && strings.TrimSpace(q.Question) != "" {
+			out = append(out, botMsgParsed{Kind: "question", Body: strings.TrimSpace(q.Question), Extra: map[string]any{"options": q.Options}})
+		}
+	}
+	return out
+}
+
+func (o *Orch) emitRunMessagesFromText(text string, seq int64) {
+	o.repliedSeqMu.Lock()
+	if seq <= o.lastBotMsgSeq {
+		o.repliedSeqMu.Unlock()
+		return
+	}
+	o.lastBotMsgSeq = seq
+	o.repliedSeqMu.Unlock()
+	for _, pm := range parseBotMessagesFromText(text) {
+		extra := map[string]any{"msg_kind": pm.Kind, "seq": seq}
+		for k, v := range pm.Extra {
+			extra[k] = v
+		}
+		o.emitData("run_message", int(o.roundsUsedSnapshot()), pm.Body, extra)
+	}
+}

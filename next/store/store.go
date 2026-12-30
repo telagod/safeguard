@@ -113,6 +113,13 @@ type Loot struct {
 	Disposition string   `json:"disposition,omitempty"` // open | confirmed | reported | accepted | rejected | fixed | ignored | duplicate | sealed
 	Note        string   `json:"note,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
+
+	// L0 plaintext fields (archived in DB permanently, never masked).
+	Secret         string `json:"secret,omitempty"`
+	PoCContent     string `json:"poc_content,omitempty"`
+	BaselineContent string `json:"baseline_content,omitempty"`
+
+	SecretEnc string `json:"-"`
 }
 
 // Event is a stream record stored in v2_events for SSE replay & live tail.
@@ -662,6 +669,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if err := s.migrateAssetsAndTraffic(ctx); err != nil {
 		return fmt.Errorf("v2 assets/traffic migrate: %w", err)
+	}
+	if err := s.migrateRunMessages(ctx); err != nil {
+		return fmt.Errorf("v2 run messages migrate: %w", err)
+	}
+	if err := s.migrateCredentialVault(ctx); err != nil {
+		return fmt.Errorf("v2 credential vault migrate: %w", err)
 	}
 	if err := s.migrateDepthUnlimited(ctx); err != nil {
 		return err

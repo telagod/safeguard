@@ -110,6 +110,22 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("POST /api/runs", s.handleCreateRun)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
 	mux.HandleFunc("GET /api/runs/{id}/depth", s.handleGetRunDepth)
+	mux.HandleFunc("GET /api/runs/{id}/files", s.handleGetRunFiles)
+	mux.HandleFunc("GET /api/runs/{id}/files/content", s.handleGetRunFileContent)
+	mux.HandleFunc("GET /api/runs/{id}/files/download", s.handleDownloadRunFile)
+	mux.HandleFunc("GET /api/runs/{id}/export-zip", s.handleExportRunZip)
+	mux.HandleFunc("GET /api/runs/{id}/messages", s.handleListRunMessages)
+	mux.HandleFunc("POST /api/runs/{id}/messages", s.handleSendRunMessageAPI)
+
+	// Plaintext Credential Vault
+	mux.HandleFunc("GET /api/credentials", s.handleListCredentials)
+	mux.HandleFunc("POST /api/credentials", s.handleCreateCredential)
+	mux.HandleFunc("POST /api/credentials/{id}/probe", s.handleProbeCredential)
+	mux.HandleFunc("DELETE /api/credentials/{id}", s.handleDeleteCredential)
+
+	// Storage tiering & guard
+	mux.HandleFunc("GET /api/storage/stats", s.handleStorageStats)
+	mux.HandleFunc("POST /api/storage/guard", s.handleRunStorageGuard)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
 	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStopRun)
 	mux.HandleFunc("POST /api/runs/{id}/extend", s.handleExtendRun)

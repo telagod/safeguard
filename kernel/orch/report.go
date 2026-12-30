@@ -112,6 +112,13 @@ type Verdict struct {
 	SpendUSD    float64       `json:"spend_usd,omitempty"`
 	SpendKnown  bool          `json:"spend_known,omitempty"`
 	Occurrences int           `json:"occurrences,omitempty"`
+
+	// Plaintext PoC archival & credential storage (never masked).
+	Secret          string `json:"secret,omitempty"`
+	PoCScript       string `json:"poc_script,omitempty"`
+	PoCContent      string `json:"poc_content,omitempty"`
+	BaselineScript  string `json:"baseline_script,omitempty"`
+	BaselineContent string `json:"baseline_content,omitempty"`
 }
 
 // Report is the complete structured result of a run.

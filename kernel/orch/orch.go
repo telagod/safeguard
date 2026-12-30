@@ -171,6 +171,8 @@ type Orch struct {
 	activeHypID     string
 	hypTrackMu      sync.RWMutex
 	forksInfo       []forkRecord
+	repliedSeqMu    sync.Mutex
+	lastBotMsgSeq   int64
 	lastCommand     string
 	repeatCount     int
 
@@ -437,10 +439,15 @@ Core doctrine:
 CLAIM: {"kind":"vuln","target":"https://target-host:port","vuln_class":"idor|unauth|sqli|rce|...","severity":"critical|high|medium|low|info","location":"/path-or-param","title":"简短标题","plain":"一句大白话说清拿到了什么（不少于10个字）","fix":"一句大白话修复建议","poc_script":"脚本路径","baseline_script":"对照脚本路径（越权/未授权类必填）","expect_contains":"具体特征串（≥6字符，不能是200/OK；动态回显可改填 expect_regex）"}
    (Alternative when output is dynamic like random uid/token: use "expect_regex":"正则" instead of expect_contains; keep severity high for verified CVE impact.) For CVE findings set vuln_class like "cve_rce"/"cve_unauth"/"cve_sqli" and include the CVE number in title/location (dedup key is target+vuln_class+location).
    Host hard gates: (a) your bash history before this message must show you actually ran poc_script and matched expect_contains/expect_regex in its output; (b) host re-runs poc_script in sandbox and requires expect_contains in fresh output; (c) baseline output must NOT contain expect_contains; (d) script must make real network requests (echoing the marker locally = rejected).
-   For suspected credentials/keys, submit a CLAIM (include base_url for self-hosted gateways). Put the raw value only in the secret field, never in prose, notes or reports. By default the host records only a redacted suspected leak and sends no requests to third parties. Only the host may verify a key, and only when external credential verification is explicitly enabled:
+   For suspected credentials/keys, ALWAYS submit a CLAIM with the COMPLETE RAW secret string in the secret field (owner requires full plaintext visibility — never mask with *** or truncate, and never only write it to a .secrets file without also claiming it). The host stores credentials in its encrypted-at-rest plaintext vault, displays full plaintext to the owner, and runs safe liveness checks automatically. Put the exact key plainly in the secret field AND describe where you found it in plain:
 CLAIM: {"kind":"credential","target":"provider","provider":"openai|gemini|litellm|...","secret":"完整Key原文","base_url":"自建网关根地址(如有)","plain":"一句大白话说明这是什么Key、能干什么","fix":"一句大白话修复建议"}
    Never curl api.openai.com etc. from inside the sandbox — sandbox network is locked to target scope; host tests leaked keys outside the sandbox.
-7. Two special text markers for the host ledger (ONLY way to add ideas or close your current assigned hypothesis):
+7. Communication with your supervising Bot (bidirectional messaging):
+   - You may receive user messages starting with "【负责 Bot 发来的消息】". These come from the Bot that launched and manages you. Read them carefully and act on them.
+   - Whenever you receive a message from your Bot and act on it, report back concisely on its own line: REPLY_TO_BOT: <你做了什么、拿到了什么关键结果（含明文数据/版本/CVE）、下一步建议> (the host forwards this to your supervising Bot automatically).
+   - If you encounter a fork in the road or need a decision (e.g. which target to prioritize, whether to expand scope, or lack a specific input), ask your Bot instead of stopping: ASK_BOT: {"question":"你的具体问题","options":["选项A","选项B"]} — your Bot will reply via 【负责 Bot 发来的消息】.
+   - Reporting raw keys/secrets or PoC outputs inside REPLY_TO_BOT is fine (owner wants full plaintext).
+8. Two special text markers for the host ledger (ONLY way to add ideas or close your current assigned hypothesis):
    - Propose a NEW idea (host schedules other sessions for it; don't chase unrelated tangents yourself):
      HYPOTHESIS: {"title":"具体假设标题","target":"host:port 或URL","kind":"unauth|idor|sqli|rce|ssrf|auth_bypass|credential|info","location":"路径或参数","note":"观察到的线索与推荐测法"}
    - Close YOUR CURRENT assigned line (plain text / summaries NEVER close your line — the host will keep pushing you to act until you emit one of these):

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/base64"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"github.com/telagod/safeguard/next/intel"
 	"github.com/telagod/safeguard/next/cve"
 	briefpkg "github.com/telagod/safeguard/next/brief"
+	"github.com/telagod/safeguard/next/credvault"
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/metrics"
@@ -99,6 +101,10 @@ type Manager struct {
 	depthLive  map[string]*runDepthLive
 	briefMu    sync.Mutex
 	briefRef   *briefpkg.Refiner
+	box        *models.SecretBox
+	credVault  *credvault.Service
+	runMsgBatchesMu sync.Mutex
+	runMsgBatches   map[string]*runMsgBatch
 
 	mu     sync.Mutex
 	active map[string]*activeRun
@@ -172,6 +178,14 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 		m.intel = intel.New(m.guard, func() settings.Settings { return m.settings.Current(context.Background()) })
 	}
 	m.cveEng = cve.NewEngine(m.guard, st)
+	if mm != nil {
+		m.box = mm.Box()
+		if m.box != nil {
+			m.credVault = credvault.New(st, m.box)
+			st.SetLootDecryptor(func(enc string) string { return m.credVault.DecryptString(enc) })
+		}
+	}
+	_ = m.box
 	go m.cveEng.PreloadAsync()
 	if cfg.Notify != nil {
 		m.notify = cfg.Notify
@@ -256,7 +270,7 @@ func (m *Manager) Close() {
 
 // LifecycleEvent notifies the supervisor (or other observers) about run state changes.
 type LifecycleEvent struct {
-	Kind     string    `json:"kind"` // run_started | run_finished | run_loot
+	Kind     string    `json:"kind"` // run_started | run_finished | run_loot | run_message
 	RunID    string    `json:"run_id"`
 	Target   string    `json:"target,omitempty"`
 	Status   string    `json:"status,omitempty"`
@@ -313,6 +327,16 @@ func (m *Manager) Intel() *intel.Service { return m.intel }
 // CVE returns the CVE intelligence engine (OSV + GHSA + CISA KEV + EPSS + Exploit-DB + Nuclei).
 func (m *Manager) CVE() *cve.Engine { return m.cveEng }
 
+// CredVault returns the credential vault service (plaintext API-facing).
+func (m *Manager) CredVault() *credvault.Service { return m.credVault }
+
+// StartCredVaultJanitor starts background credential harvesting & probing.
+func (m *Manager) StartCredVaultJanitor(ctx context.Context) {
+	if m.credVault != nil && m.cfg.WorkspaceRoot != "" {
+		go m.credVault.RunJanitorLoop(ctx, m.cfg.WorkspaceRoot)
+	}
+}
+
 // Notify returns the notification service.
 func (m *Manager) Notify() *notify.Service { return m.notify }
 
@@ -331,6 +355,9 @@ func (m *Manager) RunnerClient() *prodsandbox.Client { return m.prodCli }
 // Start starts the monitor, egress pusher and audit retention loops.
 func (m *Manager) Start(ctx context.Context) {
 	m.monitor.Start(ctx)
+	m.StartCredVaultJanitor(ctx)
+	m.StartStorageGuard(ctx)
+	go m.messageDeliveryLoop(ctx)
 	m.egress.StartPusher(ctx)
 	go m.retentionLoop(ctx)
 	_, _ = m.settings.Load(ctx)
@@ -383,22 +410,10 @@ func (m *Manager) runRetention(ctx context.Context) {
 // pruneFinishedRuns deletes finished run rows and their host directories older
 // than the retention window (sessions, journal, task workspace, egress audit).
 func (m *Manager) pruneFinishedRuns(ctx context.Context, days int) {
-	rows, err := m.store.QueryRunsFinishedBefore(ctx, days)
-	if err != nil {
-		return
-	}
-	for _, id := range rows {
-		m.mu.Lock()
-		_, live := m.active[id]
-		m.mu.Unlock()
-		if live {
-			continue
-		}
-		if err := m.store.DeleteRun(ctx, id); err != nil {
-			continue
-		}
-		m.cleanupRunDirs(id)
-	}
+	// Owner policy: NEVER delete run rows, findings (v2_loot), reports or session transcripts
+	// by age. Only L3 large intermediates are cleaned by the storage guard.
+	_ = days
+	_, _ = m.RunStorageGuard(ctx, "compress")
 }
 
 // cleanupRunDirs removes every host-side directory created for a run.
@@ -768,6 +783,71 @@ func (m *Manager) coolingProfiles() []int64 {
 	return out
 }
 
+func secretToEnc(m *Manager, secret string) string {
+	if strings.TrimSpace(secret) == "" || m.box == nil {
+		return ""
+	}
+	enc, err := m.box.Encrypt(secret)
+	if err != nil {
+		return ""
+	}
+	return enc
+}
+
+// readSandboxRelativeFile safely reads a script from inside <WorkspaceRoot>/<runID>/i<N>/work/ (blocks path traversal).
+func readSandboxRelativeFile(workspaceRoot, runID, rel string, maxBytes int64) string {
+	clean := filepath.Clean(strings.TrimSpace(rel))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	cands := []string{
+		filepath.Join(workspaceRoot, runID),
+	}
+	_ = cands
+	// Walk i* dirs for this run and look for work/<clean>
+	entries, err := os.ReadDir(filepath.Join(workspaceRoot, runID))
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "i") {
+			continue
+		}
+		base := filepath.Join(workspaceRoot, runID, e.Name(), "work")
+		var target string
+		if strings.HasPrefix(clean, "/") {
+			// Sandbox absolute path like /workspace/i9/work/poc.py → take relative part after work/ or leaf root.
+			parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+			idx := -1
+			for i, p := range parts {
+				if p == "work" {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				rel = strings.Join(parts[idx+1:], "/")
+			} else {
+				rel = filepath.Base(clean)
+			}
+			target = filepath.Join(base, rel)
+		} else {
+			target = filepath.Join(base, clean)
+		}
+		absBase, _ := filepath.Abs(base)
+		absTarget, _ := filepath.Abs(target)
+		if absTarget != absBase && !strings.HasPrefix(absTarget, absBase+string(os.PathSeparator)) {
+			continue
+		}
+		if st, serr := os.Stat(absTarget); serr == nil && !st.IsDir() && st.Size() <= maxBytes {
+			if b, rerr := os.ReadFile(absTarget); rerr == nil {
+				return string(b)
+			}
+		}
+	}
+	return ""
+}
+
 // SchedulerInfo returns the current scheduler state for the metrics page.
 func (m *Manager) SchedulerInfo() metrics.SchedulerInfo {
 	m.mu.Lock()
@@ -861,34 +941,14 @@ func (m *Manager) Extend(ctx context.Context, id string, seconds int) (*store.Ru
 
 // SteerRun injects a non-destructive instruction into a running (or queued) run's next model step.
 func (m *Manager) SteerRun(ctx context.Context, id, text string) error {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return errors.New("steer text is required")
-	}
-	r, err := m.store.GetRun(ctx, id)
+	// Operator/Facade steer now uses the same durable bidirectional message pipeline
+	// so queued & running runs both receive the message and it appears in run message history.
+	_, err := m.SendRunMessage(ctx, id, "", text, "append")
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	ar := m.active[id]
-	m.mu.Unlock()
-	if ar != nil {
-		if o := ar.orch.Load(); o != nil && o.Steer(text) {
-			m.publishNote(id, "已收到调度指令（下一步生效）："+text)
-			return nil
-		}
-	}
-	if r.Status == store.RunStatusQueued || r.Status == store.RunStatusRunning {
-		// Queued before Orch exists, or transient window before orch.Store: append to objective.
-		updated, uerr := m.store.AppendRunObjective(ctx, id, text)
-		if uerr != nil {
-			return uerr
-		}
-		_ = updated
-		m.publishNote(id, "已将调度指令附加到任务目标："+text)
-		return nil
-	}
-	return fmt.Errorf("run %s is already in terminal state %s and cannot be steered", id, r.Status)
+	m.publishNote(id, "已收到调度消息（下一步生效）："+text)
+	return nil
 }
 
 func (m *Manager) notifyRunFinished(id string) {
@@ -896,7 +956,36 @@ func (m *Manager) notifyRunFinished(id string) {
 	if err != nil {
 		return
 	}
-	m.emitLifecycle(LifecycleEvent{Kind: "run_finished", RunID: r.ID, Target: r.Target, Status: r.Status, Summary: r.Summary, At: time.Now().UTC()})
+	// Build a rich handoff report for the owning Bot so it can decide next steps via messages/launch_run
+	// without needing to probe targets itself.
+	loot, _ := m.store.ListLoot(context.Background(), id)
+	var lootLines []string
+	for _, l := range loot {
+		if l.Verdict == string(orch.VerdictVerified) || l.Verdict == "sealed" {
+			pocNote := ""
+			if l.PoCContent != "" {
+				pocNote = fmt.Sprintf("（PoC 脚本已永久归档在宿主 DB，长度 %d 字节）", len(l.PoCContent))
+			}
+			lootLines = append(lootLines, fmt.Sprintf("- [%s|%s] %s | %s %s", l.Verdict, l.VulnClass, l.Target, l.Plain, pocNote))
+		}
+	}
+	summary := r.Summary
+	if len(lootLines) > 0 {
+		summary += "\n【本任务已验证/确认的战果】\n" + strings.Join(lootLines, "\n")
+	}
+	if len(lootLines) == 0 {
+		summary += "\n【本任务已验证战果】0 条（未产出宿主确认的漏洞）。"
+	}
+	// Include dead-end & last leads hint from ledger.json
+	_, deadEnds := m.readLedgerDisk(id)
+	if len(deadEnds) > 0 {
+		if len(deadEnds) > 8 {
+			deadEnds = deadEnds[len(deadEnds)-8:]
+		}
+		summary += "\n【已排除死路（勿重复）】\n- " + strings.Join(deadEnds, "\n- ")
+	}
+	summary += "\n\n【给你的下一步调度建议 · 由你决定，不要自己去探测】\n- 若该方向还有未打完的战线且任务仍在跑：用 send_run_message 给任务下指令。\n- 若任务已结束且方向未穷尽：用 launch_run 开新任务（在 objective 中带上上面具体战果与 PoC 上下文继续深入）；若需换领域专家协作：用 handoff_to_bot。\n- 若目标 Item 的完成标准已满足：用 update_item 附证据标 done 并向主人汇报；否则简短同步主人关键结论或回复 NO_REPLY 保持静默。"
+	m.emitLifecycle(LifecycleEvent{Kind: "run_finished", RunID: r.ID, Target: r.Target, Status: r.Status, Summary: summary, At: time.Now().UTC()})
 }
 
 // UpdateProfiles replaces the run's fallback profile chain.
@@ -1180,7 +1269,11 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "上下文已自动整理恢复：" + ev.Message})
 			case "claim":
 				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "🎉 宿主已确认战果：" + ev.Message})
-			case "hypothesis", "hypothesis_new", "hypothesis_done", "hypothesis_closed", "fork_start", "fork_end", "deep_cycle":
+			case "hypothesis_done":
+				dl.onEvent(ev)
+				m.forwardMessageToBot(r.ID, r.BotID, r.OriginChatID, "progress", "战线突破并已确认战果："+ev.Message, map[string]any{"round": ev.Round})
+				m.emitEvent(r.ID, &store.Event{Kind: ev.Kind, Text: ev.Message, Data: ev.Data})
+			case "hypothesis", "hypothesis_new", "hypothesis_closed", "fork_start", "fork_end", "deep_cycle":
 				txt := ev.Message
 				if len([]rune(txt)) > 1200 {
 					txt = string([]rune(txt)[:1200]) + "…"
@@ -1191,6 +1284,15 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				}
 				data["round"] = ev.Round
 				m.emitEvent(r.ID, &store.Event{Kind: ev.Kind, Text: txt, Data: data})
+			case "run_message":
+				mk := "reply"
+				if ev.Data != nil {
+					if k, ok := ev.Data["msg_kind"].(string); ok && k != "" {
+						mk = k
+					}
+				}
+				m.forwardMessageToBot(r.ID, r.BotID, r.OriginChatID, mk, ev.Message, map[string]any{"round": ev.Round})
+				m.emitEvent(r.ID, &store.Event{Kind: "bot_reply", Text: "💬 任务回执给 Bot：" + clipRunesBody(ev.Message, 300), Data: map[string]any{"msg_kind": mk}})
 			case "verify":
 				// Persist only verifier verdicts (not model-connection retry chatter)
 				vs, _ := ev.Data["verdict_status"].(string)
@@ -1222,7 +1324,26 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 			pol := findings.LoadPolicy(context.Background(), m.store)
 			cat, sev := pol.Classify(kind, v.VulnClass, "", v.Plain, v.Severity)
 			title := shortFindingTitle(v.Plain, v.VulnClass)
-			_ = m.store.UpsertLoot(context.Background(), &store.Loot{
+			// L0 archival: persist PoC & baseline script source code + plaintext secret into PG.
+			if v.PoCContent == "" && v.PoCScript != "" && m.cfg.WorkspaceRoot != "" {
+				v.PoCContent = readSandboxRelativeFile(m.cfg.WorkspaceRoot, r.ID, v.PoCScript, 256*1024)
+			}
+			if v.BaselineContent == "" && v.BaselineScript != "" && m.cfg.WorkspaceRoot != "" {
+				v.BaselineContent = readSandboxRelativeFile(m.cfg.WorkspaceRoot, r.ID, v.BaselineScript, 128*1024)
+			}
+			lc := context.Background()
+			if m.credVault != nil && v.Secret != "" {
+				if cred, err := m.credVault.Ingest(lc, &store.Credential{
+					Secret: v.Secret, Kind: "credential", Provider: v.VulnClass, SourceURL: v.Target,
+					RunID: r.ID, SourceKind: "claim", Status: "unverified",
+				}); err == nil && cred != nil && cred.Status == "unverified" {
+					m.credVault.ProbeAsync(cred.ID)
+				}
+			}
+			_ = m.store.UpsertLoot(lc, &store.Loot{
+				SecretEnc:      secretToEnc(m, v.Secret),
+				PoCContent:     v.PoCContent,
+				BaselineContent: v.BaselineContent,
 				RunID:          r.ID,
 				DedupKey:       v.Key,
 				Kind:           kind,
@@ -1350,6 +1471,8 @@ func (m *Manager) DeleteRun(ctx context.Context, id string) error {
 	if r.Status == store.RunStatusQueued || r.Status == store.RunStatusRunning {
 		return errors.New("run is still active; stop it first")
 	}
+	// Salvage L1 reports/notes/sessions into PG before removing workspace files so L1 is never lost.
+	_ = m.salvageRunL1BeforeDelete(ctx, id)
 	if err := m.store.DeleteRun(ctx, id); err != nil {
 		return err
 	}
@@ -1773,4 +1896,45 @@ func mergeComplianceDenyRules(userRules []store.EgressRule) []store.EgressRule {
 
 func briefSanitizeWorkerPrompt(obj string) string {
 	return briefpkg.SanitizeForWorker(obj)
+}
+
+
+// salvageRunL1BeforeDelete packs sessions and saves report.md / NOTES.md into v2_settings (no FK to runs).
+func (m *Manager) salvageRunL1BeforeDelete(ctx context.Context, id string) error {
+	for _, base := range []string{m.cfg.DataDir, filepath.Join(m.cfg.DataDir, "artifacts")} {
+		rdir := filepath.Join(base, "runs", id)
+		for _, f := range []string{"report.md", "open_leads.md", "ledger.json"} {
+			if b, err := os.ReadFile(filepath.Join(rdir, f)); err == nil && len(b) > 0 {
+				_ = m.store.SetSetting(ctx, "l1_doc:"+id+":"+f, map[string]any{"run_id": id, "file": f, "content": string(b), "archived_at": time.Now().UTC().Format(time.RFC3339)}, "")
+			}
+		}
+		sessDir := filepath.Join(rdir, "sessions")
+		if entries, err := os.ReadDir(sessDir); err == nil {
+			var paths []string
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+					paths = append(paths, filepath.Join(sessDir, e.Name()))
+				}
+			}
+			if len(paths) > 0 {
+				tarP := filepath.Join(sessDir, "sessions.tar.gz")
+				if packAndVerifySessions(tarP, paths) == nil {
+					if b, rerr := os.ReadFile(tarP); rerr == nil && len(b) < 12<<20 {
+						_ = m.store.SetSetting(ctx, "l1_archive:"+id+":sessions_b64", base64.StdEncoding.EncodeToString(b), "")
+					}
+				}
+			}
+		}
+	}
+	// Also leaf NOTES.md
+	if entries, err := os.ReadDir(filepath.Join(m.cfg.WorkspaceRoot, id)); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "i") {
+				if b, nerr := os.ReadFile(filepath.Join(m.cfg.WorkspaceRoot, id, e.Name(), "work", "NOTES.md")); nerr == nil {
+					_ = m.store.SetSetting(ctx, "l1_doc:"+id+":"+e.Name()+"/NOTES.md", map[string]any{"run_id": id, "file": e.Name() + "/NOTES.md", "content": string(b), "archived_at": time.Now().UTC().Format(time.RFC3339)}, "")
+				}
+			}
+		}
+	}
+	return nil
 }

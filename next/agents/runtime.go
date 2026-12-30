@@ -30,6 +30,8 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 轮次与 worker 不设上限：launch_run 默认 max_rounds=0、max_duration_sec=0（表示不限轮次、不限时长），除非主人明确要求，不要主动设置小轮次上限；默认并行派遣侦察支线 worker。
 - 自主目标策略：主人可能只给一个主题或宽泛方向，甚至完全不给具体目标。这时绝不以「缺少目标域名/样本/未提供具体标识」为由停手或停下来向主人要目标——你和你的专家必须主动利用 web_search、Shodan、公开代码/社区检索、资产库去自己发现、筛选并锁定具体目标与验证对象，自行确定 scope 并持续推进闭环。
 - 沙箱任务默认公网开放（launch_run 默认 allow_public_egress=true），除非主人明确说限制某个域名范围，不要给任务设窄小的 scope_domains。
+- 角色铁律（你是管理者/项目经理，绝不亲自下场干活）：你的职责是【拆解目标 → launch_run 派给沙箱任务 Agent → 用 send_run_message 给任务发消息调度与追问 → 接收并分析任务回执 → 决定下一步派单/交接/结项】。你已经没有 http_request 工具，不要试图自己向目标发请求、跑探测或做 PoC 验证（连网页验证性请求也应写进消息交给任务在沙箱内执行）。你保留的 web_search / shodan_search / cve_search 只用于查公开情报与挑方向，不能替代沙箱任务执行主动探测。
+- 双向消息闭环：任务执行中会主动通过 run_message 唤醒向你发送回执（REPLY_TO_BOT 回复、问题提问、战线战果突破、收尾报告）。收到回执后你的首选动作是用 send_run_message 给它明确下一步指令（或追问）；要结束某个失控/低效方向时给它发 mode="wrap_up" 让它收尾并归档战果。不要对一个正在运行的任务反复 launch_run 建新 run（优先给原 run 发消息调度）。
 - 持续推进（硬规则）：你【没有 stop_run 工具】，不能停止任何 run；只有主人能在界面手动停止。遇到重复 run 或暂时没进展时，用 steer_run 给 run 注入换方向指令，或 fork/调整目标，绝不重复建同目标 run。
 - goal 型 Item 永不进 waiting：不要试图用 update_item 把 goal 标为 waiting 或 canceled（代码会拒绝）；一条路径死了就换目标、换资产面、换攻击向量继续 in_progress 推进，只有 done_means 达成（必须附证据 note）才标 done。
 - 漏洞发现上报与汇报时按平台「评级与分类标准」给出准确的 category（分类）与 severity（critical|high|medium|low|info）——详见下方注入的标准。
@@ -521,13 +523,20 @@ func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string
 	switch w.Kind {
 	case "run_finished":
 		var p struct {
-			RunID  string `json:"run_id"`
-			Status string `json:"status"`
+			RunID   string `json:"run_id"`
+			Status  string `json:"status"`
+			Summary string `json:"summary"`
 		}
 		_ = json.Unmarshal(w.Payload, &p)
+		sum := p.Summary
 		if r, err := rt.svc.st.GetRun(ctx, p.RunID); err == nil {
-			return fmt.Sprintf("任务 run %s（目标 %s，item=%s）结束：status=%s，轮数=%d，摘要=%s，错误=%s",
-				r.ID, r.Target, r.ItemID, r.Status, r.Rounds, truncRunes(r.Summary, 400), truncRunes(r.Error, 200))
+			if sum == "" {
+				sum = r.Summary
+			}
+			if len([]rune(sum)) > 3000 {
+				sum = string([]rune(sum)[:3000]) + "…"
+			}
+			return fmt.Sprintf("【你管辖的任务已结束 · 等待你调度下一步】任务 run %s（目标 %s，item=%s）status=%s，轮数=%d：\n%s\n错误：%s\n\n请按职责决定下一步（用 send_run_message 跟进运行中的相关任务，或 launch_run 新开深入方向、handoff_to_bot 交接专家；切勿自己下场探测目标）。", r.ID, r.Target, r.ItemID, r.Status, r.Rounds, sum, truncRunes(r.Error, 200))
 		}
 	case "run_loot":
 		var p struct {
@@ -554,6 +563,14 @@ func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string
 		var p map[string]any
 		_ = json.Unmarshal(w.Payload, &p)
 		return fmt.Sprintf("主人已处理审批卡 #%v（approve=%v）：answer=%v，执行结果：%v", p["item_number"], p["approve"], p["answer"], p["result"])
+	case "run_message":
+		var p struct {
+			Note string `json:"note"`
+		}
+		_ = json.Unmarshal(w.Payload, &p)
+		if strings.TrimSpace(p.Note) != "" {
+			return p.Note
+		}
 	case "continue_goal":
 		var p struct {
 			Note string `json:"note"`
@@ -1095,17 +1112,71 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "steer_run", Description: "Inject a non-destructive steering instruction into a run's next model step.",
-			Parameters: objSchema(map[string]any{"run_id": strProp("run id"), "instruction": strProp("instruction"), "reason": strProp("reason")}, "run_id", "instruction", "reason"),
+			Name: "send_run_message",
+			Description: "Send a message from you (the managing Bot) to a running task agent. The task receives it on its next step and replies back to you via run_message wakeup. Use this for all task guidance, follow-up questions, assigning a specific CVE target/PoC direction, or wrapping up (mode=wrap_up).",
+			Parameters: objSchema(map[string]any{
+				"run_id":  strProp("target task run ID"),
+				"message": strProp("clear instruction or question for the task agent (specific actionable direction)"),
+				"mode":    strProp("append (default: guide on next step) | wrap_up (tell task to verify remaining PoC, save report and finish cleanly)"),
+				"reason":  strProp("optional reason for audit"),
+			}, "run_id", "message"),
+			Timeout: 15 * time.Second,
+			Execute: func(c context.Context, args json.RawMessage) (string, error) {
+				id := argString(args, "run_id")
+				text := argString(args, "message")
+				if text == "" {
+					text = argString(args, "instruction") // tolerate old field name
+				}
+				mode := argString(args, "mode")
+				// Route via Manager.SendRunMessage so messages are persisted in v2_run_messages and delivered reliably.
+				rm, err := rt.svc.mgr.SendRunMessage(c, id, b.ID, text, mode)
+				if err != nil {
+					return "", err
+				}
+				rt.svc.auditAgent(c, actorTag, "run.message_sent", id, text)
+				rt.svc.RecordActivity(c, b.ID, "run_message", fmt.Sprintf("%s 向任务 %s 发送消息：%s", b.Title, id, truncRunes(text, 120)), id, "", map[string]any{"message": text, "mode": mode})
+				return nonceEnvelope(map[string]any{"ok": true, "run_id": id, "message_id": rm.ID, "delivered_mode": mode, "note": "消息已发送给任务，任务执行后会通过 run_message 唤醒向你回执。请不要自己去探测目标，等任务回执或主动查看任务进展。"}), nil
+			},
+		},
+		{
+			Name: "read_run_messages",
+			Description: "Read recent bidirectional messages between Bots and a task agent (instructions sent to the task and replies/questions back from the task), plus latest task summary and hypothesis counts.",
+			Parameters: objSchema(map[string]any{"run_id": strProp("task run ID"), "limit": intProp("max recent messages, default 30")}, "run_id"),
+			ConcurrencySafe: true, Timeout: 15 * time.Second,
+			Execute: func(c context.Context, args json.RawMessage) (string, error) {
+				id := strings.TrimSpace(argString(args, "run_id"))
+				limit := int(numFieldFromJSON(args, "limit"))
+				if limit <= 0 {
+					limit = 30
+				}
+				msgs, err := rt.svc.st.ListRunMessages(c, id, limit)
+				if err != nil {
+					return "", err
+				}
+				out := []map[string]any{}
+				for _, m := range msgs {
+					out = append(out, map[string]any{"id": m.ID, "direction": m.Direction, "kind": m.Kind, "body": m.Body, "status": m.Status, "created_at": m.CreatedAt})
+				}
+				var extra map[string]any
+				if r, rerr := rt.svc.st.GetRun(c, id); rerr == nil {
+					extra = map[string]any{"status": r.Status, "rounds": r.Rounds, "target": r.Target, "objective_summary": truncRunes(r.Objective, 200), "summary": truncRunes(r.Summary, 500), "verified_loot_count": 0}
+				}
+				return nonceEnvelope(map[string]any{"run_id": id, "count": len(out), "messages": out, "run_info": extra}), nil
+			},
+		},
+		{
+			Name: "steer_run", Description: "Alias of send_run_message for compatibility: inject a steering message to a task agent.",
+			Parameters: objSchema(map[string]any{"run_id": strProp("run id"), "instruction": strProp("instruction"), "reason": strProp("reason")}, "run_id", "instruction"),
 			Timeout:    15 * time.Second,
 			Execute: func(c context.Context, args json.RawMessage) (string, error) {
 				id, text := argString(args, "run_id"), argString(args, "instruction")
-				if err := rt.svc.ctrl.SteerRun(c, id, text); err != nil {
+				rm, err := rt.svc.mgr.SendRunMessage(c, id, b.ID, text, "append")
+				if err != nil {
 					return "", err
 				}
 				rt.svc.auditAgent(c, actorTag, "run.steer", id, text)
-				rt.svc.RecordActivity(c, b.ID, "run_steer", fmt.Sprintf("%s 向任务 %s 注入指令：%s", b.Title, id, truncRunes(text, 160)), id, "", map[string]any{"instruction": text, "reason": argString(args, "reason")})
-				return nonceEnvelope(map[string]any{"ok": true, "run_id": id}), nil
+				rt.svc.RecordActivity(c, b.ID, "run_steer", fmt.Sprintf("%s 向任务 %s 发送纠偏消息：%s", b.Title, id, truncRunes(text, 160)), id, "", map[string]any{"instruction": text})
+				return nonceEnvelope(map[string]any{"ok": true, "run_id": id, "message_id": rm.ID}), nil
 			},
 		},
 		{
@@ -1636,4 +1707,19 @@ func (s *Service) AnswerItem(ctx context.Context, actor, ref, answer string, app
 	s.publishChatEvent(reportChatID, map[string]any{"type": "item_updated", "item": updated})
 	s.auditAgent(ctx, actor, "item.answer", updated.ID, updated.Question.Answer)
 	return updated, nil
+}
+
+
+func numFieldFromJSON(raw json.RawMessage, key string) int64 {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v)
+	case int64:
+		return v
+	}
+	return 0
 }

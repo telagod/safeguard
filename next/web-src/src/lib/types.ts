@@ -348,6 +348,9 @@ export interface Loot {
   disposition?: string;
   note?: string;
   tags?: string[];
+  secret?: string;
+  poc_content?: string;
+  baseline_content?: string;
 }
 
 export type LootDisposition =
@@ -509,6 +512,10 @@ export interface RetentionSettings {
   events_days: number;
   egress_days: number;
   run_days: number;
+  disk_soft_percent?: number;
+  disk_hard_percent?: number;
+  session_compress_days?: number;
+  http_keep_days?: number;
 }
 
 export interface NotifySettings {
@@ -1102,4 +1109,102 @@ export interface HttpRecord {
   bytes_in: number;
   duration_ms: number;
   source: string;
+}
+
+// --- credentials ---
+
+export type CredentialStatus = "live" | "invalid" | "unverified" | "error";
+
+export interface CredentialItem {
+  id: number;
+  secret: string;
+  kind: string;
+  provider: string;
+  base_url?: string;
+  source_url?: string;
+  source_path?: string;
+  run_id?: string;
+  item_id?: string;
+  bot_id?: string;
+  source_kind: string;
+  status: CredentialStatus;
+  status_detail?: string;
+  model_callable?: boolean;
+  spend_usd?: number;
+  spend_known?: boolean;
+  last_checked_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCredentialInput {
+  secret: string;
+  provider?: string;
+  base_url?: string;
+  kind?: string;
+  source_url?: string;
+}
+
+// --- run files ---
+
+export type RunFileTier = "L1" | "L2" | "L3";
+
+export interface RunFileEntry {
+  path: string;
+  name: string;
+  size: number;
+  mtime: string;
+  tier: RunFileTier;
+  kind: string;
+  is_text: boolean;
+  source_url?: string;
+  cleaned?: boolean;
+}
+
+export interface RunFileContent {
+  path: string;
+  content: string;
+  truncated: boolean;
+  size: number;
+  is_archive_member?: boolean;
+}
+
+// --- storage tiers & guard ---
+
+export interface StorageStats {
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  disk_used_percent: number;
+  soft_percent: number;
+  hard_percent: number;
+  tiers: {
+    l0_db_bytes: number;
+    l1_archive_bytes: number;
+    l2_work_bytes: number;
+    l3_large_bytes: number;
+    events_db_bytes: number;
+  };
+  protected_summary: {
+    credentials_count: number;
+    loot_count: number;
+    poc_archived_count: number;
+    reports_archived_count: number;
+    sessions_archives: number;
+  };
+  last_guard?: {
+    at: string;
+    freed_bytes: number;
+    compressed_files: number;
+    cleaned_files: number;
+    dedup_files: number;
+    note: string;
+  };
+}
+
+export interface StorageGuardResult {
+  ok: boolean;
+  freed_bytes: number;
+  compressed_files: number;
+  cleaned_files: number;
+  note: string;
 }

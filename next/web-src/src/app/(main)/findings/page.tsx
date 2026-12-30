@@ -25,6 +25,7 @@ import {
   severityBadgeClass,
   severityLabel,
 } from "@/components/findings-meta";
+import { LootPlaintextBlocks } from "@/components/loot-plaintext-blocks";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -129,6 +130,8 @@ function FindingCard({
         </div>
 
         <p className="text-muted-foreground text-xs leading-relaxed whitespace-pre-wrap">{item.plain}</p>
+
+        <LootPlaintextBlocks item={item} />
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">

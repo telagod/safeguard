@@ -82,6 +82,7 @@ export function TrafficSection({
     try {
       await api.putSettings({
         retention: {
+          ...retention,
           egress_days: eg,
           events_days: ev,
           usage_days: us,

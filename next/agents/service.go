@@ -174,6 +174,9 @@ func (s *Service) Start(ctx context.Context) error {
 			"run_id": ev.RunID, "target": ev.Target, "status": ev.Status,
 			"summary": ev.Summary, "plain": ev.Summary, "kind": ev.VulnType,
 		}
+		if ev.Kind == "run_message" {
+			lifeMap["note"] = ev.Summary
+		}
 		if originGroupChat != "" {
 			lifeMap["chat_id"] = originGroupChat
 		}
@@ -198,6 +201,13 @@ func (s *Service) Start(ctx context.Context) error {
 		case "run_loot":
 			kind = "run_loot"
 			summary = fmt.Sprintf("任务 %s 产出新战果：%s", ev.RunID, truncRunes(ev.Summary, 300))
+		case "run_message":
+			kind = "run_message"
+			// run_message carries full rich context; do NOT truncate to 300 chars.
+			summary = ev.Summary
+		}
+		if ev.Kind != "run_message" {
+			summary = truncRunes(summary, 600)
 		}
 		s.RecordActivity(context.Background(), botID, kind, summary, ev.RunID, "", map[string]any{
 			"kind": ev.Kind, "status": ev.Status, "target": ev.Target, "summary": truncRunes(ev.Summary, 600), "vuln_type": ev.VulnType,

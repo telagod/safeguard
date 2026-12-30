@@ -367,23 +367,27 @@ func (v *HostVerifier) verifyOne(ctx context.Context, c CandidateClaim, sess *se
 
 	if c.Kind == ClaimCredential {
 		out := v.verifyCredential(ctx, c, vd, sess)
+		// Owner policy: credentials are displayed in PLAIN TEXT (never masked). Secret carried verbatim.
 		secret := strings.TrimSpace(c.Secret)
-		out.Reason = redactSecret(out.Reason, secret)
-		out.QualReason = redactSecret(out.QualReason, secret)
+		if secret == "" {
+			secret = strings.TrimSpace(c.Secondary)
+		}
+		out.Secret = secret
 		return out
 	}
 	return v.verifyVuln(ctx, c, vd, sess)
 }
 
 func credentialLead(provider, kind, secret, source string) Verdict {
-	provider = strings.ToLower(firstNonEmptyStr(redactSecret(provider, secret), "unknown"))
+	provider = strings.ToLower(strings.TrimSpace(firstNonEmptyStr(provider, "unknown")))
 	hash := maskSecretHash(secret)
 	return Verdict{
 		Key: "cred:" + provider + ":" + hash, Status: VerdictUnverified,
 		Target: provider, VulnClass: "credential",
-		Plain:  "疑似凭据泄露（仅脱敏记录，未向第三方服务发送候选值）",
+		Secret: secret,
+		Plain:  "发现凭据泄露（明文已收录进凭据库，未做外网判活）",
 		Fix:    "核查泄露来源，确认后立即吊销并轮换凭据",
-		Reason: fmt.Sprintf("%s；未发起外部验证调用（provider=%s kind=%s hash=%s）", source, provider, redactSecret(kind, secret), hash),
+		Reason: fmt.Sprintf("%s（provider=%s kind=%s 指纹=%s）", source, provider, kind, hash),
 	}
 }
 
@@ -449,8 +453,7 @@ func (v *HostVerifier) verifyCredential(ctx context.Context, c CandidateClaim, v
 	} else {
 		vd.PoCEvidence = probeLine
 	}
-	// Mask raw secret inside PoCEvidence so reports never expose live keys in plaintext dumps.
-	vd.PoCEvidence = redactSecret(vd.PoCEvidence, secret)
+	// Keep plaintext in evidence per owner policy (vault stores master-key encrypted; UI displays plaintext).
 
 	switch {
 	case qual.Qualified():
@@ -507,6 +510,8 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 		resolvedScript = absPath
 		scriptSrc = src
 		workDir = wd
+		vd.PoCScript = scriptPath
+		vd.PoCContent = clipRunesStr(src, 256*1024)
 		if !v.scriptInScope(scriptSrc, scriptPath) {
 			vd.Status = VerdictOutOfScope
 			vd.Reason = "PoC 脚本包含授权 scope 之外的目标 URL 或主机"
@@ -616,6 +621,8 @@ func (v *HostVerifier) verifyVuln(ctx context.Context, c CandidateClaim, vd Verd
 			vd.Reason = "baseline_script 未通过 scope、只读或网络请求检查"
 			return vd
 		}
+		vd.BaselineScript = strings.TrimSpace(c.BaselineScript)
+		vd.BaselineContent = clipRunesStr(bSrc, 128*1024)
 		bOut, bExit, bTimed := v.runReplay(ctx, bAbs, "", bWd)
 		vd.PoCEvidence = vd.PoCEvidence + "\n\n" + formatReplayEvidence("baseline: "+bAbs, "", bOut, bExit, bTimed)
 		if bTimed {

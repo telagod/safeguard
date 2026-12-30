@@ -1,0 +1,269 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Credential is a plaintext-stored (encrypted at rest in PG via SecretBox) credential record.
+// Secret field is always returned to callers as full plaintext — never masked.
+type Credential struct {
+	ID            int64      `json:"id"`
+	Secret        string     `json:"secret"`
+	Kind          string     `json:"kind"`
+	Provider      string     `json:"provider"`
+	BaseURL       string     `json:"base_url,omitempty"`
+	SourceURL     string     `json:"source_url,omitempty"`
+	SourcePath    string     `json:"source_path,omitempty"`
+	RunID         string     `json:"run_id,omitempty"`
+	ItemID        string     `json:"item_id,omitempty"`
+	BotID         string     `json:"bot_id,omitempty"`
+	SourceKind    string     `json:"source_kind"` // claim | auto_bash | sandbox_file | notes | manual | loot
+	Status        string     `json:"status"`      // live | invalid | unverified | error
+	StatusDetail  string     `json:"status_detail,omitempty"`
+	ModelCallable bool       `json:"model_callable,omitempty"`
+	SpendUSD      float64    `json:"spend_usd,omitempty"`
+	SpendKnown    bool       `json:"spend_known,omitempty"`
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+
+	// internal storage columns
+	secretEnc string
+	secretFp  string
+}
+
+// CredentialFilter for listing credentials.
+type CredentialFilter struct {
+	Status string
+	Query  string
+	Limit  int
+}
+
+func credentialFingerprint(secret string) string {
+	h := sha256.Sum256([]byte(strings.TrimSpace(secret)))
+	return hex.EncodeToString(h[:])[:24]
+}
+
+func (s *Store) migrateCredentialVault(ctx context.Context) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS v2_credentials (
+            id BIGSERIAL PRIMARY KEY,
+            secret_fp TEXT NOT NULL UNIQUE,
+            secret_enc TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL DEFAULT '',
+            base_url TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            source_path TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            item_id TEXT NOT NULL DEFAULT '',
+            bot_id TEXT NOT NULL DEFAULT '',
+            source_kind TEXT NOT NULL DEFAULT 'claim',
+            status TEXT NOT NULL DEFAULT 'unverified',
+            status_detail TEXT NOT NULL DEFAULT '',
+            model_callable BOOLEAN NOT NULL DEFAULT FALSE,
+            spend_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+            spend_known BOOLEAN NOT NULL DEFAULT FALSE,
+            last_checked_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )`,
+		`CREATE INDEX IF NOT EXISTS idx_v2_credentials_status ON v2_credentials (status, updated_at DESC)`,
+		// L0 PoC plaintext archival directly inside v2_loot (survives run deletion).
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS poc_content TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS baseline_content TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS secret_enc TEXT NOT NULL DEFAULT ''`,
+		// Remove ON DELETE CASCADE on v2_loot so deleting a run row NEVER deletes its verified findings!
+		`ALTER TABLE v2_loot DROP CONSTRAINT IF EXISTS v2_loot_run_id_fkey`,
+	}
+	for _, q := range stmts {
+		if _, err := s.pool.Exec(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) UpsertCredential(ctx context.Context, c *Credential, encryptFn func(string) string) (*Credential, error) {
+	c.Secret = strings.TrimSpace(c.Secret)
+	if c.Secret == "" || encryptFn == nil {
+		return nil, errors.New("secret and encrypt function are required")
+	}
+	enc := encryptFn(c.Secret)
+	fp := credentialFingerprint(c.Secret)
+	if c.SourceKind == "" {
+		c.SourceKind = "claim"
+	}
+	if c.Status == "" {
+		c.Status = "unverified"
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO v2_credentials
+        (secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),now())
+        ON CONFLICT (secret_fp) DO UPDATE SET
+            kind = CASE WHEN EXCLUDED.kind <> '' THEN EXCLUDED.kind ELSE v2_credentials.kind END,
+            provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE v2_credentials.provider END,
+            base_url = CASE WHEN EXCLUDED.base_url <> '' THEN EXCLUDED.base_url ELSE v2_credentials.base_url END,
+            source_url = CASE WHEN EXCLUDED.source_url <> '' AND v2_credentials.source_url = '' THEN EXCLUDED.source_url ELSE v2_credentials.source_url END,
+            source_path = CASE WHEN EXCLUDED.source_path <> '' AND v2_credentials.source_path = '' THEN EXCLUDED.source_path ELSE v2_credentials.source_path END,
+            run_id = CASE WHEN EXCLUDED.run_id <> '' AND v2_credentials.run_id = '' THEN EXCLUDED.run_id ELSE v2_credentials.run_id END,
+            item_id = CASE WHEN EXCLUDED.item_id <> '' AND v2_credentials.item_id = '' THEN EXCLUDED.item_id ELSE v2_credentials.item_id END,
+            bot_id = CASE WHEN EXCLUDED.bot_id <> '' AND v2_credentials.bot_id = '' THEN EXCLUDED.bot_id ELSE v2_credentials.bot_id END,
+            updated_at = now()`,
+		fp, enc, c.Kind, c.Provider, c.BaseURL, c.SourceURL, c.SourcePath, c.RunID, c.ItemID, c.BotID, c.SourceKind, c.Status)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetCredentialByFingerprint(ctx, fp, nil)
+}
+
+func scanCred(row interface{ Scan(...any) error }, decryptFn func(string) string) (*Credential, error) {
+	var c Credential
+	var checked *time.Time
+	err := row.Scan(&c.ID, &c.secretFp, &c.secretEnc, &c.Kind, &c.Provider, &c.BaseURL, &c.SourceURL, &c.SourcePath,
+		&c.RunID, &c.ItemID, &c.BotID, &c.SourceKind, &c.Status, &c.StatusDetail, &c.ModelCallable, &c.SpendUSD, &c.SpendKnown,
+		&checked, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if decryptFn != nil {
+		c.Secret = decryptFn(c.secretEnc)
+	}
+	c.LastCheckedAt = checked
+	return &c, nil
+}
+
+const credCols = `id, secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, status_detail, model_callable, spend_usd, spend_known, last_checked_at, created_at, updated_at`
+
+func (s *Store) GetCredentialByFingerprint(ctx context.Context, fp string, decryptFn func(string) string) (*Credential, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE secret_fp=$1`, fp)
+	return scanCred(row, decryptFn)
+}
+
+func (s *Store) GetCredential(ctx context.Context, id int64, decryptFn func(string) string) (*Credential, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE id=$1`, id)
+	return scanCred(row, decryptFn)
+}
+
+func (s *Store) ListCredentials(ctx context.Context, f CredentialFilter, decryptFn func(string) string) ([]*Credential, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	conds := []string{"1=1"}
+	args := []any{}
+	if f.Status != "" && f.Status != "all" {
+		args = append(args, f.Status)
+		conds = append(conds, `status=$`+itoaSQL(len(args)))
+	}
+	if strings.TrimSpace(f.Query) != "" {
+		// Decrypt-in-memory filter is done in handler; DB filters provider/source/url for speed.
+		args = append(args, "%"+strings.TrimSpace(f.Query)+"%")
+		p := `$` + itoaSQL(len(args))
+		conds = append(conds, `(provider ILIKE `+p+` OR kind ILIKE `+p+` OR source_url ILIKE `+p+` OR source_path ILIKE `+p+` OR base_url ILIKE `+p+`)`)
+	}
+	args = append(args, limit)
+	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC LIMIT $` + itoaSQL(len(args))
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Credential
+	for rows.Next() {
+		c, err := scanCred(rows, decryptFn)
+		if err == nil {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// ListCredentialsNeedingProbe returns credentials with status unverified or error older than given minutes.
+func (s *Store) ListCredentialsNeedingProbe(ctx context.Context, minAgeMinutes int, limit int) ([]*Credential, error) {
+	if minAgeMinutes < 0 {
+		minAgeMinutes = 0
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM v2_credentials
+        WHERE status IN ('unverified', 'error') AND (last_checked_at IS NULL OR last_checked_at < now() - make_interval(mins => $1))
+        ORDER BY last_checked_at ASC NULLS FIRST LIMIT $2`, minAgeMinutes, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Credential
+	for rows.Next() {
+		c, err := scanCred(rows, nil)
+		if err == nil {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateCredentialProbeResult(ctx context.Context, id int64, status, detail string, modelCallable bool, spendUSD float64, spendKnown bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET
+        status=$2, status_detail=$3, model_callable=$4, spend_usd=$5, spend_known=$6, last_checked_at=now(), updated_at=now()
+        WHERE id=$1`, id, status, detail, modelCallable, spendUSD, spendKnown)
+	return err
+}
+
+func (s *Store) DeleteCredential(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM v2_credentials WHERE id=$1`, id)
+	return err
+}
+
+func (s *Store) CountCredentialsByStatus(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT status, count(*) FROM v2_credentials GROUP BY status`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		var n int
+		if rows.Scan(&st, &n) == nil {
+			out[st] = n
+		}
+	}
+	return out, nil
+}
+
+// UpdateLootArchival stores permanent L0 PoC script plaintext / secret into v2_loot.
+func (s *Store) UpdateLootArchival(ctx context.Context, runID, dedupKey, poc, baseline, secretEnc string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_loot SET
+        poc_content = CASE WHEN $3 <> '' THEN $3 ELSE poc_content END,
+        baseline_content = CASE WHEN $4 <> '' THEN $4 ELSE baseline_content END,
+        secret_enc = CASE WHEN $5 <> '' THEN $5 ELSE secret_enc END,
+        updated_at = now()
+        WHERE run_id=$1 AND dedup_key=$2`, runID, dedupKey, poc, baseline, secretEnc)
+	return err
+}
+
+func itoaSQL(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

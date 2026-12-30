@@ -4,12 +4,13 @@ import {
   Coins,
   FolderKanban,
   Gauge,
+  KeyRound,
   LibraryBig,
   type LucideIcon,
   MessageSquare,
-  Settings2,
   Network,
   Server,
+  Settings2,
   ShieldAlert,
 } from "lucide-react";
 
@@ -37,6 +38,7 @@ export const workspaceGroup: NavGroup = {
     { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare, keywords: [t("Bots"), t("Agent Chat")] },
     { id: "findings", title: t("Findings"), url: "/findings", icon: ShieldAlert, keywords: ["漏洞", "发现", "战果"] },
     { id: "assets", title: "资产库", url: "/assets", icon: Server, keywords: ["Assets", "域名", "IP"] },
+    { id: "credentials", title: t("Credentials"), url: "/credentials", icon: KeyRound, keywords: ["Key", "Token", "密钥", "凭据"] },
     { id: "traffic", title: "流量库", url: "/traffic", icon: Network, keywords: ["Traffic", "HTTP", "抓包"] },
     {
       id: "runs",
@@ -88,6 +90,7 @@ export const sectionLabels: Record<string, string> = {
   "/chat": t("Chat"),
   "/findings": t("Findings"),
   "/assets": "资产库",
+  "/credentials": t("Credentials"),
   "/traffic": "流量库",
   "/runs": t("Runs"),
   "/runs/detail": t("Run details"),
@@ -103,6 +106,7 @@ export const SETTINGS_TAB_LABELS: Record<string, string> = {
   agents: t("Bots & Scheduling"),
   network: t("Network & egress"),
   traffic: t("Traffic & forensics"),
+  storage: t("Storage & cleanup"),
   intel: t("External intelligence"),
   automation: t("Automation & scaling"),
   severity: t("评级与分类标准"),

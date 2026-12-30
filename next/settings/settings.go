@@ -78,8 +78,14 @@ type Retention struct {
 	UsageDays  int `json:"usage_days"`
 	EventsDays int `json:"events_days"`
 	EgressDays int `json:"egress_days"`
-	// RunDays prunes finished run rows + on-disk task/artifact dirs older than N days.
+	// RunDays prunes ONLY L3 large workspace intermediates older than N days;
+	// L0 (credentials/loot/PoC) and L1 (reports/NOTES/ledger/sessions) are NEVER deleted.
 	RunDays int `json:"run_days"`
+
+	DiskSoftPercent       int `json:"disk_soft_percent,omitempty"`       // default 75
+	DiskHardPercent       int `json:"disk_hard_percent,omitempty"`       // default 85
+	SessionCompressDays   int `json:"session_compress_days,omitempty"`   // default 3
+	HTTPKeepDays          int `json:"http_keep_days,omitempty"`          // default 7
 }
 
 // Notify global settings.
@@ -404,7 +410,25 @@ func withDefaults(s Settings) Settings {
 		s.Agents.PatrolBackoffCapMinutes = d.Agents.PatrolBackoffCapMinutes
 	}
 	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 && s.Retention.RunDays == 0 {
-		s.Retention = d.Retention
+		s.Retention.UsageDays = d.Retention.UsageDays
+		s.Retention.EventsDays = d.Retention.EventsDays
+		s.Retention.EgressDays = d.Retention.EgressDays
+		s.Retention.RunDays = d.Retention.RunDays
+	}
+	if s.Retention.DiskSoftPercent <= 0 {
+		s.Retention.DiskSoftPercent = 75
+	}
+	if s.Retention.DiskHardPercent <= s.Retention.DiskSoftPercent {
+		s.Retention.DiskHardPercent = 85
+	}
+	if s.Retention.DiskHardPercent > 98 {
+		s.Retention.DiskHardPercent = 98
+	}
+	if s.Retention.SessionCompressDays <= 0 {
+		s.Retention.SessionCompressDays = 3
+	}
+	if s.Retention.HTTPKeepDays <= 0 {
+		s.Retention.HTTPKeepDays = 7
 	}
 	if s.Notify.DigestIntervalMin <= 0 {
 		s.Notify.DigestIntervalMin = d.Notify.DigestIntervalMin
@@ -509,6 +533,12 @@ func Validate(s Settings) error {
 	}
 	if s.Retention.UsageDays < 0 || s.Retention.EventsDays < 0 || s.Retention.EgressDays < 0 || s.Retention.RunDays < 0 {
 		return errors.New("retention days must be >= 0")
+	}
+	if s.Retention.DiskSoftPercent != 0 && (s.Retention.DiskSoftPercent < 50 || s.Retention.DiskSoftPercent > 95) {
+		return errors.New("disk_soft_percent must be between 50 and 95")
+	}
+	if s.Retention.DiskHardPercent != 0 && (s.Retention.DiskHardPercent < 50 || s.Retention.DiskHardPercent > 98) {
+		return errors.New("disk_hard_percent must be between 50 and 98")
 	}
 	if s.Notify.DigestIntervalMin < 1 || s.Notify.DigestIntervalMin > 1440 {
 		return errors.New("notify.digest_interval_min must be between 1 and 1440")

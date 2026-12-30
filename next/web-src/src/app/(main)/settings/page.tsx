@@ -7,6 +7,7 @@ import {
   BellIcon,
   BotIcon,
   GlobeIcon,
+  HardDriveIcon,
   LayoutDashboardIcon,
   RadarIcon,
   RefreshCwIcon,
@@ -23,6 +24,7 @@ import { NetworkSection } from "@/components/settings/network-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { OverviewSection } from "@/components/settings/overview-section";
 import { SeverityPolicySection } from "@/components/settings/severity-policy-section";
+import { StorageSection } from "@/components/settings/storage-section";
 import { TrafficSection } from "@/components/settings/traffic-section";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -39,6 +41,7 @@ const SETTINGS_TABS = [
   "agents",
   "network",
   "traffic",
+  "storage",
   "intel",
   "automation",
   "severity",
@@ -55,6 +58,7 @@ export default function SettingsPage() {
     { id: "agents", label: t("Bots & Scheduling"), icon: BotIcon },
     { id: "network", label: t("Network & egress"), icon: GlobeIcon },
     { id: "traffic", label: t("Traffic & forensics"), icon: ActivityIcon },
+    { id: "storage", label: t("Storage & cleanup"), icon: HardDriveIcon },
     { id: "intel", label: t("External intelligence"), icon: RadarIcon },
     { id: "automation", label: t("Automation & scaling"), icon: SlidersHorizontalIcon },
     { id: "severity", label: t("评级与分类标准"), icon: ShieldAlertIcon },
@@ -202,6 +206,12 @@ export default function SettingsPage() {
                   auditEntries={auditSnap.value?.items ?? []}
                   onSaved={() => mainSnap.refresh(true)}
                   onAuditRefresh={() => auditSnap.refresh(true)}
+                />
+              )}
+              {tab === "storage" && (
+                <StorageSection
+                  retention={data.settingsRes.settings.retention}
+                  onSaved={() => mainSnap.refresh(true)}
                 />
               )}
               {tab === "intel" && (

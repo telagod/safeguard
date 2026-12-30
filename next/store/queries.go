@@ -457,8 +457,8 @@ func (s *Store) UpsertLoot(ctx context.Context, l *Loot) error {
 		l.Severity = "medium"
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO v2_loot
-        (run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,GREATEST(1,$18),now())
+        (run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, poc_content, baseline_content, secret_enc)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,GREATEST(1,$18),now(),$19,$20,$21)
         ON CONFLICT (run_id, dedup_key) DO UPDATE SET
             kind = CASE WHEN EXCLUDED.kind <> '' THEN EXCLUDED.kind ELSE v2_loot.kind END,
             target = CASE WHEN EXCLUDED.target <> '' THEN EXCLUDED.target ELSE v2_loot.target END,
@@ -476,23 +476,30 @@ func (s *Store) UpsertLoot(ctx context.Context, l *Loot) error {
             spend_known = v2_loot.spend_known OR EXCLUDED.spend_known,
             reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE v2_loot.reason END,
             occurrences = v2_loot.occurrences + 1,
-            updated_at = now()`,
-		l.RunID, l.DedupKey, l.Kind, l.Target, l.VulnClass, l.Title, l.Category, l.Severity, l.SeveritySource, l.Plain, l.Fix, l.Evidence, l.Verdict, qual, l.SpendUSD, l.SpendKnown, l.Reason, maxInt(1, l.Occurrences))
+            updated_at = now(),
+            poc_content = CASE WHEN EXCLUDED.poc_content <> '' THEN EXCLUDED.poc_content ELSE v2_loot.poc_content END,
+            baseline_content = CASE WHEN EXCLUDED.baseline_content <> '' THEN EXCLUDED.baseline_content ELSE v2_loot.baseline_content END,
+            secret_enc = CASE WHEN EXCLUDED.secret_enc <> '' THEN EXCLUDED.secret_enc ELSE v2_loot.secret_enc END`,
+		l.RunID, l.DedupKey, l.Kind, l.Target, l.VulnClass, l.Title, l.Category, l.Severity, l.SeveritySource, l.Plain, l.Fix, l.Evidence, l.Verdict, qual, l.SpendUSD, l.SpendKnown, l.Reason, maxInt(1, l.Occurrences), l.PoCContent, l.BaselineContent, l.SecretEnc)
 	return err
 }
 
-const lootCols = `id, run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, disposition, note, tags`
+const lootCols = `id, run_id, dedup_key, kind, target, vuln_class, title, category, severity, severity_source, plain, fix, evidence, verdict, qualification, spend_usd, spend_known, reason, occurrences, updated_at, disposition, note, tags, poc_content, baseline_content, secret_enc`
 
 func scanLoot(row interface{ Scan(...any) error }) (*Loot, error) {
 	var l Loot
 	var tags []byte
-	if err := row.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Title, &l.Category, &l.Severity, &l.SeveritySource, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt, &l.Disposition, &l.Note, &tags); err != nil {
+	if err := row.Scan(&l.ID, &l.RunID, &l.DedupKey, &l.Kind, &l.Target, &l.VulnClass, &l.Title, &l.Category, &l.Severity, &l.SeveritySource, &l.Plain, &l.Fix, &l.Evidence, &l.Verdict, &l.Qualification, &l.SpendUSD, &l.SpendKnown, &l.Reason, &l.Occurrences, &l.UpdatedAt, &l.Disposition, &l.Note, &tags, &l.PoCContent, &l.BaselineContent, &l.SecretEnc); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	_ = json.Unmarshal(tags, &l.Tags)
+	if lootDecryptFn != nil && l.SecretEnc != "" {
+		l.Secret = lootDecryptFn(l.SecretEnc)
+	}
+	l.SecretEnc = ""
 	if l.Severity == "" {
 		l.Severity = "medium"
 	}
@@ -767,3 +774,9 @@ func (s *Store) ListEventsByKindsSince(ctx context.Context, runID string, afterS
 	}
 	return out, nil
 }
+
+// lootDecryptFn decrypts SecretEnc into Loot.Secret on all scanLoot reads.
+var lootDecryptFn func(string) string
+
+// SetLootDecryptor registers the platform SecretBox decryptor so API queries return plaintext secrets.
+func (s *Store) SetLootDecryptor(fn func(string) string) { lootDecryptFn = fn }
