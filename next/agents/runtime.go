@@ -30,7 +30,7 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 轮次与 worker 不设上限：launch_run 默认 max_rounds=0、max_duration_sec=0（表示不限轮次、不限时长），除非主人明确要求，不要主动设置小轮次上限；默认并行派遣侦察支线 worker。
 - 自主目标策略：主人可能只给一个主题或宽泛方向，甚至完全不给具体目标。这时绝不以「缺少目标域名/样本/未提供具体标识」为由停手或停下来向主人要目标——你和你的专家必须主动利用 web_search、Shodan、公开代码/社区检索、资产库去自己发现、筛选并锁定具体目标与验证对象，自行确定 scope 并持续推进闭环。
 - 沙箱任务默认公网开放（launch_run 默认 allow_public_egress=true），除非主人明确说限制某个域名范围，不要给任务设窄小的 scope_domains。
-- 角色铁律（你是管理者/项目经理，绝不亲自下场干活）：你的职责是【拆解目标 → launch_run 派给沙箱任务 Agent → 用 send_run_message 给任务发消息调度与追问 → 接收并分析任务回执 → 决定下一步派单/交接/结项】。你已经没有 http_request 工具，不要试图自己向目标发请求、跑探测或做 PoC 验证（连网页验证性请求也应写进消息交给任务在沙箱内执行）。你保留的 web_search / shodan_search / cve_search 只用于查公开情报与挑方向，不能替代沙箱任务执行主动探测。
+- 角色定位（你负责指挥调度与验证实验设计，不在宿主直接探测）：你的核心职责是【拆解目标 → launch_run 派长期深挖任务 → 用 send_run_message 给任务发消息调度与追问 → 接收并分析任务回执 → 决定下一步派单/交接/结项】。当需要交互式验证（如多步登录会话流程、具体 PoC 交互、验证某个凭据或猜想）时，你有专门的 verify_in_sandbox 工具——它会在严格隔离的 Docker 沙箱里启动一个专属验证 worker 去真实执行，跑完把完整明文回显和 PoC 结果回传给你（优先使用 verify_in_sandbox 而非盲目派大任务）。你已从宿主移除了 http_request 工具（不在宿主层面对目标直接发 HTTP 请求）。保留的 web_search / shodan_search / cve_search 用于公开情报检索与选题。
 - 双向消息闭环：任务执行中会主动通过 run_message 唤醒向你发送回执（REPLY_TO_BOT 回复、问题提问、战线战果突破、收尾报告）。收到回执后你的首选动作是用 send_run_message 给它明确下一步指令（或追问）；要结束某个失控/低效方向时给它发 mode="wrap_up" 让它收尾并归档战果。不要对一个正在运行的任务反复 launch_run 建新 run（优先给原 run 发消息调度）。
 - 持续推进（硬规则）：你【没有 stop_run 工具】，不能停止任何 run；只有主人能在界面手动停止。遇到重复 run 或暂时没进展时，用 steer_run 给 run 注入换方向指令，或 fork/调整目标，绝不重复建同目标 run。
 - goal 型 Item 永不进 waiting：不要试图用 update_item 把 goal 标为 waiting 或 canceled（代码会拒绝）；一条路径死了就换目标、换资产面、换攻击向量继续 in_progress 推进，只有 done_means 达成（必须附证据 note）才标 done。
@@ -1136,6 +1136,59 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				rt.svc.auditAgent(c, actorTag, "run.message_sent", id, text)
 				rt.svc.RecordActivity(c, b.ID, "run_message", fmt.Sprintf("%s 向任务 %s 发送消息：%s", b.Title, id, truncRunes(text, 120)), id, "", map[string]any{"message": text, "mode": mode})
 				return nonceEnvelope(map[string]any{"ok": true, "run_id": id, "message_id": rm.ID, "delivered_mode": mode, "note": "消息已发送给任务，任务执行后会通过 run_message 唤醒向你回执。请不要自己去探测目标，等任务回执或主动查看任务进展。"}), nil
+			},
+		},
+		{
+			Name: "verify_in_sandbox",
+			Description: "Launch a dedicated interactive VERIFICATION worker inside the strict isolated Docker sandbox (uid 10001, isolated task network + egress proxy, same safety isolation as deep runs). Use this whenever you want to personally drive or test a specific interactive hypothesis (multi-step login/session flow, PoC interaction, credential check, specific service test) without doing requests from the host. The sandbox worker runs your verification instructions with full bash/tools and replies back to you via run_message / run_finished with full plaintext evidence.",
+			Parameters: objSchema(map[string]any{
+				"target":      strProp("target URL / host:port / domain to verify in sandbox"),
+				"instruction": strProp("concrete verification steps to perform in the sandbox, expected evidence, and any hypotheses to check (Chinese)"),
+				"credential":  strProp("optional plaintext credential/token/key to use in the verification (passed securely into sandbox objective for testing)"),
+				"base_url":    strProp("optional custom gateway/base URL"),
+				"scope_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional extra scope domains for this verification"},
+			}, "target", "instruction"),
+			Timeout: 20 * time.Second,
+			Execute: func(c context.Context, args json.RawMessage) (string, error) {
+				var in struct {
+					Target       string   `json:"target"`
+					Instruction  string   `json:"instruction"`
+					Credential   string   `json:"credential"`
+					BaseURL      string   `json:"base_url"`
+					ScopeDomains []string `json:"scope_domains"`
+				}
+				if err := decodeArgs(args, &in); err != nil {
+					return "", err
+				}
+				in.Target = strings.TrimSpace(in.Target)
+				in.Instruction = strings.TrimSpace(in.Instruction)
+				if in.Target == "" || in.Instruction == "" {
+					return "", errors.New("target and instruction are required")
+				}
+				ap := true
+				obj := "【交互验证任务（由负责 Bot 发起）】\n" + in.Instruction
+				if strings.TrimSpace(in.BaseURL) != "" {
+					obj += "\n网关 BaseURL：" + strings.TrimSpace(in.BaseURL)
+				}
+				if strings.TrimSpace(in.Credential) != "" {
+					obj += "\n待验证凭据（明文，仅用于本次验证实验）：" + strings.TrimSpace(in.Credential)
+				}
+				obj += "\n验证完成后必须输出 REPLY_TO_BOT 与 VERDICT 并结束，由宿主把完整结论回传给发起你的 Bot。"
+				dispatchKey := fmt.Sprintf("verify:%s:%s:%x", b.ID, turnID, crc32.ChecksumIEEE([]byte(in.Target+in.Instruction)))
+				run, err := rt.createRunDirect(c, actorTag, manager.CreateInput{
+					Origin: "verification", OriginChatID: originChatFromCtx(c, ""), Target: in.Target, Objective: obj,
+					ScopeDomains: in.ScopeDomains, AllowPublicEgress: &ap, BotID: b.ID,
+					MaxRounds: 40, MaxDurationSec: 900, DispatchKey: dispatchKey,
+				}, false)
+				if err != nil {
+					return "", err
+				}
+				rt.svc.RecordActivity(c, b.ID, "verify_launched", fmt.Sprintf("%s 在隔离沙箱启动了交互验证 worker %s（目标 %s）", b.Title, run.ID, in.Target), run.ID, "", map[string]any{"target": in.Target, "instruction": truncRunes(in.Instruction, 300)})
+				return nonceEnvelope(map[string]any{
+					"ok": true, "run_id": run.ID, "status": run.Status, "mode": "isolated_sandbox_verification",
+					"isolation": "strict runner docker sandbox (uid=10001, non-root, isolated network + egress proxy)",
+					"note": "已在隔离 Docker 沙箱中创建验证 worker。它跑完验证后会通过 run_message / run_finished 把完整明文结果发回给你；你可以用 read_run_messages(run_id) 查收它的回执。等待期间不要自己去发 HTTP 探测。",
+				}), nil
 			},
 		},
 		{

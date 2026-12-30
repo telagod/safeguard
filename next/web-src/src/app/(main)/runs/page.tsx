@@ -206,6 +206,7 @@ export default function RunsPage() {
   }, [metaSnap.value?.bots]);
 
   function runOriginLabel(run: RunCard): string {
+    if (run.origin === "verification") return t("沙箱验证 worker");
     if (run.origin === "operator") return t("Owner created");
     if (run.bot_id) {
       const name = botNameById.get(run.bot_id);

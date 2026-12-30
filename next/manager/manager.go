@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"sort"
 	"context"
 	"encoding/base64"
 	"crypto/rand"
@@ -504,7 +505,15 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	}
 	// Bot-launched runs never accept self-imposed small caps: owner wants unlimited deep agents
 	// (only operator in UI or explicit max_rounds>=1000 from operator can cap).
-	if in.Origin != "operator" {
+	if in.Origin == "verification" {
+		// Interactive sandbox verification workers are bounded so the Bot gets a timely answer.
+		if in.MaxRounds <= 0 || in.MaxRounds > 40 {
+			in.MaxRounds = 40
+		}
+		if in.MaxDurationSec <= 0 || in.MaxDurationSec > 900 {
+			in.MaxDurationSec = 900
+		}
+	} else if in.Origin != "operator" {
 		if in.MaxRounds > 0 && in.MaxRounds < 1000 {
 			in.MaxRounds = 0
 		}
@@ -697,6 +706,16 @@ func (m *Manager) scheduleOnce() {
 		if err != nil || len(queued) == 0 {
 			return
 		}
+		// Prioritize interactive verification workers launched by Bots (origin == "verification")
+		// so sandbox verification workers start immediately even when many long runs are queued.
+		sort.SliceStable(queued, func(i, j int) bool {
+			vi := queued[i].Origin == "verification"
+			vj := queued[j].Origin == "verification"
+			if vi != vj {
+				return vi
+			}
+			return queued[i].CreatedAt.Before(queued[j].CreatedAt)
+		})
 		var chosen *store.Run
 		for _, cand := range queued {
 			// Per-bot concurrent cap (only when bot_id is assigned and exists).
@@ -1224,6 +1243,7 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	if contextBudget < 90_000 {
 		contextBudget = 90_000
 	}
+	isVerification := r.Origin == "verification"
 	maxRounds := r.MaxRounds
 	if maxRounds <= 0 {
 		maxRounds = -1 // unlimited rounds
@@ -1243,9 +1263,9 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		MaxRounds:       maxRounds,
 		MaxDuration:     maxDur,
 		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
-		MaxHypothesisAttempts: -1, // unlimited attempts per hypothesis (only refuted by evidence)
-		DeepLoop:              true,
-		DeepExpansionRounds:   8,
+		MaxHypothesisAttempts: map[bool]int{true: 3, false: -1}[isVerification], // interactive verification bounded; deep runs unlimited
+		DeepLoop:              !isVerification, // interactive verification exits after completing the requested test & reporting back to Bot
+		DeepExpansionRounds:   map[bool]int{true: 2, false: 8}[isVerification],
 		ForkMaxConcurrent:     0,
 		ForkMaxRounds:         0,
 		ForkTimeout:           0,
@@ -1390,6 +1410,9 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	}
 	if cveCfg != nil {
 		cveCfg(&orchCfg)
+	}
+	if isVerification {
+		orchCfg.ExtraPromptTail = strings.TrimSpace(orchCfg.ExtraPromptTail + "\n\n## 交互验证沙箱模式（Interactive Verification Worker）\n你是由负责 Bot 直接派出的【隔离 Docker 沙箱验证 worker】。你的唯一任务是尽快、精确地完成 objective 里指定的交互验证实验（例如交互式登录/会话流程、多步 POC 请求链、凭据鉴权测试、服务版本确认）。你可以使用沙箱内全部工具（httpx/nuclei/sqlmap/python3/curl）和桥接脚本（./.orch-bin/orch-platform http 录制报文、./.orch-bin/orch-cve 拉 PoC）。验证完成后必须：1) 把关键明文响应/证据整理成清晰结论；2) 用脚本文件保存可复现验证脚本并在 bash 中跑通；3) 独立一行输出 `REPLY_TO_BOT: <完整验证结论、关键明文证据、PoC 脚本路径>` 交给派你来的 Bot；4) 紧接着输出 `VERDICT: verified <结论>` 或 `VERDICT: refuted <验证不成立的具体证据>` 结案退出。不要自行扩展到无关目标。")
 	}
 
 	// Reload latest row in case user edited scope before slot acquired.

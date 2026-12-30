@@ -170,6 +170,19 @@ func (m *Manager) StorageStats(ctx context.Context) (*StorageStats, error) {
 	// Scan task workspaces and run artifacts.
 	var l1Bytes, l2Bytes, l3Bytes int64
 	var sessArchives int
+	// Include .git directories explicitly into L3 (they are prunable git history cache).
+	_ = filepath.Walk(m.cfg.WorkspaceRoot, func(p string, info os.FileInfo, err error) error {
+		if err == nil && info != nil && info.IsDir() && info.Name() == ".git" {
+			_ = filepath.Walk(p, func(_ string, fi os.FileInfo, _ error) error {
+				if fi != nil && !fi.IsDir() {
+					l3Bytes += fi.Size()
+				}
+				return nil
+			})
+			return filepath.SkipDir
+		}
+		return nil
+	})
 	walkTaskWorkspace(m.cfg.WorkspaceRoot, func(p string, info os.FileInfo) {
 		rel, err := filepath.Rel(m.cfg.WorkspaceRoot, p)
 		if err != nil {

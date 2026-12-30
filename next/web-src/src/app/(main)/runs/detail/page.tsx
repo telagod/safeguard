@@ -141,6 +141,7 @@ export default function RunDetailPage() {
 
   const runOriginLabel = React.useMemo(() => {
     if (!run || (!run.origin && !run.bot_id)) return null;
+    if (run.origin === "verification") return t("沙箱验证 worker");
     if (run.origin === "operator") return t("Owner created");
     if (run.bot_id) {
       const matched = bots.find((b) => b.id === run.bot_id);

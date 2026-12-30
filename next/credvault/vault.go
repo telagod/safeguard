@@ -270,7 +270,7 @@ func extractKeysFromText(text string) []string {
 	var out []string
 	add := func(k string) {
 		k = strings.TrimSpace(k)
-		if len(k) < 18 || seen[k] || strings.Contains(k, "...") || strings.Contains(k, "***") {
+		if len(k) < 18 || len(k) > 600 || seen[k] || strings.Contains(k, "...") || strings.Contains(k, "***") || strings.Contains(k, " ") {
 			return
 		}
 		// Skip pure placeholders
