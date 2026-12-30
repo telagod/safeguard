@@ -323,7 +323,10 @@ export default function ChatPage() {
         setTimeout(() => void groupsSnap.refresh(true), 1500);
       }
       void botsSnap.refresh(true);
-      void stream.refreshHistory();
+      // Fallback safety: if SSE did not deliver echo within 8s, pull history from server.
+      setTimeout(() => {
+        void stream.refreshHistory();
+      }, 8000);
     } catch (err) {
       stream.removeOptimistic(clientId);
       setDraftText(trimmed);

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +18,8 @@ import (
 	"github.com/telagod/safeguard/next/llmcfg"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
-	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/skillsvc"
+	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/usage"
 )
 
@@ -127,6 +128,20 @@ func (s *Service) Start(ctx context.Context) error {
 	if s.cfg.DisableBackgroundLoops {
 		return nil
 	}
+	// Resume operator messages that were persisted before an unexpected restart but never answered.
+	go func() {
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			if n := s.RecoverUnansweredChats(s.ctx); n > 0 {
+				log.Printf("[agents] recovered %d unanswered chat(s) after restart", n)
+			}
+		}
+	}()
+
 	// Wire Manager lifecycle events -> owning bot's wakeup queue (persisted, deduped).
 	s.mgr.AddOnLifecycle(func(ev manager.LifecycleEvent) {
 		botID := ""

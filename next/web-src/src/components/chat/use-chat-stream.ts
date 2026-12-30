@@ -307,6 +307,19 @@ export function useChatStream(
       }
 
       if (evType === "chat_error") {
+        if (parsed.silent === true) {
+          // Silent completion without a persisted message (e.g. NO_REPLY): just clear the streaming draft.
+          if (turnId) {
+            deltaBufRef.current.delete(turnId);
+            setDrafts((prev) => {
+              if (!prev[turnId]) return prev;
+              const next = { ...prev };
+              delete next[turnId];
+              return next;
+            });
+          }
+          return;
+        }
         const errMsg = typeof parsed.error === "string" ? parsed.error : t("Chat turn failed");
         if (turnId) {
           deltaBufRef.current.delete(turnId);

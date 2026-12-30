@@ -251,22 +251,40 @@ func (s *Service) runGroupRound(chatID string, speakerIDs []string, operatorText
 		if err != nil || !b.Enabled {
 			continue
 		}
-		groupPrompt := s.buildGroupTurnPrompt(context.Background(), b, chatID, operatorText, meta, depth, i > 0)
 		turnID := fmt.Sprintf("%s-g%d-%d", rootTurnID, depth, i)
+		s.publishChatEvent(chatID, map[string]any{"type": "turn_start", "turn_id": turnID, "bot_id": b.ID})
+		_ = s.st.SetBotRuntimeState(context.Background(), b.ID, "thinking", "", "", false)
+
+		groupPrompt := s.buildGroupTurnPrompt(context.Background(), b, chatID, operatorText, meta, depth, i > 0)
 		rt := s.Runtime(b.ID)
-		reply, _, err := rt.executeTurn(context.Background(), b, chatID, s.botSessionPath(b, chatID), groupPrompt, "", "group:"+b.ID, turnID, false)
-		if err != nil {
-			errMsg := fmt.Sprintf("（%s 本轮处理出错：%s）", b.Title, truncRunes(err.Error(), 200))
+
+		var reply string
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				time.Sleep(2 * time.Second)
+			}
+			// streaming=true streams text deltas into the group chat in real time.
+			reply, _, lastErr = rt.executeTurn(context.Background(), b, chatID, s.botSessionPath(b, chatID), groupPrompt, "", "group:"+b.ID, turnID, true)
+			if lastErr == nil {
+				break
+			}
+		}
+		if lastErr != nil {
+			errMsg := fmt.Sprintf("（%s 本轮处理出错：%s）", b.Title, truncRunes(lastErr.Error(), 200))
 			s.postBotMessageToGroup(context.Background(), chatID, errMsg)
+			s.publishChatEvent(chatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "silent": true, "error": lastErr.Error()})
+			_ = s.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", lastErr.Error(), false)
 			continue
 		}
 		reply = strings.TrimSpace(reply)
+		_ = s.st.SetBotRuntimeState(context.Background(), b.ID, "idle", truncRunes(reply, 500), "", true)
 		if reply == "" || strings.EqualFold(reply, "NO_REPLY") {
+			s.publishChatEvent(chatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "silent": true, "error": "no_reply"})
 			continue
 		}
 		s.publishGroupMessage(context.Background(), b, chatID, turnID, reply, nil)
 
-		// Allow Bot to pull in another group member via explicit @botname mention (anti-loop depth capped at 2).
 		if depth < 2 && depth == 0 && i == len(speakerIDs)-1 {
 			followers := s.parseGroupFollowupMentions(context.Background(), chatID, b.ID, reply)
 			if len(followers) > 0 {
@@ -397,20 +415,36 @@ func (rt *BotRuntime) runRichChatTurnAsync(botID, chatID, turnID, text string, m
 
 	rt.svc.publishChatEvent(chatID, map[string]any{"type": "turn_start", "turn_id": turnID, "bot_id": b.ID})
 	dyn := rt.buildDynamicContext(botCtx, b) + "\n\n" + rt.svc.buildMentionedRunsContext(botCtx, meta.Runs) + rt.svc.buildAttachmentsContext(botCtx, chatID, meta.Attachments) + groupExtra
-	reply, tools, err := rt.executeTurn(botCtx, b, chatID, rt.svc.botSessionPath(b, chatID), text, dyn, "chat:"+b.ID, turnID, true)
-	if err != nil {
-		rt.svc.publishChatEvent(chatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "error": err.Error()})
-		_ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", err.Error(), false)
+
+	var reply string
+	var tools []map[string]any
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(2 * time.Second)
+		}
+		reply, tools, lastErr = rt.executeTurn(botCtx, b, chatID, rt.svc.botSessionPath(b, chatID), text, dyn, "chat:"+b.ID, turnID, true)
+		if lastErr == nil {
+			break
+		}
+	}
+	if lastErr != nil {
+		rt.svc.publishChatEvent(chatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "error": lastErr.Error()})
+		_ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", lastErr.Error(), false)
+		return
+	}
+	reply = strings.TrimSpace(reply)
+	_ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", truncRunes(reply, 500), "", true)
+	if reply == "" || strings.EqualFold(reply, "NO_REPLY") {
+		rt.svc.publishChatEvent(chatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "silent": true, "error": "no_reply"})
 		return
 	}
 	toolJSON, _ := json.Marshal(tools)
 	am := &store.ChatMessage{ChatID: chatID, BotID: b.ID, TurnID: turnID, Role: "assistant", Author: "bot", Text: reply, ToolCalls: toolJSON}
 	_ = rt.svc.st.AppendChatMessage(context.Background(), am)
 	rt.svc.publishChatEvent(chatID, map[string]any{"type": "chat_message", "message": am, "turn_id": turnID, "bot_id": b.ID})
-	_ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", truncRunes(reply, 500), "", true)
 }
 
-// buildMentionedRunsContext gives the Bot exact run details for every task referenced via @任务.
 func (s *Service) buildMentionedRunsContext(ctx context.Context, runIDs []string) string {
 	if len(runIDs) == 0 {
 		return ""
@@ -498,4 +532,107 @@ func (s *Service) SendGroupOperatorHTTP(ctx context.Context, ch *store.Chat, tex
 	turnID := fmt.Sprintf("ct-%d", time.Now().UnixNano())
 	meta := chatMsgMeta{Runs: cleanRunIDs(runIDs), Attachments: attachments}
 	return s.sendGroupOperatorMessage(ctx, ch, strings.TrimSpace(text), meta, explicitBot, turnID)
+}
+
+// RecoverUnansweredChats resumes recent chats whose latest persisted message is from the
+// operator without a following bot reply (e.g. container restarted mid-turn).
+func (s *Service) RecoverUnansweredChats(ctx context.Context) int {
+	cutoff := time.Now().Add(-2 * time.Hour)
+	chats, err := s.st.ListChats(ctx, 100)
+	if err != nil {
+		return 0
+	}
+	groups, _, _ := s.st.ListGroupChatsWithMembers(ctx)
+	groupSet := map[string]bool{}
+	for _, g := range groups {
+		groupSet[g.ID] = true
+	}
+	recovered := 0
+	for _, c := range chats {
+		if c.LastActivityAt.Before(cutoff) {
+			continue
+		}
+		msgs, err := s.st.ListChatMessages(ctx, c.ID, 0, 500)
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		lastBotIdx := -1
+		for i, m := range msgs {
+			if m.Author != "operator" {
+				lastBotIdx = i
+			}
+		}
+		if lastBotIdx == len(msgs)-1 {
+			continue
+		}
+		lastUserIdx := -1
+		for i := len(msgs) - 1; i > lastBotIdx; i-- {
+			if msgs[i].Author == "operator" {
+				lastUserIdx = i
+				break
+			}
+		}
+		if lastUserIdx < 0 {
+			continue
+		}
+		if time.Since(msgs[lastUserIdx].CreatedAt) < 8*time.Second {
+			continue
+		}
+		um := msgs[lastUserIdx]
+		recoveryNote := "\n\n（系统恢复提示：主人刚才的这条消息因服务重启/中断尚未收到完整回复，请直接继续处理并给出明确答复。）"
+		if groupSet[c.ID] || c.Kind == "group" {
+			meta := parseChatMsgMeta(um.Refs)
+			memberIDs, _ := s.st.GroupMemberIDs(ctx, c.ID)
+			sel := s.pickGroupResponders(ctx, memberIDs, um.Text, nil)
+			if len(sel) > 0 {
+				go s.runGroupRound(c.ID, sel, um.Text+recoveryNote, meta, fmt.Sprintf("rec-%d", time.Now().UnixNano()), 0)
+				recovered++
+			}
+		} else if c.BotID != "" {
+			b, berr := s.st.GetBot(ctx, c.BotID)
+			if berr == nil && b.Enabled {
+				meta := parseChatMsgMeta(um.Refs)
+				turnID := fmt.Sprintf("rec-%d", time.Now().UnixNano())
+				go s.Runtime(b.ID).runRichChatTurnAsync(b.ID, c.ID, turnID, um.Text+recoveryNote, meta, "", 0)
+				recovered++
+			}
+		}
+	}
+	return recovered
+}
+
+func (s *Service) pickGroupResponders(ctx context.Context, memberIDs []string, text string, explicitBot *store.Bot) []string {
+	members := make([]*store.Bot, 0, len(memberIDs))
+	for _, mid := range memberIDs {
+		if b, err := s.st.GetBot(ctx, mid); err == nil && b.Enabled {
+			members = append(members, b)
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	if explicitBot != nil {
+		for _, m := range members {
+			if m.ID == explicitBot.ID {
+				return []string{m.ID}
+			}
+		}
+	}
+	selected := []string{}
+	lowerText := strings.ToLower(text)
+	for _, m := range members {
+		if (strings.Contains(lowerText, "@"+strings.ToLower(m.Name)) && m.Name != "") ||
+			(m.Title != "" && strings.Contains(lowerText, strings.ToLower(m.Title))) {
+			selected = append(selected, m.ID)
+		}
+	}
+	if len(selected) > 0 {
+		return selected
+	}
+	for _, m := range members {
+		if m.IsChief {
+			return []string{m.ID}
+		}
+	}
+	return []string{members[0].ID}
 }
