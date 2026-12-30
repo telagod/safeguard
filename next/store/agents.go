@@ -767,6 +767,9 @@ func (s *Store) EnqueueWakeup(ctx context.Context, w *Wakeup) (bool, error) {
 	if len(w.Payload) == 0 {
 		w.Payload = json.RawMessage("{}")
 	}
+	if w.RunAt.IsZero() {
+		w.RunAt = time.Now().UTC()
+	}
 	if w.DedupeKey == "" {
 		err := s.pool.QueryRow(ctx, `INSERT INTO v2_wakeups (agent, kind, dedupe_key, payload, status, run_at)
             VALUES ($1,$2,$3,$4,$5,COALESCE($6::timestamptz, now())) RETURNING id, run_at, created_at`,
