@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,7 +276,13 @@ func (p *chainProvider) order(req llm.Request) []*Member {
 		open = append(open, m)
 	}
 	if len(open) == 0 {
-		return p.members[:1]
+		// All breakers are open: probe the soonest-to-recover members first
+		// rather than hammering members[0] for every caller.
+		all := append([]*Member(nil), p.members...)
+		sort.SliceStable(all, func(i, j int) bool {
+			return p.health.Get(all[i].ID).OpenUntil.Before(p.health.Get(all[j].ID).OpenUntil)
+		})
+		return all
 	}
 	return rotateGroups(open, p.rr.Add(1)-1)
 }

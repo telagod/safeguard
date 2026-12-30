@@ -319,7 +319,6 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 		o.emit("round_start", rn, "初始化测绘")
 
 		stats := runOnePrompt(ctx, ag, prompt)
-		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 		res.ToolCalls += stats.ToolCalls
 		_, _ = o.journal.Append(JRoundEnd, map[string]any{"round": rn, "tool_calls": stats.ToolCalls, "err": errString(stats.Err)})
 		o.emit("round_end", rn, promptLine(stats.Text))
@@ -346,7 +345,7 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 			if errors.Is(stats.Err, context.Canceled) {
 				return
 			}
-			if modelRetries < 4 && isRecoverableModelError(stats.Err) {
+			if modelRetries < 12 && isRecoverableModelError(stats.Err) {
 				modelRetries++
 				if o.sleepCtx(ctx, modelRetryBackoff(modelRetries)) {
 					return
@@ -399,7 +398,6 @@ func (o *Orch) runDiscoveryExpansionPass(ctx context.Context, workdir string, re
 	}
 	res.Rounds++
 	stats := runOnePrompt(ctx, ag, p)
-	o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 	res.ToolCalls += stats.ToolCalls
 	o.flushNewBotMessages(sess)
 	o.collectLedgerItems(sess, processedSeq)
@@ -481,7 +479,6 @@ func (o *Orch) runAttackSegment(
 		roundPrompt := prompt
 
 		stats := runOnePrompt(segCtx, ag, roundPrompt)
-		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 		*globalCompactions = int(localCompactions.Load())
 		if stats.UsageSeen {
 			lastInputTokens = int(stats.InputTokens)
@@ -541,14 +538,14 @@ func (o *Orch) runAttackSegment(
 			}
 			if llm.IsContextExceeded(stats.Err) {
 				out.Kind = "context_budget"
-			} else if modelRetries < 6 && isRecoverableModelError(stats.Err) {
+			} else if modelRetries < 16 && isRecoverableModelError(stats.Err) {
 				modelRetries++
 				if strings.TrimSpace(stats.Text) != "" {
 					_, _ = sess.AppendUserMessage(llm.NewTextMessage(llm.RoleUser,
 						"[系统记录] 你上一条回复传输中断，中断前内容为：\n"+clipRunesStr(stats.Text, 2000)), rn)
 				}
 				bo := modelRetryBackoff(modelRetries)
-				o.emit("verify", rn, fmt.Sprintf("模型连接异常，%s 后重试（%d/6）", bo.Round(time.Second), modelRetries))
+				o.emit("verify", rn, fmt.Sprintf("模型连接异常，%s 后重试（%d/16）", bo.Round(time.Second), modelRetries))
 				if o.sleepCtx(ctx, bo) {
 					out.Kind = "cancelled"
 					return out
@@ -724,8 +721,11 @@ func (o *Orch) buildAgentCustom(ctx context.Context, sess *session.Session, labe
 			if ev.Kind == kagent.EventCompacted {
 				compactions.Add(1)
 			}
-			if ev.Kind == kagent.EventAssistantDone && ev.Usage != nil && liveInput != nil {
-				liveInput.Store(ev.Usage.InputTokens)
+			if ev.Kind == kagent.EventAssistantDone && ev.Usage != nil {
+				o.addTokens(ev.Usage.InputTokens, ev.Usage.OutputTokens)
+				if liveInput != nil {
+					liveInput.Store(ev.Usage.InputTokens)
+				}
 			}
 		},
 		Hooks: kernelTool.Hooks{PostExecute: o.postExecute},
@@ -778,8 +778,11 @@ func (o *Orch) buildAgentWithFlag(ctx context.Context, sess *session.Session, co
 			if ev.Kind == kagent.EventCompacted {
 				*compactions++
 			}
-			if ev.Kind == kagent.EventAssistantDone && ev.Usage != nil && liveInput != nil {
-				liveInput.Store(ev.Usage.InputTokens)
+			if ev.Kind == kagent.EventAssistantDone && ev.Usage != nil {
+				o.addTokens(ev.Usage.InputTokens, ev.Usage.OutputTokens)
+				if liveInput != nil {
+					liveInput.Store(ev.Usage.InputTokens)
+				}
 			}
 		},
 		Hooks: kernelTool.Hooks{PostExecute: o.postExecute},
@@ -1338,7 +1341,7 @@ func isRecoverableModelError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, marker := range []string{"eof", "connection reset", "broken pipe", "timeout", "temporarily unavailable", "tls handshake timeout", "rate limit", "overloaded"} {
+	for _, marker := range []string{"eof", "connection reset", "broken pipe", "timeout", "temporarily unavailable", "tls handshake timeout", "rate limit", "overloaded", "all profiles unavailable", "http 5", "http_5", "status 5", "503", "502", "504", "429", "transport"} {
 		if strings.Contains(msg, marker) {
 			return true
 		}
@@ -1489,7 +1492,6 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 			return
 		}
 		stats := runOnePrompt(ctx, ag, prompt)
-		o.addTokens(stats.TotalInputTokens, stats.TotalOutputTokens)
 		res.ToolCalls += stats.ToolCalls
 		res.Rounds = int(o.roundsUsedSnapshot())
 		o.flushNewBotMessages(sess)
