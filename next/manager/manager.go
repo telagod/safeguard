@@ -511,6 +511,23 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 			return existing, nil
 		}
 	}
+	// Hard dedup: never create a duplicate run for the same normalized target when one is already queued or running.
+	// Bots often race and create twins then call stop_run on each other; return the existing active run instead.
+	targetKey := strings.ToLower(strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(r.Target, "https://"), "http://"), "/"))
+	for _, stq := range []string{store.RunStatusQueued, store.RunStatusRunning} {
+		if activeRuns, lerr := m.store.ListRunsByStatus(ctx, stq, 100); lerr == nil {
+			for _, ar := range activeRuns {
+				if ar.ID == r.ID {
+					continue
+				}
+				arKey := strings.ToLower(strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(ar.Target, "https://"), "http://"), "/"))
+				if arKey != "" && (arKey == targetKey || (in.ItemID != "" && ar.ItemID == in.ItemID)) {
+					fmt.Fprintf(os.Stderr, "[safeguard-next] dedup: reuse existing %s run %s instead of creating new run for %s\n", stq, ar.ID, r.Target)
+					return ar, nil
+				}
+			}
+		}
+	}
 	if err := m.store.InsertRun(ctx, r); err != nil {
 		return nil, err
 	}

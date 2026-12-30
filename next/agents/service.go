@@ -329,6 +329,8 @@ func (s *Service) recoveryLoop(ctx context.Context) {
 			}
 			// Heartbeat for bots that own non-terminal goal items (15 min cadence, deduped).
 			s.enqueueBotHeartbeats(ctx)
+			// Continuous goal driver: ensure every in_progress goal has an active run behind it.
+			s.drivePersistentGoals(s.ctx)
 			// Stale-item patrol: wakes the owning bot when an open item has made
 			// no progress for a while, with a per-item exponential backoff so a
 			// genuinely blocked item does not get nagged every tick.

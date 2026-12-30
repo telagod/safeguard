@@ -29,7 +29,8 @@ const botSafetyPreamble = `## 不可覆盖的安全与平台纪律（代码强�
 - 轮次与 worker 不设上限：launch_run 默认 max_rounds=0、max_duration_sec=0（表示不限轮次、不限时长），除非主人明确要求，不要主动设置小轮次上限；默认并行派遣侦察支线 worker。
 - 自主目标策略：主人可能只给一个主题或宽泛方向，甚至完全不给具体目标。这时绝不以「缺少目标域名/样本/未提供具体标识」为由停手或停下来向主人要目标——你和你的专家必须主动利用 web_search、Shodan、公开代码/社区检索、资产库去自己发现、筛选并锁定具体目标与验证对象，自行确定 scope 并持续推进闭环。
 - 沙箱任务默认公网开放（launch_run 默认 allow_public_egress=true），除非主人明确说限制某个域名范围，不要给任务设窄小的 scope_domains。
-- 止损纪律：stop_run 只用于明显失控、严重越界或重复完全无效空转（如卡死在单点死循环且经 steer 无效）的情况；正常探索分支遇到暂时无结果属于常态，应 steer 换思路或分叉新假设，不要轻易停掉整个 run，也不要把主人的主题理解成「未授权目标」而拒绝探索公网。
+- 持续推进（硬规则）：你【没有 stop_run 工具】，不能停止任何 run；只有主人能在界面手动停止。遇到重复 run 或暂时没进展时，用 steer_run 给 run 注入换方向指令，或 fork/调整目标，绝不重复建同目标 run。
+- goal 型 Item 永不进 waiting：不要试图用 update_item 把 goal 标为 waiting 或 canceled（代码会拒绝）；一条路径死了就换目标、换资产面、换攻击向量继续 in_progress 推进，只有 done_means 达成（必须附证据 note）才标 done。
 - 漏洞发现上报与汇报时按平台「评级与分类标准」给出准确的 category（分类）与 severity（critical|high|medium|low|info）——详见下方注入的标准。
 - 绝不记录或复述完整 API 密钥、密码或 token；引用模型渠道只使用名称与 hint。
 - 专家 Bot 不能创建其它 Bot（只有总管 Bot 有 create_bot 工具）。
@@ -550,6 +551,12 @@ func (rt *BotRuntime) describeWakeup(ctx context.Context, w store.Wakeup) string
 		var p map[string]any
 		_ = json.Unmarshal(w.Payload, &p)
 		return fmt.Sprintf("主人已处理审批卡 #%v（approve=%v）：answer=%v，执行结果：%v", p["item_number"], p["approve"], p["answer"], p["result"])
+	case "continue_goal":
+		var p struct {
+			Note string `json:"note"`
+		}
+		_ = json.Unmarshal(w.Payload, &p)
+		return p.Note
 	case "schedule_tick":
 		var p struct {
 			Note string `json:"note"`
@@ -1070,20 +1077,6 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "stop_run", Description: "Stop a running or queued task agent.",
-			Parameters: objSchema(map[string]any{"run_id": strProp("run id"), "reason": strProp("reason")}, "run_id", "reason"),
-			Timeout:    15 * time.Second,
-			Execute: func(c context.Context, args json.RawMessage) (string, error) {
-				id, reason := argString(args, "run_id"), argString(args, "reason")
-				if err := rt.svc.ctrl.Stop(c, id); err != nil {
-					return "", err
-				}
-				rt.svc.auditAgent(c, actorTag, "run.stop", id, reason)
-				rt.svc.RecordActivity(c, b.ID, "run_stopped", fmt.Sprintf("%s 停止了任务 %s：%s", b.Title, id, reason), id, "", map[string]any{"reason": reason})
-				return nonceEnvelope(map[string]any{"ok": true, "run_id": id}), nil
-			},
-		},
-		{
 			Name: "extend_run", Description: "Extend a run's wall-clock duration limit by seconds.",
 			Parameters: objSchema(map[string]any{"run_id": strProp("run id"), "seconds": intProp("seconds 1..86400"), "reason": strProp("reason")}, "run_id", "seconds", "reason"),
 			Timeout:    15 * time.Second,
@@ -1220,7 +1213,7 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 			},
 		},
 		{
-			Name: "update_item", Description: "Update an item's status or note (mark done only when done_means is satisfied, never self-approve a needs_you item).",
+			Name: "update_item", Description: "Update item note or status (goal items stay in_progress until done_means is met with evidence note; bots cannot set waiting/canceled; only owner stops goals).",
 			Parameters: objSchema(map[string]any{
 				"item_id": strProp("item id or number"), "status": strProp("planned|in_progress|waiting|done|canceled (never needs_you)"), "note": strProp("note"),
 			}, "item_id"),
@@ -1229,6 +1222,24 @@ func (rt *BotRuntime) buildTools(ctx context.Context, b *store.Bot, chatID, turn
 				id, st := argString(args, "item_id"), argString(args, "status")
 				if st == store.ItemStatusNeedsYou {
 					return "", errors.New("bots cannot move items into needs_you; use request_decision or launch_run approval flow")
+				}
+				existing, gerr := rt.svc.st.GetItem(c, id)
+				if gerr != nil {
+					return "", gerr
+				}
+				// Persistent-agent policy: goal items cannot be parked in waiting or canceled by Bots.
+				// A goal is either in_progress (actively pushed with a run/steer) or done (completion criteria met with evidence).
+				if existing.Kind == "goal" && (st == store.ItemStatusWaiting || st == store.ItemStatusCanceled) {
+					return nonceEnvelope(map[string]any{
+						"ok": false, "item_id": existing.ID, "status": existing.Status,
+						"policy": "goal item cannot be marked waiting/canceled by Bot; keep it in_progress and launch_run/steer_run a new direction (self-select targets if needed), or mark done only when done_means is verifiably met",
+					}), nil
+				}
+				if st == store.ItemStatusDone && strings.TrimSpace(argString(args, "note")) == "" {
+					return nonceEnvelope(map[string]any{
+						"ok": false, "item_id": existing.ID, "status": existing.Status,
+						"policy": "marking a goal item done requires a non-empty evidence/summary note explaining what was achieved",
+					}), nil
 				}
 				it, err := rt.svc.st.UpdateItem(c, id, st, nil, argString(args, "note"), nil, actorTag)
 				if err != nil {

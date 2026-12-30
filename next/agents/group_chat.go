@@ -638,3 +638,67 @@ func (s *Service) pickGroupResponders(ctx context.Context, memberIDs []string, t
 	}
 	return []string{members[0].ID}
 }
+
+// drivePersistentGoals keeps non-terminal goal items continuously moving.
+// When a goal item is in_progress/planned but has NO queued/running run associated with it
+// (either never launched, finished, or interrupted), the owning Bot is woken with a concrete
+// mandate to launch the next run or steer direction — never to park or stop.
+func (s *Service) drivePersistentGoals(ctx context.Context) {
+	items, err := s.st.ListItemsFiltered(ctx, "open", "", 100)
+	if err != nil {
+		return
+	}
+	// Active runs snapshot to map by ItemID.
+	activeByItem := map[string]int{}
+	for _, stq := range []string{store.RunStatusQueued, store.RunStatusRunning} {
+		if runs, rerr := s.st.ListRunsByStatus(ctx, stq, 200); rerr == nil {
+			for _, r := range runs {
+				if r.ItemID != "" {
+					activeByItem[r.ItemID]++
+				}
+			}
+		}
+	}
+	for _, it := range items {
+		if it.Kind != "goal" || it.BotID == "" {
+			continue
+		}
+		if it.Status != store.ItemStatusInProgress && it.Status != store.ItemStatusPlanned {
+			continue
+		}
+		if activeByItem[it.ID] > 0 {
+			continue
+		}
+		// Cooldown: don't re-drive if the item saw activity in the last 75 seconds (e.g. Bot is mid-turn).
+		if time.Since(it.LastActivityAt) < 75*time.Second {
+			continue
+		}
+		b, berr := s.st.GetBot(ctx, it.BotID)
+		if berr != nil || !b.Enabled {
+			continue
+		}
+		// Dedupe wakeup per item per 5-minute bucket (or per turn batch).
+		bucket := time.Now().Unix() / 240
+		originChat := it.ChatID
+		payloadMap := map[string]any{
+			"item_id": it.ID, "item_number": it.Number, "title": it.Title, "done_means": it.DoneMeans,
+			"note": fmt.Sprintf("持续推进指令（平台代码自动驱动）：目标事项 #%d「%s」当前没有任何正在排队/运行的 run。你必须立即采取下一步推进动作：分析 item note 与已有线索，用 launch_run（或 steer 你名下现有 run）启动下一轮具体探索/验证任务（自主选定具体域名/IP/组件/Bucket 等目标）。严禁回复「需要主人提供目标」或「保持 NO_REPLY 等待」，只有确实达成了 done_means（附证据 note 标记 done）才可停止推进。", it.Number, truncRunes(it.Title, 60)),
+		}
+		if originChat != "" {
+			if cObj, cerr := s.st.GetChat(ctx, originChat); cerr == nil && cObj.Kind == "group" {
+				payloadMap["chat_id"] = originChat
+			}
+		}
+		payload, _ := json.Marshal(payloadMap)
+		w := &store.Wakeup{
+			Agent:     "bot:" + b.ID,
+			Kind:      "continue_goal",
+			DedupeKey: fmt.Sprintf("drive:%s:%d", it.ID, bucket),
+			Payload:   payload,
+		}
+		if created, werr := s.st.EnqueueWakeup(ctx, w); werr == nil && created {
+			s.wakeBotIfEnabled(b.ID)
+			s.RecordActivity(ctx, b.ID, "continue_goal", fmt.Sprintf("持续推进器唤醒：%s 继续推进「%s」（当前无活跃 run）", b.Title, truncRunes(it.Title, 50)), "", it.ID, nil)
+		}
+	}
+}
