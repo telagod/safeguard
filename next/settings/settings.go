@@ -158,7 +158,7 @@ func Default() Settings {
 		Intel: Intel{
 			WebSearch: WebSearch{Enabled: false, Provider: "ddgs", KeenableTitle: "SAFEGUARD"},
 		},
-		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 32, MinConcurrent: 1, MaxConcurrentCap: 128, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90, TargetLeaseEnabled: true},
+		Autoscale: Autoscale{Mode: "queue_only", MaxConcurrent: 32, MinConcurrent: 1, MaxConcurrentCap: 128, PressureCPUHigh: 85, PressureMemHigh: 85, PressureDiskHigh: 90, TargetLeaseEnabled: false},
 		Retention: Retention{UsageDays: 365, EventsDays: 60, EgressDays: 60, RunDays: 30},
 		Notify:    Notify{Enabled: true, DigestIntervalMin: 30, SummaryMaxRunes: 120},
 		LLMPool:   LLMPool{Enabled: true, BindFallback: false, BreakerAfter: 3, CooldownSec: 0},

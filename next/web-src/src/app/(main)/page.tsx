@@ -367,17 +367,55 @@ export default function OverviewPage() {
                 .map((r) => (
                   <Link
                     key={r.id}
-                                        href={`/runs/detail?id=${encodeURIComponent(r.id)}`}
+                    href={`/runs/detail?id=${encodeURIComponent(r.id)}`}
                     className="hover:bg-muted/40 flex items-center justify-between gap-3 rounded-lg border p-2.5 text-xs"
                   >
-                    <div className="min-w-0">
-                      <p className="truncate font-mono font-medium">{r.target}</p>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate font-mono font-medium">{r.target}</p>
+                        {r.is_cve_focused && (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                          >
+                            CVE
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-muted-foreground truncate text-[11px]">
                         {r.max_rounds > 0 ? `${r.rounds}/${r.max_rounds} 轮` : `第 ${r.rounds} 轮（不限轮次）`} ·{" "}
                         {formatTokens(r.tokens_used || 0)} tokens
                       </p>
+                      {r.current_hypothesis && (
+                        <p className="text-muted-foreground flex items-center gap-1.5 truncate text-[11px]" title={r.current_hypothesis}>
+                          {r.status === "running" && (
+                            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-blue-500" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{r.current_hypothesis}</span>
+                        </p>
+                      )}
+                      {r.status === "queued" && r.queue_blocked_reason && (
+                        <p className="truncate text-[11px] text-amber-600 dark:text-amber-400" title={r.queue_blocked_reason}>
+                          {r.queue_blocked_reason}
+                        </p>
+                      )}
                     </div>
-                    <StatusBadge domain="task" value={r.status} dot />
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {(r.hyp_total ?? 0) > 0 && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "font-mono text-[10px] tabular-nums",
+                            (r.hyp_verified ?? 0) > 0 &&
+                              "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+                          )}
+                          title={t("Verified / total hypotheses")}
+                        >
+                          {`${r.hyp_verified ?? 0}/${r.hyp_total}`}
+                        </Badge>
+                      )}
+                      <StatusBadge domain="task" value={r.status} dot />
+                    </div>
                   </Link>
                 ))
             )}

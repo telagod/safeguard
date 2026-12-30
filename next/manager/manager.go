@@ -94,6 +94,8 @@ type Manager struct {
 	egress    *egressctl.Controller
 	audit     *audit.Tailer
 	usageSink usage.Sink
+	depthMu    sync.Mutex
+	depthLive  map[string]*runDepthLive
 
 	mu     sync.Mutex
 	active map[string]*activeRun
@@ -482,6 +484,16 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	if in.MaxDurationSec == 0 && st.Defaults.MaxDurationSec > 0 {
 		in.MaxDurationSec = st.Defaults.MaxDurationSec
 	}
+	// Bot-launched runs never accept self-imposed small caps: owner wants unlimited deep agents
+	// (only operator in UI or explicit max_rounds>=1000 from operator can cap).
+	if in.Origin != "operator" {
+		if in.MaxRounds > 0 && in.MaxRounds < 1000 {
+			in.MaxRounds = 0
+		}
+		if in.MaxDurationSec > 0 && in.MaxDurationSec < 86400 {
+			in.MaxDurationSec = 0
+		}
+	}
 	// Default to open public internet egress so Bots/workers can autonomously choose and pursue targets.
 	// Baseline private/loopback/link-local/cloud-metadata IP protections in sandbox remain always enforced.
 	allowPub := true
@@ -647,7 +659,19 @@ func (m *Manager) scheduleOnce() {
 			}
 		}
 	}
+	// Preload bot active (running-only) counts ONCE per pass so queued candidates
+	// never count themselves and we avoid per-candidate DB round trips.
 	botActiveCount := map[string]int{}
+	if rows, err := m.store.Pool().Query(ctx, `SELECT bot_id, count(*) FROM v2_runs WHERE status='running' AND bot_id<>'' GROUP BY bot_id`); err == nil {
+		for rows.Next() {
+			var bid string
+			var n int
+			if rows.Scan(&bid, &n) == nil {
+				botActiveCount[bid] = n
+			}
+		}
+		rows.Close()
+	}
 	botMaxRuns := map[string]int{}
 	botKnown := map[string]bool{}
 	for unlimitedConcurrent || running < maxC {
@@ -664,8 +688,7 @@ func (m *Manager) scheduleOnce() {
 					if b, berr := m.store.GetBot(ctx, cand.BotID); berr == nil {
 						botMaxRuns[cand.BotID] = b.MaxConcurrentRuns
 					}
-					cnt, _ := m.store.CountBotActiveRuns(ctx, cand.BotID)
-					botActiveCount[cand.BotID] = cnt
+					// botActiveCount preloaded above (running only)
 				}
 				if mx := botMaxRuns[cand.BotID]; mx > 0 && botActiveCount[cand.BotID] >= mx {
 					continue
@@ -758,6 +781,28 @@ func (m *Manager) SchedulerInfo() metrics.SchedulerInfo {
 		}
 	}
 	return out
+}
+
+// SchedulerState returns paused flag, pause reason, max concurrent and running count.
+func (m *Manager) SchedulerState(ctx context.Context) (paused bool, reason string, maxConcurrent int, running int) {
+	m.mu.Lock()
+	paused = m.paused
+	reason = m.pausedReason
+	running = len(m.active)
+	m.mu.Unlock()
+	maxConcurrent = m.effectiveMaxConcurrent()
+	if s := m.settings.Current(ctx); s.Autoscale.Mode == "pressure_aware" && !paused {
+		cpu, mem := m.monitor.HostPressure()
+		disk := m.monitor.HostDiskPercent()
+		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh) {
+			paused = true
+			reason = "主机压力保护中（CPU/内存/磁盘接近阈值）"
+		}
+	}
+	if !paused {
+		reason = ""
+	}
+	return
 }
 
 // Stop cancels an active run or removes a queued one.
@@ -1119,6 +1164,8 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		ThinkingType:          mc.ThinkingType,
 		MaxTokensField:        mc.MaxTokensField,
 		OnEvent: func(ev orch.Event) {
+			dl := m.depthLiveFor(r.ID)
+			dl.onEvent(ev)
 			switch ev.Kind {
 			case "round_start":
 				ar.round.Store(int64(ev.Round))
@@ -1130,6 +1177,32 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				m.emitEvent(r.ID, &store.Event{Kind: "status", Text: "上下文已自动整理恢复：" + ev.Message})
 			case "claim":
 				m.emitEvent(r.ID, &store.Event{Kind: "loot", Text: "🎉 宿主已确认战果：" + ev.Message})
+			case "hypothesis", "hypothesis_new", "hypothesis_done", "hypothesis_closed", "fork_start", "fork_end", "deep_cycle":
+				txt := ev.Message
+				if len([]rune(txt)) > 1200 {
+					txt = string([]rune(txt)[:1200]) + "…"
+				}
+				data := ev.Data
+				if data == nil {
+					data = map[string]any{}
+				}
+				data["round"] = ev.Round
+				m.emitEvent(r.ID, &store.Event{Kind: ev.Kind, Text: txt, Data: data})
+			case "verify":
+				// Persist only verifier verdicts (not model-connection retry chatter)
+				vs, _ := ev.Data["verdict_status"].(string)
+				if vs != "" {
+					txt := ev.Message
+					if len([]rune(txt)) > 800 {
+						txt = string([]rune(txt)[:800]) + "…"
+					}
+					m.emitEvent(r.ID, &store.Event{Kind: "verify", Text: txt, Data: ev.Data})
+				}
+			case "status":
+				// Persist deep-expansion status messages (not noisy per-step status)
+				if strings.Contains(ev.Message, "深度") {
+					m.emitEvent(r.ID, &store.Event{Kind: "status", Text: ev.Message, Data: map[string]any{"round": ev.Round, "is_deep": true}})
+				}
 			}
 		},
 		OnVerdict: func(v orch.Verdict) {

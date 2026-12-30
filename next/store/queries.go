@@ -621,12 +621,17 @@ func (s *Store) AppendEvent(ctx context.Context, e *Event) error {
 }
 
 // ListEventsSince returns up to limit events for runID with seq > afterSeq in ascending order.
+// When afterSeq <= 0, returns the NEWEST limit events (not the oldest) so opening a
+// long-running task never floods the browser with ancient history.
 func (s *Store) ListEventsSince(ctx context.Context, runID string, afterSeq int64, limit int) ([]*Event, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
-	rows, err := s.pool.Query(ctx, `SELECT run_id, seq, created_at, kind, text, data FROM v2_events WHERE run_id=$1 AND seq > $2 ORDER BY seq ASC LIMIT $3`,
-		runID, afterSeq, limit)
+	q := `SELECT run_id, seq, created_at, kind, text, data FROM v2_events WHERE run_id=$1 AND seq > $2 ORDER BY seq ASC LIMIT $3`
+	if afterSeq <= 0 {
+		q = `SELECT run_id, seq, created_at, kind, text, data FROM (SELECT run_id, seq, created_at, kind, text, data FROM v2_events WHERE run_id=$1 ORDER BY seq DESC LIMIT $3) sub ORDER BY seq ASC`
+	}
+	rows, err := s.pool.Query(ctx, q, runID, afterSeq, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -731,4 +736,34 @@ func (s *Store) ReclassifyLootAuto(ctx context.Context, id int64, category, seve
 		}
 	}
 	return s.GetLoot(ctx, id)
+}
+
+
+// ListEventsByKindsSince returns recent events matching given kinds (in ascending seq order, last `limit` rows).
+func (s *Store) ListEventsByKindsSince(ctx context.Context, runID string, afterSeq int64, kinds []string, limit int) ([]*Event, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
+	}
+	if len(kinds) == 0 {
+		return []*Event{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT run_id, seq, created_at, kind, text, data FROM (
+    SELECT run_id, seq, created_at, kind, text, data FROM v2_events
+    WHERE run_id=$1 AND seq > $2 AND kind = ANY($3) ORDER BY seq DESC LIMIT $4
+) sub ORDER BY seq ASC`, runID, afterSeq, kinds, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Event
+	for rows.Next() {
+		var e Event
+		var b []byte
+		if err := rows.Scan(&e.RunID, &e.Seq, &e.CreatedAt, &e.Kind, &e.Text, &b); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal(b, &e.Data)
+		out = append(out, &e)
+	}
+	return out, nil
 }

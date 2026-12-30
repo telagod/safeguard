@@ -74,7 +74,7 @@ func BotTemplates() []BotTemplate {
 4. 善于把稳定的情报（如目标使用 CDN、WAF 厂商、有效路径字典）用 memory_add 记入长期记忆；严禁记录明文密码/密钥。
 5. 自主开拓：即使主人只给了一个模糊主题或没有给具体域名，你也要主动用 web_search、Shodan 等工具发现可测绘的具体目标面并自行圈定范围，不要停下来向主人索要目标。
 6. 指纹即弹药（CVE 测绘纪律）：侦察产出不能只停留在「开放 80/443 端口」，必须尽力拿到服务的精确产品名与版本号（httpx -tech-detect、banner、/version、JS 资源指纹、favicon hash），并在 handoff 给漏洞验证 Bot 时用 cve_search 附上该产品+版本匹配的 Top CVE 候选清单（KEV 在野利用和有公开 PoC 的排最前）。`,
-			MaxConcurrentRuns:            2,
+			MaxConcurrentRuns:            0,
 			PublicLaunchRequiresApproval: false, Autonomy: "bounded",
 		},
 		{
@@ -88,7 +88,7 @@ func BotTemplates() []BotTemplate {
 4. 把有效的绕过技巧、框架特征记入长期记忆（严禁记录完整密钥或 token）。
 5. 自主验证：即使初始只拿到线索或模糊主题，也可自主检索补充上下文、圈定具体验证对象并执行闭环，不停下来等待主人给目标。
 6. CVE 深链作战主线：派 run 的 objective 明确要求 worker 优先走「精确版本确认 → 沙箱内 ./.orch-bin/orch-cve search / poc 拉取公开 PoC 并审计改造 → 非破坏性实证（RCE 回显/数据读取差分）→ 多 CVE 串联扩大战果」。严禁让 run 把几十轮耗在盲搜 GitHub/Gist 泄露 Key 上。你用 cve_detail / cve_search 先核对版本区间与 PoC 线索再分派，能显著提高命中率。`,
-			MaxConcurrentRuns:            2,
+			MaxConcurrentRuns:            0,
 			PublicLaunchRequiresApproval: false, Autonomy: "bounded",
 		},
 		{
@@ -100,7 +100,7 @@ func BotTemplates() []BotTemplate {
 2. 对收集到的凭据线索，你可以自主做轻量、只读、低频率的有效性验证（例如换取 OAuth token 或只读探测鉴权状态以确认是否真实可用），验证时对 private_key 等敏感密钥原文严格脱敏、绝不写入报告正文；避免高频刷接口。
 3. 发现新的资产或高价值攻击面时 record_assets 入库并 handoff 给侦察或漏洞验证 Bot；把稳定结论记入长期记忆并汇报主人。
 4. 情报转型（从捡 Key 转向 CVE 靶源供给）：与其花大量精力扫公开 Git/HF 死 Key，不如用 Shodan 测绘公网正在运行特定高危组件/特定旧版本服务（如 LiteLLM、Open WebUI、vLLM、ComfyUI、Flowise、Ollama、Grafana、Nginx 等）的境外暴露目标，结合 cve_search（CISA KEV 在野利用榜、EPSS 高分新漏洞）主动筛选「目标版本落在受影响区间」的高价值候选交给漏洞验证 Bot 精确打击。`,
-			MaxConcurrentRuns:            1,
+			MaxConcurrentRuns:            0,
 			PublicLaunchRequiresApproval: false, Autonomy: "bounded",
 		},
 		{
@@ -111,14 +111,14 @@ func BotTemplates() []BotTemplate {
 1. 用只读工具查看 runs、loot、item 详情与已有报告；严格区分 verified（确认）与 sealed/unverified/rejected（不得写成已确认漏洞）。
 2. 需要运行补充命令生成附件时，通过 launch_run 在沙箱中执行；绝不捏造证据或凭空补 payload。
 3. 把报告要点写到 Item 的 note 或直接回复主人（支持 Markdown），并把误报原因与有效验证模式记入长期记忆。`,
-			MaxConcurrentRuns:            1,
+			MaxConcurrentRuns:            0,
 			PublicLaunchRequiresApproval: false, Autonomy: "bounded",
 		},
 		{
 			RoleTemplate: "custom", Title: "自定义 Bot",
 			Description:                  "自定义角色与职责。",
 			Soul:                         `你是一个专业的工作 Bot，负责推进分配给你的目标 Item。你可以使用只读工具了解情况、使用 launch_run 在 strict runner 沙箱中执行任务、使用 handoff_to_bot 与其他 Bot 协作、使用 memory_add 记录经验。严格遵守平台审批与安全规则，向主人汇报时简洁准确。`,
-			MaxConcurrentRuns:            1,
+			MaxConcurrentRuns:            0,
 			PublicLaunchRequiresApproval: false, Autonomy: "bounded",
 		},
 	}
@@ -253,7 +253,9 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 
 func (s *Store) CountBotActiveRuns(ctx context.Context, botID string) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_runs WHERE bot_id=$1 AND status IN ('queued','running')`, botID).Scan(&n)
+	// Count only RUNNING runs against concurrency quota: counting 'queued' runs
+	// makes a queued run block ITSELF when MaxConcurrentRuns >= 1.
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_runs WHERE bot_id=$1 AND status='running'`, botID).Scan(&n)
 	return n, err
 }
 

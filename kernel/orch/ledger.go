@@ -449,3 +449,19 @@ func ParseVerdictDirective(text string) *VerdictDirective {
 	}
 	return result
 }
+
+// SnapshotAll returns deep copies of all hypotheses and dead-ends without mutating status.
+func (l *Ledger) SnapshotAll() ([]*Hypothesis, []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]*Hypothesis, 0, len(l.data.Hypotheses))
+	for _, h := range l.data.Hypotheses {
+		cp := *h
+		if h.VerifiedKeys != nil {
+			cp.VerifiedKeys = append([]string(nil), h.VerifiedKeys...)
+		}
+		out = append(out, &cp)
+	}
+	dead := append([]string(nil), l.data.DeadEnds...)
+	return out, dead
+}

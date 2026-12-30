@@ -60,6 +60,13 @@ func (m *Manager) ServeSSE(ctx context.Context, runID string, afterSeq int64, w 
 	}()
 
 	lastSent := afterSeq
+	if lastSent <= 0 {
+		// Client opens SSE directly without REST preloading: start from current tail
+		// rather than replaying entire history (avoids skip loop with newest-N query).
+		if latest, err := m.store.ListEventsSince(ctx, runID, 0, 1); err == nil && len(latest) > 0 {
+			lastSent = latest[len(latest)-1].Seq
+		}
+	}
 	// Backlog catch-up loop.
 	for {
 		evs, err := m.store.ListEventsSince(ctx, runID, lastSent, 500)

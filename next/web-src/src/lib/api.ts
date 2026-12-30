@@ -58,6 +58,7 @@ import type {
   RetryPolicy,
   Run,
   RunCard,
+  RunDepth,
   RunEgressEvent,
   RunEvent,
   RunStats,
@@ -199,6 +200,7 @@ export const api = {
   createRun: (input: CreateRunInput) => post<CreateRunResult>("/runs", input),
   run: (id: string, signal?: AbortSignal) =>
     get<{ run: Run; verified: Loot[]; excluded: Loot[] }>(`/runs/${encodeURIComponent(id)}`, signal),
+  runDepth: (id: string, signal?: AbortSignal) => get<RunDepth>(`/runs/${encodeURIComponent(id)}/depth`, signal),
   deleteRun: (id: string) => del<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}`),
   stopRun: (id: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/stop`),
   steerRun: (id: string, text: string) => post<{ ok: boolean }>(`/runs/${encodeURIComponent(id)}/steer`, { text }),

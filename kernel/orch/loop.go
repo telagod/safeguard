@@ -135,16 +135,22 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		}
 
 		attemptNo := 0
+		o.hypTrackMu.Lock()
+		o.activeHypID = hyp.ID
+		o.hypTrackMu.Unlock()
 		o.ledger.Mutate(hyp.ID, func(h *Hypothesis) {
 			h.Status = HypActive
 			h.Attempts++
 			attemptNo = h.Attempts
 		})
-		o.emit("hypothesis", res.Rounds, fmt.Sprintf("深入战线 %s（第 %d 次会话）：%s", hyp.ID, attemptNo, hyp.Title))
+		o.emitData("hypothesis", res.Rounds, fmt.Sprintf("深入战线 %s（第 %d 次会话）：%s", hyp.ID, attemptNo, hyp.Title), map[string]any{"hypothesis_id": hyp.ID, "hyp_title": hyp.Title, "attempt": attemptNo, "hyp_kind": hyp.Kind, "target": hyp.Target})
 
 		o.syncLedgerToSandbox(ctx, sandboxWorkdir)
 		seg := o.runAttackSegment(ctx, sandboxWorkdir, hyp, attemptNo, &res, &globalCompactions)
 
+		o.hypTrackMu.Lock()
+		o.activeHypID = ""
+		o.hypTrackMu.Unlock()
 		switch seg.Kind {
 		case "timeout", "cancelled":
 			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypOpen })
@@ -163,7 +169,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		freshHyp := o.ledger.Get(hyp.ID)
 		if seg.HasVerifiedNew || (freshHyp != nil && len(freshHyp.VerifiedKeys) > 0) {
 			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypVerified })
-			o.emit("hypothesis_done", res.Rounds, "战线 "+hyp.ID+" 已确认战果，转入下一战线")
+			o.emitData("hypothesis_done", res.Rounds, "战线 "+hyp.ID+" 已确认战果，转入下一战线", map[string]any{"hypothesis_id": hyp.ID, "hyp_title": hyp.Title, "outcome": "verified"})
 			continue
 		}
 
@@ -210,6 +216,7 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				h.PriorityScore += scoreDelta
 			})
 			if vStatus == HypRefuted {
+				o.emitData("hypothesis_closed", res.Rounds, "战线 "+hyp.ID+" 已证伪："+lastErrVal, map[string]any{"hypothesis_id": hyp.ID, "hyp_title": hyp.Title, "outcome": "refuted", "reason": lastErrVal})
 				o.ledger.RecordDeadEnd(hyp.Title + " (" + hyp.Target + "): " + clipRunesStr(lastErrVal, 160))
 			} else if deadEntry != "" {
 				o.ledger.RecordDeadEnd(deadEntry)
@@ -1124,9 +1131,9 @@ func (o *Orch) collectLedgerItems(sess *session.Session, afterSeq int64) {
 			if !o.briefAllowsHypTarget(target) {
 				continue
 			}
-			_, added := o.ledger.AddHypothesis(h.Title, target, h.Kind, h.Location, firstNonEmptyStr(h.Note, h.Reason))
-			if added {
-				o.emit("hypothesis_new", 0, "新候选战线入账："+h.Title)
+			newH, added := o.ledger.AddHypothesis(h.Title, target, h.Kind, h.Location, firstNonEmptyStr(h.Note, h.Reason))
+			if added && newH != nil {
+				o.emitData("hypothesis_new", 0, "新候选战线入账："+h.Title, map[string]any{"hypothesis_id": newH.ID, "hyp_title": h.Title, "hyp_kind": newH.Kind, "target": target, "location": h.Location})
 			}
 		}
 	}
@@ -1178,6 +1185,7 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 		return nil
 	}
 	vds := o.verifier.VerifyAll(ctx, newClaims, sess)
+	roundsSnap := int(o.roundsUsedSnapshot())
 	o.mu.Lock()
 	var out []Verdict
 	for _, vd := range vds {
@@ -1188,6 +1196,15 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 			continue
 		}
 		o.verdicts[vd.Key] = vd
+		if vd.Status != VerdictVerified || !exists {
+			verReason := strings.TrimSpace(vd.Reason)
+			if len([]rune(verReason)) > 400 {
+				verReason = string([]rune(verReason)[:400]) + "…"
+			}
+			vcls := vd.VulnClass
+			vsev := vd.Severity
+			o.emitData("verify", roundsSnap, "宿主验证裁决 ["+vcls+"] -> "+string(vd.Status)+": "+verReason, map[string]any{"verdict_status": string(vd.Status), "vuln_class": vcls, "severity": vsev})
+		}
 		// An evaluated credential claim supersedes any earlier unverified
 		// auto-discovered lead for the same secret (the hash is independent
 		// of the provider label guessed by the scanner).
@@ -1405,7 +1422,7 @@ func (o *Orch) reopenExhaustedForDeepCycle() {
 }
 
 func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *primaryResult, cycle int) {
-	o.emit("status", res.Rounds, fmt.Sprintf("深度探索第 %d 轮：全量重审死路与已确认情报，开拓新攻击面与深层链条", cycle))
+	o.emitData("deep_cycle", res.Rounds, fmt.Sprintf("深度探索第 %d 轮：全量重审死路与已确认情报，开拓新攻击面与深层链条", cycle), map[string]any{"cycle": cycle})
 	sess := o.createFreshSession(workdir)
 	compactions := 0
 	ag := o.buildAgentForSession(ctx, sess, fmt.Sprintf("deep-expand-%d", cycle), &compactions, nil)
@@ -1462,9 +1479,15 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 
 func (o *Orch) seedDeepContinuationHypothesis(cycle int) *Hypothesis {
 	brief := o.brief
-	title := fmt.Sprintf("深度开拓第%d轮：围绕既有目标与资产库自主发现新攻击面并深入利用", cycle)
+	title := fmt.Sprintf("深度开拓第%d轮：组件版本复核与 CVE 利用链深挖（第%d波）", cycle, cycle)
 	target := brief.Target
-	kind := classifyKindFromText(brief.ObjectiveOrDefault() + " rce unauth auth_bypass idor credential ssrf")
-	o.ledger.AddHypothesis(title, target, kind, "", fmt.Sprintf("深度循环第 %d 轮自动派生的探索战线：使用 orch-platform list_assets / orch-intel / 公开情报自行寻找高价值目标并验证", cycle))
+	kind := classifyKindFromText(brief.ObjectiveOrDefault() + " rce unauth auth_bypass ssrf")
+	o.ledger.AddHypothesis(title, target, kind, fmt.Sprintf("deep-cycle-%d", cycle), fmt.Sprintf("深度循环第 %d 轮自动派生：先读 NOTES.md 与 facts.log 复用已有精确组件版本，用 ./.orch-bin/orch-cve search 复查新匹配 CVE 并用 orch-cve poc 拉取 PoC 改造验证，结合资产库 list_assets 横向扩展", cycle))
+	hyps, _ := o.ledger.Snapshot()
+	for i := range hyps {
+		if strings.Contains(hyps[i].Location, fmt.Sprintf("deep-cycle-%d", cycle)) && hyps[i].Status == HypOpen {
+			return &hyps[i]
+		}
+	}
 	return o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
 }

@@ -645,6 +645,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateAssetsAndTraffic(ctx); err != nil {
 		return fmt.Errorf("v2 assets/traffic migrate: %w", err)
 	}
+	if err := s.migrateDepthUnlimited(ctx); err != nil {
+		return err
+	}
 	if err := s.migrateGroupChats(ctx); err != nil {
 		return fmt.Errorf("v2 group chats migrate: %w", err)
 	}
@@ -653,3 +656,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 
 // Pool exposes the underlying pgxpool for read-only test assertions and diagnostics.
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+func (s *Store) migrateDepthUnlimited(ctx context.Context) error {
+	// Unlock Bot per-run concurrency caps that were strangling parallel deep work
+	// (official role templates had recon=2, vuln=2, intel=1).
+	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET max_concurrent_runs = 0 WHERE role_template IN ('recon','vuln','intel') AND max_concurrent_runs IN (1,2)`)
+	return err
+}

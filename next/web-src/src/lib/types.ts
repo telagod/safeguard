@@ -175,6 +175,7 @@ export interface Run {
   target: string;
   objective?: string;
   origin?: "operator" | "bot" | "supervisor" | string;
+  origin_chat_id?: string;
   bot_id?: string;
   item_id?: string;
   scope_domains?: string[];
@@ -202,6 +203,76 @@ export interface Run {
 
 export interface RunCard extends Run {
   verified_count: number;
+  hyp_total?: number;
+  hyp_verified?: number;
+  hyp_active?: number;
+  hyp_open?: number;
+  hyp_refuted?: number;
+  expansion_cycle?: number;
+  current_hypothesis?: string;
+  is_cve_focused?: boolean;
+  queue_blocked_reason?: string;
+}
+
+export type HypothesisStatus = "open" | "active" | "verified" | "refuted" | "exhausted";
+
+export interface HypothesisItem {
+  id: string;
+  title: string;
+  target: string;
+  kind: string; // rce, sqli, unauth, idor, ssrf, cve, credential, info ...
+  location?: string;
+  priority_score: number;
+  status: HypothesisStatus;
+  attempts: number;
+  best_signal?: string;
+  last_error?: string;
+  verified_keys?: string[];
+  evidence?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ForkItem {
+  id: number;
+  question: string;
+  status: "running" | "done";
+  summary?: string;
+  started_at?: string;
+  ended_at?: string;
+}
+
+export interface RunDepth {
+  run_id: string;
+  status: string; // queued / running / done / stopped / error ...
+  phase: string; // "init" | "exploit" | "expansion" | "queued" | "done"
+  expansion_cycle: number;
+  current_hypothesis_id?: string;
+  current_hypothesis_title?: string;
+  is_cve_focused: boolean;
+  queue_blocked_reason?: string;
+  max_rounds: number;
+  max_duration_sec: number;
+  rounds: number;
+  tokens_used: number;
+  restarts: number;
+  counts: {
+    hypotheses_total: number;
+    hypotheses_open: number;
+    hypotheses_active: number;
+    hypotheses_verified: number;
+    hypotheses_refuted: number;
+    hypotheses_exhausted: number;
+    verified_loot: number;
+    dead_ends: number;
+    forks_running: number;
+    forks_done: number;
+    cve_hypotheses: number;
+  };
+  hypotheses: HypothesisItem[];
+  dead_ends: string[];
+  forks: ForkItem[];
+  updated_at: string;
 }
 
 export interface RunStats {

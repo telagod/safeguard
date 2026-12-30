@@ -109,6 +109,7 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("GET /api/runs/stats", s.handleRunStats)
 	mux.HandleFunc("POST /api/runs", s.handleCreateRun)
 	mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
+	mux.HandleFunc("GET /api/runs/{id}/depth", s.handleGetRunDepth)
 	mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
 	mux.HandleFunc("POST /api/runs/{id}/stop", s.handleStopRun)
 	mux.HandleFunc("POST /api/runs/{id}/extend", s.handleExtendRun)
@@ -489,7 +490,16 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	type runCard struct {
 		*store.Run
-		VerifiedCount int `json:"verified_count"`
+		VerifiedCount        int    `json:"verified_count"`
+		HypTotal             int    `json:"hyp_total"`
+		HypVerified          int    `json:"hyp_verified"`
+		HypActive            int    `json:"hyp_active"`
+		HypOpen              int    `json:"hyp_open"`
+		HypRefuted           int    `json:"hyp_refuted"`
+		ExpansionCycle       int    `json:"expansion_cycle"`
+		CurrentHypothesis    string `json:"current_hypothesis,omitempty"`
+		IsCVEFocused         bool   `json:"is_cve_focused"`
+		QueueBlockedReason   string `json:"queue_blocked_reason,omitempty"`
 	}
 	// One grouped query for verified-loot counts (this endpoint is polled by the
 	// home, runs and system pages; a per-run ListLoot loop was N+1 round-trips).
@@ -498,9 +508,18 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, run.ID)
 	}
 	verified, _ := s.Store.CountVerifiedLootByRun(r.Context(), ids)
+	depths := map[string]manager.RunCardDepth{}
+	if s.Manager != nil {
+		depths = s.Manager.RunCardDepthsBatch(r.Context(), list)
+	}
 	cards := make([]runCard, 0, len(list))
 	for _, run := range list {
-		cards = append(cards, runCard{run, verified[run.ID]})
+		d := depths[run.ID]
+		cards = append(cards, runCard{
+			Run: run, VerifiedCount: verified[run.ID],
+			HypTotal: d.HypTotal, HypVerified: d.HypVerified, HypActive: d.HypActive, HypOpen: d.HypOpen, HypRefuted: d.HypRefuted,
+			ExpansionCycle: d.ExpansionCycle, CurrentHypothesis: d.CurrentHyp, IsCVEFocused: d.IsCVEFocused, QueueBlockedReason: d.QueueBlocked,
+		})
 	}
 	writeJSON(w, 200, map[string]any{"items": cards})
 }
@@ -540,6 +559,24 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		"verified": nonNil(verified),
 		"excluded": nonNil(excluded),
 	})
+}
+
+func (s *Server) handleGetRunDepth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	run, err := s.Store.GetRun(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, 404, "run not found")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if s.Manager == nil {
+		writeErr(w, 503, "agent manager not configured")
+		return
+	}
+	writeJSON(w, 200, s.Manager.RunDepthFor(r.Context(), run))
 }
 
 func nonNil(in []*store.Loot) []*store.Loot {
@@ -629,7 +666,11 @@ func (s *Server) handleRunReport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	evs, err := s.Store.ListEventsSince(r.Context(), id, after, 1000)
+	lim := 1000
+	if after <= 0 {
+		lim = 300
+	}
+	evs, err := s.Store.ListEventsSince(r.Context(), id, after, lim)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

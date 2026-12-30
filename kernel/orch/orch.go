@@ -146,9 +146,10 @@ type Config struct {
 
 // Event is one outward progress notification from the orchestrator.
 type Event struct {
-	Kind    string // round_start | round_end | nudge | verify | restart | claim | verdict | fork_start | fork_end | done
+	Kind    string // round_start | round_end | nudge | verify | restart | claim | verdict | fork_start | fork_end | hypothesis* | done
 	Round   int
 	Message string
+	Data    map[string]any
 }
 
 // Orch runs one long-horizon autonomous engagement.
@@ -167,6 +168,9 @@ type Orch struct {
 	seenAutoSecrets map[string]bool
 	hasExpansionRun bool
 	expansionCycle  int
+	activeHypID     string
+	hypTrackMu      sync.RWMutex
+	forksInfo       []forkRecord
 	lastCommand     string
 	repeatCount     int
 
@@ -540,8 +544,12 @@ func sortVerdicts(v []Verdict) {
 }
 
 func (o *Orch) emit(kind string, round int, msg string) {
+	o.emitData(kind, round, msg, nil)
+}
+
+func (o *Orch) emitData(kind string, round int, msg string, data map[string]any) {
 	if o.cfg.OnEvent != nil {
-		o.cfg.OnEvent(Event{Kind: kind, Round: round, Message: msg})
+		o.cfg.OnEvent(Event{Kind: kind, Round: round, Message: msg, Data: data})
 	}
 }
 
@@ -745,3 +753,16 @@ func (o *Orch) currentScope() ScopePolicy {
 	defer o.scopeMu.RUnlock()
 	return o.scope
 }
+
+
+type forkRecord struct {
+	ID int
+	Question string
+	Running bool
+	Summary string
+	StartedAt time.Time
+	EndedAt time.Time
+}
+
+// LedgerHandle returns the host ledger handle for snapshot reads.
+func (o *Orch) LedgerHandle() *Ledger { return o.ledger }

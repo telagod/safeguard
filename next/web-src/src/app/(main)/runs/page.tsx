@@ -74,6 +74,60 @@ function isTerminal(status: RunCard["status"]): boolean {
   return status === "done" || status === "stopped" || status === "error" || status === "interrupted";
 }
 
+function RunDepthCell({ run }: { run: RunCard }) {
+  const total = run.hyp_total ?? 0;
+  const verified = run.hyp_verified ?? 0;
+  const active = run.hyp_active ?? 0;
+  const open = run.hyp_open ?? 0;
+  const refuted = run.hyp_refuted ?? 0;
+  const denom = Math.max(1, total, verified + active + open + refuted);
+  const vPct = (verified / denom) * 100;
+  const aPct = (active / denom) * 100;
+  const oPct = (open / denom) * 100;
+  const rPct = (refuted / denom) * 100;
+
+  const breakdownTitle = t("Verified {verified} · Active {active} · Open {open} · Refuted {refuted}", {
+    verified,
+    active,
+    open,
+    refuted,
+  });
+
+  let subline = "";
+  if (run.current_hypothesis) {
+    subline = run.current_hypothesis;
+  } else if ((run.expansion_cycle ?? 0) > 0) {
+    subline = t("Expansion cycle {cycle}", { cycle: run.expansion_cycle ?? 0 });
+  }
+
+  if (total === 0 && !subline) {
+    return <span className="text-muted-foreground font-mono text-xs">—</span>;
+  }
+
+  return (
+    <div className="grid max-w-[210px] min-w-[140px] gap-1" title={total > 0 ? breakdownTitle : undefined}>
+      {total > 0 && (
+        <div className="flex items-center gap-2">
+          <div className="bg-muted flex h-1.5 min-w-[64px] flex-1 overflow-hidden rounded-full">
+            {vPct > 0 && <div className="bg-emerald-500" style={{ width: `${vPct}%` }} />}
+            {aPct > 0 && <div className="bg-blue-500" style={{ width: `${aPct}%` }} />}
+            {oPct > 0 && <div className="bg-amber-500" style={{ width: `${oPct}%` }} />}
+            {rPct > 0 && <div className="bg-slate-400 dark:bg-slate-600" style={{ width: `${rPct}%` }} />}
+          </div>
+          <span className="text-muted-foreground shrink-0 font-mono text-[11px] tabular-nums">
+            {verified}/{total}
+          </span>
+        </div>
+      )}
+      {subline && (
+        <p className="text-muted-foreground truncate text-[11px]" title={subline}>
+          {subline}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function RunsPage() {
   const router = useRouter();
   const [statusFilter, setStatusFilter] = useQueryState("status", "all", STATUS_FILTERS);
@@ -141,6 +195,8 @@ export default function RunsPage() {
           r.target.toLowerCase().includes(q) ||
           (r.objective ?? "").toLowerCase().includes(q) ||
           (r.summary ?? "").toLowerCase().includes(q) ||
+          (r.current_hypothesis ?? "").toLowerCase().includes(q) ||
+          (r.queue_blocked_reason ?? "").toLowerCase().includes(q) ||
           r.id.toLowerCase().includes(q)
         );
       })
@@ -400,16 +456,18 @@ export default function RunsPage() {
           <Card className="hidden overflow-hidden md:block">
             <CardContent className="p-0">
               <div className="overflow-x-auto">
-                <Table>
+                <Table className="min-w-[980px]">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-32">{t("Status")}</TableHead>
+                      <TableHead className="w-36">{t("Status")}</TableHead>
                       <TableHead>{t("Target")}</TableHead>
+                      <TableHead className="w-48">{t("Depth")}</TableHead>
+                      <TableHead className="w-24 text-right">{t("Verified")}</TableHead>
                       <TableHead>{t("Summary / Objective")}</TableHead>
                       <TableHead className="w-24 text-right">{t("Rounds")}</TableHead>
-                      <TableHead className="w-24 text-right">{t("Tokens")}</TableHead>
-                      <TableHead className="w-44">{t("Time & duration")}</TableHead>
-                      <TableHead className="w-28 text-right">{t("Actions")}</TableHead>
+                      <TableHead className="w-20 text-right">{t("Tokens")}</TableHead>
+                      <TableHead className="w-36">{t("Time & duration")}</TableHead>
+                      <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -430,32 +488,53 @@ export default function RunsPage() {
                                 </Badge>
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {run.verified_count > 0 && (
-                                <Badge
-                                  variant="outline"
-                                  className="border-emerald-500/30 bg-emerald-500/10 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
-                                >
-                                  {t("{count} verified", { count: run.verified_count })}
-                                </Badge>
-                              )}
-                              {run.item_id && (
-                                <Badge variant="secondary" className="font-mono text-[10px]">
-                                  {run.item_id}
-                                </Badge>
-                              )}
-                            </div>
+                            {run.status === "queued" && run.queue_blocked_reason && (
+                              <span
+                                className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
+                                title={run.queue_blocked_reason}
+                              >
+                                {run.queue_blocked_reason}
+                              </span>
+                            )}
+                            {run.item_id && (
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                {run.item_id}
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center gap-1.5">
-                            <span className="max-w-[220px] truncate font-mono text-xs font-medium" title={run.target}>
+                            <span className="max-w-[200px] truncate font-mono text-xs font-medium" title={run.target}>
                               {run.target}
                             </span>
                             <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
+                            {run.is_cve_focused && (
+                              <Badge
+                                variant="outline"
+                                className="border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                              >
+                                CVE
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
-                        <TableCell className="max-w-[320px]">
+                        <TableCell>
+                          <RunDepthCell run={run} />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {run.verified_count > 0 ? (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300"
+                            >
+                              {run.verified_count}
+                            </Badge>
+                          ) : (
+                            <span className="text-muted-foreground font-mono text-xs tabular-nums">0</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="max-w-[260px]">
                           <p
                             className="text-muted-foreground truncate text-xs"
                             title={run.summary || run.objective || run.error || ""}
@@ -531,10 +610,28 @@ export default function RunsPage() {
                           </Badge>
                         )}
                       </div>
-                      <p className="truncate font-mono text-sm font-medium">{run.target}</p>
+                      {run.status === "queued" && run.queue_blocked_reason && (
+                        <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                          {run.queue_blocked_reason}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate font-mono text-sm font-medium">{run.target}</p>
+                        {run.is_cve_focused && (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                          >
+                            CVE
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     {renderActions(run)}
                   </div>
+                  {((run.hyp_total ?? 0) > 0 || run.current_hypothesis || (run.expansion_cycle ?? 0) > 0) && (
+                    <RunDepthCell run={run} />
+                  )}
                   {(run.summary || run.objective || run.error) && (
                     <p className="text-muted-foreground line-clamp-2 text-xs">
                       {run.summary || run.objective || run.error}

@@ -67,7 +67,8 @@ func (o *Orch) SpawnFork(question string) bool {
 	o.forkMu.Unlock()
 
 	_, _ = o.journal.Append(JForkStart, map[string]any{"fork": id, "question": question})
-	o.emit("fork_start", 0, question)
+	o.recordForkStart(id, question)
+	o.emitData("fork_start", 0, question, map[string]any{"fork_id": id})
 
 	go func() {
 		defer func() {
@@ -78,7 +79,8 @@ func (o *Orch) SpawnFork(question string) bool {
 		}()
 		summary := o.runFork(forkCtx, id, question)
 		_, _ = o.journal.Append(JForkEnd, map[string]any{"fork": id, "summary": summary})
-		o.emit("fork_end", 0, summary)
+		o.recordForkEnd(id, summary)
+	o.emitData("fork_end", 0, summary, map[string]any{"fork_id": id, "summary": summary})
 		select {
 		case o.forkNotes <- fmt.Sprintf("[侦察支线 #%d 结果汇总]（问题：%s）\n%s", id, clipRunesStr(question, 120), summary):
 		default:
@@ -201,4 +203,50 @@ func (o *Orch) MaybeSpawnScoutForTargets(subdomains []string) int {
 		spawned++
 	}
 	return spawned
+}
+
+
+func (o *Orch) recordForkStart(id int, question string) {
+	o.forkMu.Lock()
+	defer o.forkMu.Unlock()
+	o.forksInfo = append(o.forksInfo, forkRecord{ID: id, Question: question, Running: true, StartedAt: time.Now()})
+	if len(o.forksInfo) > 50 {
+		o.forksInfo = append([]forkRecord(nil), o.forksInfo[len(o.forksInfo)-50:]...)
+	}
+}
+
+func (o *Orch) recordForkEnd(id int, summary string) {
+	o.forkMu.Lock()
+	defer o.forkMu.Unlock()
+	for i := range o.forksInfo {
+		if o.forksInfo[i].ID == id {
+			o.forksInfo[i].Running = false
+			o.forksInfo[i].Summary = summary
+			o.forksInfo[i].EndedAt = time.Now()
+			return
+		}
+	}
+}
+
+// SnapshotRuntimeInfo returns lightweight runtime counters from Orch (active hypothesis, expansion cycle, forks).
+func (o *Orch) SnapshotRuntimeInfo() (activeHypID string, expansionCycle int, forks []ForkInfoSnapshot) {
+	o.hypTrackMu.RLock()
+	activeHypID = o.activeHypID
+	o.hypTrackMu.RUnlock()
+	expansionCycle = o.expansionCycle
+	o.forkMu.Lock()
+	for _, f := range o.forksInfo {
+		forks = append(forks, ForkInfoSnapshot{ID: f.ID, Question: f.Question, Running: f.Running, Summary: f.Summary, StartedAt: f.StartedAt, EndedAt: f.EndedAt})
+	}
+	o.forkMu.Unlock()
+	return
+}
+
+type ForkInfoSnapshot struct {
+	ID        int
+	Question  string
+	Running   bool
+	Summary   string
+	StartedAt time.Time
+	EndedAt   time.Time
 }

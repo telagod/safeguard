@@ -1,6 +1,8 @@
 "use client";
 
-import { ArrowRightIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
+import * as React from "react";
+
+import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,21 +10,33 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { t } from "@/i18n";
 import { formatRunElapsed } from "@/lib/download";
 import { formatDurationMs, formatShortDateTime, formatTokens } from "@/lib/format";
-import type { LLMProfile, Loot, Run } from "@/lib/types";
+import type { LLMProfile, Loot, Run, RunDepth } from "@/lib/types";
+
+const DENY_RULES_COLLAPSE_THRESHOLD = 12;
+const DENY_RULES_PREVIEW_COUNT = 6;
 
 export function OverviewTab({
   run,
+  depth,
   verified,
   excluded,
   profiles,
   onOpenLoot,
+  onOpenDepth,
 }: {
   run: Run;
+  depth?: RunDepth;
   verified: Loot[];
   excluded: Loot[];
   profiles: LLMProfile[];
   onOpenLoot: () => void;
+  onOpenDepth?: () => void;
 }) {
+  const [showAllDenyRules, setShowAllDenyRules] = React.useState(false);
+  const denyRules = run.deny_rules ?? [];
+  const shouldCollapseDenyRules = denyRules.length > DENY_RULES_COLLAPSE_THRESHOLD;
+  const visibleDenyRules =
+    shouldCollapseDenyRules && !showAllDenyRules ? denyRules.slice(0, DENY_RULES_PREVIEW_COUNT) : denyRules;
   const profileMap = new Map(profiles.map((p) => [p.id, p]));
   const boundProfiles = (run.profile_ids ?? [])
     .map((id) => profileMap.get(id))
@@ -93,19 +107,49 @@ export function OverviewTab({
             </div>
 
             <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
-              <div>
-                <p className="text-muted-foreground mb-1.5 text-xs font-medium">{t("Deny rules")}</p>
-                {run.deny_rules && run.deny_rules.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {run.deny_rules.map((r) => (
-                      <Badge
-                        key={`${r.kind}:${r.pattern}`}
-                        variant="outline"
-                        className="border-red-500/30 bg-red-500/10 font-mono text-xs text-red-700 dark:text-red-300"
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="text-muted-foreground text-xs font-medium">{t("Deny rules")}</p>
+                  {shouldCollapseDenyRules && (
+                    <Badge variant="secondary" className="font-mono text-[10px]">
+                      {t("{count} rules (incl. compliance blocklist)", { count: denyRules.length })}
+                    </Badge>
+                  )}
+                </div>
+                {denyRules.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {visibleDenyRules.map((r) => (
+                        <Badge
+                          key={`${r.kind}:${r.pattern}`}
+                          variant="outline"
+                          className="border-red-500/30 bg-red-500/10 font-mono text-xs text-red-700 dark:text-red-300"
+                        >
+                          {`${r.kind}: ${r.pattern}`}
+                        </Badge>
+                      ))}
+                    </div>
+                    {shouldCollapseDenyRules && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="text-muted-foreground h-6 gap-1 px-2 text-xs"
+                        onClick={() => setShowAllDenyRules((prev) => !prev)}
                       >
-                        {`${r.kind}: ${r.pattern}`}
-                      </Badge>
-                    ))}
+                        {showAllDenyRules ? (
+                          <>
+                            <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                            {t("Show fewer rules")}
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                            {t("Show all {count} rules", { count: denyRules.length })}
+                          </>
+                        )}
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <p className="text-muted-foreground text-xs">{t("No egress deny rules added.")}</p>
@@ -211,9 +255,7 @@ export function OverviewTab({
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t("Tokens used")}</span>
-              <span className="font-mono">
-                {formatTokens(run.tokens_used)}
-              </span>
+              <span className="font-mono">{formatTokens(run.tokens_used)}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t("Restarts")}</span>
@@ -225,6 +267,35 @@ export function OverviewTab({
                 <Badge variant="outline" className="font-mono text-[11px]">
                   {run.stop_reason}
                 </Badge>
+              </div>
+            )}
+            {depth && (
+              <div className="mt-1 space-y-1.5 border-t pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{t("Hypotheses")}</span>
+                  <span className="font-mono tabular-nums">
+                    {t("{verified}/{total} verified", {
+                      verified: depth.counts.hypotheses_verified,
+                      total: depth.counts.hypotheses_total,
+                    })}
+                  </span>
+                </div>
+                {depth.current_hypothesis_title && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground shrink-0">{t("Active hypothesis")}</span>
+                    <span className="truncate text-right font-medium" title={depth.current_hypothesis_title}>
+                      {depth.current_hypothesis_title}
+                    </span>
+                  </div>
+                )}
+                {onOpenDepth && (
+                  <div className="pt-1">
+                    <Button type="button" size="xs" variant="outline" className="w-full" onClick={onOpenDepth}>
+                      {t("Open depth board")}
+                      <ArrowRightIcon className="size-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>

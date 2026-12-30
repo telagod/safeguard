@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DepthTab } from "@/components/runs/detail/depth-tab";
 import { EgressTab } from "@/components/runs/detail/egress-tab";
 import { LiveStreamTab } from "@/components/runs/detail/live-stream-tab";
 import { LootTab } from "@/components/runs/detail/loot-tab";
@@ -56,13 +57,13 @@ import { formatDurationMs, formatTokens } from "@/lib/format";
 import type { BotInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const DETAIL_TABS = ["overview", "stream", "loot", "egress", "usage", "report"] as const;
+const DETAIL_TABS = ["overview", "depth", "stream", "loot", "egress", "usage", "report"] as const;
 
 export default function RunDetailPage() {
   const { openPalette } = useWorkspace();
   const router = useRouter();
   const [runId] = useQueryState("id", "");
-  const [tab, setTab] = useQueryState("tab", "overview", DETAIL_TABS);
+  const [tab, setTab] = useQueryState("tab", "depth", DETAIL_TABS);
 
   const [extendOpen, setExtendOpen] = React.useState(false);
   const [scopeOpen, setScopeOpen] = React.useState(false);
@@ -92,7 +93,14 @@ export default function RunDetailPage() {
     5_000,
   );
 
+  const depthSnap = useSnapshot(
+    runId ? `run:depth:${runId}` : null,
+    (signal) => api.runDepth(runId, signal).catch(() => undefined),
+    4_000,
+  );
+
   const run = detailSnap.value?.run;
+  const depth = depthSnap.value;
   const verified = detailSnap.value?.verified ?? [];
   const excluded = detailSnap.value?.excluded ?? [];
   const queue = detailSnap.value?.queue;
@@ -143,7 +151,10 @@ export default function RunDetailPage() {
   const notFound = !runId || (detailSnap.error instanceof ApiError && detailSnap.error.status === 404);
 
   const roundsPct = run && run.max_rounds > 0 ? Math.min(100, Math.round((run.rounds / run.max_rounds) * 100)) : 0;
-  const tokensProgress = run && run.tokens_used > 0 ? 100 : 0;
+  const tokensPerRound = run ? Math.round(run.tokens_used / Math.max(1, run.rounds)) : 0;
+  const hypVerified = depth?.counts.hypotheses_verified ?? 0;
+  const hypTotal = depth?.counts.hypotheses_total ?? 0;
+  const hypVerifiedPct = hypTotal > 0 ? Math.min(100, Math.round((hypVerified / hypTotal) * 100)) : 0;
   const elapsedSec = React.useMemo(() => {
     if (!run?.started_at) return 0;
     const start = Date.parse(run.started_at);
@@ -183,10 +194,13 @@ export default function RunDetailPage() {
             aria-label={t("Refresh")}
             onClick={() => {
               void detailSnap.refresh(true);
+              void depthSnap.refresh(true);
               void stream.refresh();
             }}
           >
-            <RefreshCwIcon className={cn("size-3.5", detailSnap.refreshing && "animate-spin")} />
+            <RefreshCwIcon
+              className={cn("size-3.5", (detailSnap.refreshing || depthSnap.refreshing) && "animate-spin")}
+            />
           </Button>
           <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Command Palette")} onClick={openPalette}>
             <SearchIcon className="size-4" />
@@ -243,6 +257,14 @@ export default function RunDetailPage() {
                   <Badge variant="outline" className="font-mono text-xs">
                     #{run.run_seq}
                   </Badge>
+                  {depth?.is_cve_focused && (
+                    <Badge
+                      variant="outline"
+                      className="border-violet-500/40 bg-violet-500/10 font-mono text-xs text-violet-700 dark:text-violet-300"
+                    >
+                      CVE
+                    </Badge>
+                  )}
                   {runOriginLabel && (
                     <Badge variant="outline" className="text-xs">
                       {runOriginLabel}
@@ -352,11 +374,22 @@ export default function RunDetailPage() {
               </Card>
               <Card size="sm">
                 <CardContent className="grid gap-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-muted-foreground">{t("Tokens")}</span>
-                    <span className="font-mono font-medium">{formatTokens(run.tokens_used)}</span>
+                    <span className="font-mono font-medium tabular-nums">
+                      {formatTokens(run.tokens_used)}
+                      <span className="text-muted-foreground ml-1.5 text-[11px] font-normal">
+                        ({t("{avg}/round", { avg: formatTokens(tokensPerRound) })})
+                      </span>
+                    </span>
                   </div>
-                  <Progress value={tokensProgress} className="h-1.5" />
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-muted-foreground">{t("Hypothesis verification")}</span>
+                    <span className="text-muted-foreground font-mono tabular-nums">
+                      {hypVerified} / {hypTotal}
+                    </span>
+                  </div>
+                  <Progress value={hypVerifiedPct} className="h-1.5" />
                 </CardContent>
               </Card>
               <Card size="sm">
@@ -373,11 +406,19 @@ export default function RunDetailPage() {
               </Card>
             </div>
 
-            {/* 6 Tabs */}
+            {/* 7 Tabs */}
             <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
               <div className="max-w-full min-w-0 overflow-x-auto pb-1">
                 <TabsList className="w-max sm:w-fit">
                   <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
+                  <TabsTrigger value="depth">
+                    {t("Depth")}
+                    {depth && (
+                      <Badge variant="secondary" className="ml-1.5 font-mono text-[10px]">
+                        {depth.counts.hypotheses_total}
+                      </Badge>
+                    )}
+                  </TabsTrigger>
                   <TabsTrigger value="stream">
                     {t("Live stream")}
                     <Badge variant="secondary" className="ml-1.5 font-mono text-[10px]">
@@ -399,9 +440,20 @@ export default function RunDetailPage() {
               <TabsContent value="overview">
                 <OverviewTab
                   run={run}
+                  depth={depth}
                   verified={verified}
                   excluded={excluded}
                   profiles={profiles}
+                  onOpenLoot={() => setTab("loot")}
+                  onOpenDepth={() => setTab("depth")}
+                />
+              </TabsContent>
+
+              <TabsContent value="depth">
+                <DepthTab
+                  run={run}
+                  depth={depth}
+                  loading={depthSnap.refreshing && !depth}
                   onOpenLoot={() => setTab("loot")}
                 />
               </TabsContent>
@@ -409,6 +461,7 @@ export default function RunDetailPage() {
               <TabsContent value="stream">
                 <LiveStreamTab
                   events={stream.events}
+                  depth={depth}
                   mode={stream.mode}
                   loading={stream.loading}
                   error={stream.error}
