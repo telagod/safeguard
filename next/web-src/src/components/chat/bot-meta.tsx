@@ -71,3 +71,43 @@ export function botRoleLabel(roleTemplate: string): string {
       return t("Custom");
   }
 }
+
+export function botAvatarEmoji(roleTemplate: string): string {
+  switch (roleTemplate) {
+    case "chief":
+      return "🦉";
+    case "recon":
+      return "🦊";
+    case "vuln":
+      return "🐝";
+    case "intel":
+      return "🐙";
+    case "report":
+      return "🐨";
+    default:
+      return "🐱";
+  }
+}
+
+export function botAvatarClass(roleTemplate: string): string {
+  switch (roleTemplate) {
+    case "chief":
+      return "bg-gradient-to-br from-amber-500/20 via-orange-400/15 to-rose-400/20";
+    case "recon":
+      return "bg-gradient-to-br from-sky-400/20 via-cyan-400/15 to-emerald-400/20";
+    case "vuln":
+      return "bg-gradient-to-br from-violet-500/20 via-purple-400/15 to-fuchsia-400/20";
+    case "intel":
+      return "bg-gradient-to-br from-amber-400/20 via-yellow-400/15 to-lime-400/20";
+    case "report":
+      return "bg-gradient-to-br from-emerald-400/20 via-teal-400/15 to-cyan-400/20";
+    default:
+      return "bg-gradient-to-br from-pink-400/20 via-rose-400/15 to-orange-400/20";
+  }
+}
+
+export function botModelLabel(modelProfileId: number, profiles: { id: number; model: string; name: string }[]): string {
+  const p = profiles.find((x) => x.id === modelProfileId);
+  if (p) return p.model || p.name;
+  return t("Auto");
+}

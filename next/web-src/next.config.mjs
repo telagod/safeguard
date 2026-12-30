@@ -22,6 +22,8 @@ function routingConfig() {
 const nextConfig = {
   turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
   reactCompiler: true,
+  // Never gzip SSE streams (production static export is served by Go, which handles compression itself).
+  compress: false,
   allowedDevOrigins: ["*.*.*.*"],
   compiler: {
     removeConsole: process.env.NODE_ENV === "production",

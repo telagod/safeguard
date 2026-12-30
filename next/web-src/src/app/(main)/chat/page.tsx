@@ -4,31 +4,27 @@ import * as React from "react";
 
 import {
   AlertCircleIcon,
+  ArrowUpIcon,
+  EllipsisIcon,
   Loader2Icon,
-  MessageSquareIcon,
   PanelLeftIcon,
   PlusIcon,
   RotateCcwIcon,
-  SearchIcon,
-  SendIcon,
-  ShieldCheckIcon,
   SlidersHorizontalIcon,
-  TerminalIcon,
+  SquarePenIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { ApprovalStrip } from "@/components/chat/approval-cards";
 import { BotDetailSheet } from "@/components/chat/bot-detail-sheet";
-import { botRoleBadgeClass, botRoleIcon, botRoleIconColorClass, botRoleLabel } from "@/components/chat/bot-meta";
-import { ChatSidebarPanel } from "@/components/chat/chat-sidebar";
+import { botAvatarClass, botAvatarEmoji, botModelLabel, botRoleIconColorClass } from "@/components/chat/bot-meta";
+import { type BotLastActivity, ChatSidebarPanel } from "@/components/chat/chat-sidebar";
 import { CreateBotDialog } from "@/components/chat/create-bot-dialog";
 import { ItemDetailDialog } from "@/components/chat/item-detail-dialog";
 import { MessageFeed } from "@/components/chat/message-feed";
 import { useChatStream } from "@/components/chat/use-chat-stream";
 import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
-import { useWorkspace } from "@/components/shell/workspace-provider";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,22 +34,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { AgentItem, BotInfo } from "@/lib/types";
+import type { AgentItem, BotInfo, ChatInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-type InputMode = "chat" | "instruct";
 
 interface MentionMatch {
   start: number;
@@ -72,18 +71,10 @@ function detectMention(text: string, cursorPos: number): MentionMatch | null {
 }
 
 export default function ChatPage() {
-  const { openPalette } = useWorkspace();
-  const [queryItems, setQueryItems] = useQueryState("items", "");
-  const [queryItem, setQueryItem] = useQueryState("item", "");
   const [queryBotId, setQueryBotId] = useQueryState("bot", "");
   const [queryChatId, setQueryChatId] = useQueryState("id", "");
-  const [inputMode, setInputMode] = React.useState<InputMode>("chat");
   const [draftText, setDraftText] = React.useState("");
   const [sending, setSending] = React.useState(false);
-
-  const [itemTab, setItemTab] = React.useState<"bot" | "approvals">("bot");
-  const [selectedItemId, setSelectedItemId] = React.useState<string | null>(null);
-  const [itemDialogOpen, setItemDialogOpen] = React.useState(false);
 
   const [mobileLeftOpen, setMobileLeftOpen] = React.useState(false);
   const [detailSheetOpen, setDetailSheetOpen] = React.useState(false);
@@ -95,13 +86,15 @@ export default function ChatPage() {
   const [creatingChat, setCreatingChat] = React.useState(false);
   const [resettingChat, setResettingChat] = React.useState(false);
   const [togglingEnabled, setTogglingEnabled] = React.useState(false);
+  const [deletingBot, setDeletingBot] = React.useState(false);
 
-  // @mention autocomplete state
+  const [itemDialogOpen, setItemDialogOpen] = React.useState(false);
+  const [queryItem] = useQueryState("item", "");
+
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [mention, setMention] = React.useState<MentionMatch | null>(null);
   const [mentionIdx, setMentionIdx] = React.useState(0);
 
-  // Snapshots
   const botsSnap = useSnapshot("chat:bots", (signal) => api.bots(signal), 10_000);
   const profilesSnap = useSnapshot(
     "chat:profiles",
@@ -109,29 +102,9 @@ export default function ChatPage() {
       const res = await api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] }));
       return res.profiles;
     },
-    30_000,
+    60_000,
   );
-  const allApprovalsSnap = useSnapshot(
-    "chat:items:needs_you",
-    (signal) => api.items("needs_you", undefined, signal),
-    10_000,
-  );
-
-  // Deep links from global shell / command palette: /chat?items=approvals or /chat?item=<num>
-  React.useEffect(() => {
-    if (queryItems === "approvals") setItemTab("approvals");
-  }, [queryItems]);
-
-  React.useEffect(() => {
-    if (!queryItem || !allApprovalsSnap.value) return;
-    const target = allApprovalsSnap.value.items.find((it) => String(it.number) === queryItem || it.id === queryItem);
-    if (target) {
-      setItemTab("approvals");
-      setSelectedItemId(target.id);
-      setItemDialogOpen(true);
-      setQueryItem("");
-    }
-  }, [queryItem, allApprovalsSnap.value, setQueryItem]);
+  const itemsSnap = useSnapshot("chat:allItems", (signal) => api.items("", undefined, signal), 15_000);
 
   const bots = botsSnap.value?.items ?? [];
   const chiefId = botsSnap.value?.chief_id ?? "";
@@ -149,56 +122,128 @@ export default function ChatPage() {
 
   const selectedBotId = selectedBot?.id ?? null;
 
-  const botChatsSnap = useSnapshot(
-    selectedBotId ? `chat:botChats:${selectedBotId}` : null,
-    (signal) => api.botChats(selectedBotId as string, signal),
-    15_000,
-  );
+  // Fetch chats for all bots (usually 2-8 bots) so the sidebar shows real per-bot home/topic threads.
+  const [chatsByBot, setChatsByBot] = React.useState<Record<string, ChatInfo[]>>({});
+  const [lastActivityByBot, setLastActivityByBot] = React.useState<Record<string, BotLastActivity>>({});
+  const [chatRefreshNonce, setChatRefreshNonce] = React.useState(0);
 
-  const botItemsSnap = useSnapshot(
-    selectedBotId ? `chat:botItems:${selectedBotId}` : null,
-    (signal) => api.items("open", selectedBotId as string, signal),
-    10_000,
-  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: chatRefreshNonce intentionally re-triggers fetch on new messages
+  React.useEffect(() => {
+    if (bots.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      bots.map(async (b) => {
+        try {
+          const res = await api.botChats(b.id);
+          return { botId: b.id, items: res.items, homeId: res.home_chat_id || b.home_chat_id };
+        } catch {
+          return { botId: b.id, items: [] as ChatInfo[], homeId: b.home_chat_id };
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const map: Record<string, ChatInfo[]> = {};
+      for (const r of results) map[r.botId] = r.items;
+      setChatsByBot(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bots, chatRefreshNonce]);
 
-  const botChats = botChatsSnap.value?.items ?? [];
-  const botHomeChatId = botChatsSnap.value?.home_chat_id || selectedBot?.home_chat_id || "";
+  const botChats = chatsByBot[selectedBotId ?? ""] ?? [];
+  const botHomeChatId = selectedBot?.home_chat_id ?? "";
   const activeChatId = React.useMemo(() => {
-    if (queryChatId && botChats.some((c) => c.id === queryChatId)) return queryChatId;
-    if (queryChatId && queryChatId === botHomeChatId) return queryChatId;
+    if (queryChatId) return queryChatId;
     return botHomeChatId || botChats[0]?.id || null;
-  }, [queryChatId, botChats, botHomeChatId]);
+  }, [queryChatId, botHomeChatId, botChats]);
 
   const activeChat = botChats.find((c) => c.id === activeChatId) ?? null;
+  const isViewingHome = Boolean(activeChatId && activeChatId === botHomeChatId) || !activeChatId;
 
-  const botItems = botItemsSnap.value?.items ?? [];
-  const allApprovals = allApprovalsSnap.value?.items ?? [];
-  const selectedItem = React.useMemo(() => {
-    if (!selectedItemId) return null;
-    return (
-      botItems.find((it) => it.id === selectedItemId) ?? allApprovals.find((it) => it.id === selectedItemId) ?? null
-    );
-  }, [selectedItemId, botItems, allApprovals]);
-
-  const refreshWorkspace = React.useCallback(() => {
-    void botsSnap.refresh(true);
-    void botItemsSnap.refresh(true);
-    void allApprovalsSnap.refresh(true);
-    setDetailRefreshNonce((n) => n + 1);
-  }, [botsSnap.refresh, botItemsSnap.refresh, allApprovalsSnap.refresh]);
+  const refreshChats = React.useCallback(async () => {
+    if (!selectedBotId) return;
+    try {
+      const res = await api.botChats(selectedBotId);
+      setChatsByBot((prev) => ({ ...prev, [selectedBotId]: res.items }));
+    } catch {
+      // non-fatal
+    }
+  }, [selectedBotId]);
 
   const stream = useChatStream(activeChatId, {
     onItemUpdated: () => {
-      refreshWorkspace();
+      void botsSnap.refresh(true);
+      void refreshChats();
     },
     onBotHandoff: () => {
-      refreshWorkspace();
+      void botsSnap.refresh(true);
+      void refreshChats();
     },
-    onBotMessage: () => {
+    onBotMessage: (msg) => {
+      setChatRefreshNonce((n) => n + 1);
       void botsSnap.refresh(true);
       setDetailRefreshNonce((n) => n + 1);
+      if (msg.author === "operator" && activeChatId) {
+        setLastActivityByBot((prev) => ({
+          ...prev,
+          ...(selectedBotId
+            ? {
+                [selectedBotId]: {
+                  text: msg.author === "operator" ? t("You: {text}", { text: msg.text }) : msg.text,
+                  at: msg.created_at,
+                },
+              }
+            : {}),
+        }));
+      } else if (msg.bot_id) {
+        const bid = msg.bot_id;
+        setLastActivityByBot((prev) => ({
+          ...prev,
+          [bid]: { text: msg.text, at: msg.created_at },
+        }));
+      }
     },
   });
+
+  // Seed sidebar previews from the latest message of the home chat for each bot.
+  const botHomeKey = bots.map((b) => `${b.id}:${b.home_chat_id}`).join(",");
+  const botsRef = React.useRef(bots);
+  botsRef.current = bots;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: bots read via ref; botHomeKey and chatRefreshNonce drive refreshes
+  React.useEffect(() => {
+    const curBots = botsRef.current;
+    if (curBots.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      curBots.map(async (b) => {
+        const hid = b.home_chat_id;
+        if (!hid) return null;
+        try {
+          const res = await api.chat(hid, 0, 50);
+          const last = res.messages[res.messages.length - 1];
+          if (!last) return null;
+          return {
+            botId: b.id,
+            text: last.author === "operator" ? t("You: {text}", { text: last.text }) : last.text,
+            at: last.created_at,
+          };
+        } catch {
+          return null;
+        }
+      }),
+    ).then((rows) => {
+      if (cancelled) return;
+      setLastActivityByBot((prev) => {
+        const next = { ...prev };
+        for (const r of rows) if (r) next[r.botId] = { text: r.text, at: r.at };
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [botHomeKey, bots, itemsSnap.value]);
 
   const busyBotIds = React.useMemo(() => {
     const set = new Set<string>();
@@ -212,28 +257,40 @@ export default function ChatPage() {
   const mentionCandidates = React.useMemo(() => {
     if (!mention) return [];
     const q = mention.query.toLowerCase();
-    return bots.filter((b) => b.name.toLowerCase().includes(q) || b.title.toLowerCase().includes(q));
-  }, [mention, bots]);
+    return bots.filter(
+      (b) => b.id !== selectedBotId && (b.name.toLowerCase().includes(q) || b.title.toLowerCase().includes(q)),
+    );
+  }, [mention, bots, selectedBotId]);
 
-  function handleItemTabChange(next: "bot" | "approvals") {
-    setItemTab(next);
-    if (next !== "approvals" && queryItems === "approvals") setQueryItems("");
-  }
+  // Open deep-linked item from notification or URL (?item=<id|number>)
+  const deepLinkedItem = React.useMemo(() => {
+    if (!queryItem) return null;
+    return (itemsSnap.value?.items ?? []).find((it) => it.id === queryItem || String(it.number) === queryItem) ?? null;
+  }, [queryItem, itemsSnap.value]);
+  const [selectedItem, setSelectedItem] = React.useState<AgentItem | null>(null);
+  React.useEffect(() => {
+    if (deepLinkedItem) {
+      setSelectedItem(deepLinkedItem);
+      setItemDialogOpen(true);
+    }
+  }, [deepLinkedItem]);
+
+  const itemsByNumber = React.useMemo(() => {
+    const map = new Map<number, AgentItem>();
+    for (const it of itemsSnap.value?.items ?? []) map.set(it.number, it);
+    return map;
+  }, [itemsSnap.value]);
 
   function selectBot(bot: BotInfo) {
     setQueryBotId(bot.id);
-    setQueryChatId(bot.home_chat_id ?? "");
+    setQueryChatId("");
     setMobileLeftOpen(false);
+    setTimeout(() => textareaRef.current?.focus(), 50);
   }
 
-  function selectChat(id: string) {
-    setQueryChatId(id);
-    setMobileLeftOpen(false);
-  }
-
-  function selectItem(item: AgentItem) {
-    setSelectedItemId(item.id);
-    setItemDialogOpen(true);
+  function selectChat(bot: BotInfo, chatId: string) {
+    setQueryBotId(bot.id);
+    setQueryChatId(chatId === bot.home_chat_id ? "" : chatId);
     setMobileLeftOpen(false);
   }
 
@@ -251,16 +308,26 @@ export default function ChatPage() {
     });
   }
 
+  function insertAtSymbol() {
+    const el = textareaRef.current;
+    const pos = el?.selectionStart ?? draftText.length;
+    const prefix = pos === 0 || /\s/.test(draftText[pos - 1] ?? "") ? "@" : " @";
+    const next = `${draftText.slice(0, pos)}${prefix}${draftText.slice(pos)}`;
+    setDraftText(next);
+    const caret = pos + prefix.length;
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(caret, caret);
+      setMention(detectMention(next, caret));
+      setMentionIdx(0);
+    });
+  }
+
   async function handleToggleEnabled(checked: boolean) {
     if (!selectedBot || togglingEnabled) return;
     setTogglingEnabled(true);
     try {
-      const updated = await api.updateBot(selectedBot.id, { enabled: checked });
-      toast.success(
-        checked
-          ? t("Resumed Bot {title}", { title: updated.title })
-          : t("Paused Bot {title}", { title: updated.title }),
-      );
+      await api.updateBot(selectedBot.id, { enabled: checked });
       await botsSnap.refresh(true);
       setDetailRefreshNonce((n) => n + 1);
     } catch (err) {
@@ -277,10 +344,9 @@ export default function ChatPage() {
     setCreatingChat(true);
     try {
       const created = await api.createChat(title, selectedBot.id);
-      toast.success(t("Created topic {title}", { title: created.title }));
       setNewChatTitle("");
       setNewChatOpen(false);
-      await botChatsSnap.refresh(true);
+      await refreshChats();
       setQueryChatId(created.id);
     } catch (err) {
       toast.error((err as Error).message);
@@ -294,9 +360,9 @@ export default function ChatPage() {
     setResettingChat(true);
     try {
       const next = await api.resetChat(activeChatId);
+      await refreshChats();
+      setQueryChatId(next.id === botHomeChatId ? "" : next.id);
       toast.success(t("Started a new conversation segment"));
-      await botChatsSnap.refresh(true);
-      setQueryChatId(next.id);
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -304,31 +370,31 @@ export default function ChatPage() {
     }
   }
 
-  async function handleSend() {
-    const trimmed = draftText.trim();
+  async function handleDeleteBot() {
+    if (!selectedBot || selectedBot.is_chief || deletingBot) return;
+    setDeletingBot(true);
+    try {
+      await api.deleteBot(selectedBot.id);
+      toast.success(t("Deleted Bot {title}", { title: selectedBot.title }));
+      setQueryBotId(chiefId || "");
+      setQueryChatId("");
+      await botsSnap.refresh(true);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setDeletingBot(false);
+    }
+  }
+
+  async function handleSend(overrideText?: string) {
+    const trimmed = (overrideText ?? draftText).trim();
     if (!trimmed || sending || !selectedBot) return;
 
     setMention(null);
     setSending(true);
-
-    if (inputMode === "instruct") {
-      try {
-        const res = await api.instructBot(selectedBot.id, trimmed);
-        setDraftText("");
-        toast.success(
-          t("Direct instruction queued for {bot} (wakeup #{id})", { bot: selectedBot.title, id: res.wakeup_id }),
-        );
-        void botsSnap.refresh(true);
-      } catch (err) {
-        toast.error((err as Error).message);
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
-
     const clientId = stream.addOptimisticUserMessage(trimmed);
     setDraftText("");
+
     try {
       const res = await api.sendBotMessage(selectedBot.id, trimmed, activeChatId ?? undefined);
       if (res.chat_id && res.chat_id !== activeChatId) {
@@ -340,45 +406,50 @@ export default function ChatPage() {
             targetBot = bots.find((b) => b.id === targetChat.chat.bot_id) ?? null;
           }
         }
-        toast.info(t("Routed message to {bot}", { bot: targetBot ? targetBot.title : t("target Bot") }));
         if (targetBot && targetBot.id !== selectedBot.id) {
           setQueryBotId(targetBot.id);
+          toast.info(t("Routed message to {bot}", { bot: targetBot.title }));
         }
-        setQueryChatId(res.chat_id);
+        setQueryChatId(res.chat_id === targetBot?.home_chat_id ? "" : res.chat_id);
+        void refreshChats();
         void botsSnap.refresh(true);
-        void botChatsSnap.refresh(true);
       } else {
         stream.bindOptimisticTurn(clientId, res.turn_id);
       }
+      setLastActivityByBot((prev) =>
+        selectedBotId
+          ? { ...prev, [selectedBotId]: { text: t("You: {text}", { text: trimmed }), at: new Date().toISOString() } }
+          : prev,
+      );
     } catch (err) {
       stream.removeOptimistic(clientId);
       setDraftText(trimmed);
       toast.error((err as Error).message);
     } finally {
       setSending(false);
+      requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }
 
-  let streamStatusLabel = t("Reconnecting…");
-  if (stream.streamState === "live") streamStatusLabel = t("SSE connected");
-  else if (stream.streamState === "connecting") streamStatusLabel = t("Connecting…");
+  const selectedRoleTemplate = selectedBot?.role_template ?? "custom";
+  const modelLabel = selectedBot ? botModelLabel(selectedBot.model_profile_id, profilesSnap.value ?? []) : "";
+  const botThinking = Boolean(selectedBot && (selectedBot.state === "thinking" || busyBotIds.has(selectedBot.id)));
 
-  const botThinking = Boolean(
-    selectedBot?.enabled && (selectedBot.state === "thinking" || busyBotIds.has(selectedBot.id)),
-  );
-  const SelectedBotIcon = botRoleIcon(selectedBot?.role_template ?? "custom");
-
-  let headerStatusBadgeClass = "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-  let headerStatusDotClass = "bg-emerald-500";
-  let headerStatusLabel = t("Idle");
-  if (selectedBot && !selectedBot.enabled) {
-    headerStatusBadgeClass = "border-border bg-muted text-muted-foreground";
-    headerStatusDotClass = "bg-muted-foreground/50";
-    headerStatusLabel = t("Paused");
-  } else if (botThinking) {
-    headerStatusBadgeClass = "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300";
-    headerStatusDotClass = "animate-pulse bg-blue-500";
-    headerStatusLabel = t("Bot thinking");
+  function renderSidebarPanel() {
+    return (
+      <ChatSidebarPanel
+        bots={bots}
+        selectedBotId={selectedBotId}
+        activeChatId={activeChatId}
+        busyBotIds={busyBotIds}
+        lastActivityByBot={lastActivityByBot}
+        botChatsById={chatsByBot}
+        onSelectBot={selectBot}
+        onNewBot={() => setCreateBotOpen(true)}
+        onSelectChat={selectChat}
+        onNewChat={() => setNewChatOpen(true)}
+      />
+    );
   }
 
   return (
@@ -386,137 +457,138 @@ export default function ChatPage() {
       data-viewport-lock="true"
       className="flex h-[calc(100dvh-3.5rem-env(safe-area-inset-bottom))] min-h-0 min-w-0 flex-col overflow-hidden md:h-dvh"
     >
-      {/* Top status bar */}
-      <header className="bg-background/90 flex h-12 shrink-0 items-center justify-between gap-2 border-b px-2.5 backdrop-blur-md sm:px-4">
+      {/* Top bar: Orca-style title capsule + minimal actions */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-2.5 sm:px-3">
         <div className="flex min-w-0 items-center gap-1.5">
           <SidebarTrigger className="-ml-1" />
-          <Separator orientation="vertical" className="mx-0.5 data-[orientation=vertical]:h-4" />
+          <Separator orientation="vertical" className="mx-0.5 hidden data-[orientation=vertical]:h-4 sm:block" />
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             className="lg:hidden"
-            aria-label={t("Bots & conversations")}
+            aria-label={t("Bots")}
             onClick={() => setMobileLeftOpen(true)}
           >
             <PanelLeftIcon className="size-4" />
           </Button>
-          {selectedBot && (
-            <SelectedBotIcon
-              className={cn("hidden size-4 shrink-0 sm:inline-block", botRoleIconColorClass(selectedBot.role_template))}
-              aria-hidden="true"
-            />
-          )}
-          <span className="truncate text-sm font-semibold">{selectedBot ? selectedBot.title : t("Chat")}</span>
-          {selectedBot && (
-            <Badge
-              variant="outline"
-              className={cn("hidden shrink-0 text-[10px] sm:inline-flex", botRoleBadgeClass(selectedBot.role_template))}
-            >
-              {botRoleLabel(selectedBot.role_template)}
-            </Badge>
-          )}
-          {selectedBot && (
-            <Badge
-              variant="outline"
-              className={cn("hidden shrink-0 items-center gap-1.5 text-[11px] md:inline-flex", headerStatusBadgeClass)}
-            >
-              <span className={cn("size-1.5 rounded-full", headerStatusDotClass)} />
-              <span>{headerStatusLabel}</span>
-            </Badge>
-          )}
+
+          <button
+            type="button"
+            onClick={() => selectedBot && setDetailSheetOpen(true)}
+            className="bg-muted/60 hover:bg-muted flex max-w-[68vw] items-center gap-2 rounded-lg px-2.5 py-1 text-left transition-colors sm:max-w-md"
+          >
+            {selectedBot && (
+              <span className="text-sm leading-none" aria-hidden="true">
+                {botAvatarEmoji(selectedRoleTemplate)}
+              </span>
+            )}
+            <span className="truncate text-sm font-medium">
+              {computeHeaderTitle(isViewingHome, selectedBot, activeChat)}
+            </span>
+            {selectedBot && (
+              <span
+                className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(selectedBot, botThinking))}
+                title={statusTitleText(selectedBot, botThinking)}
+              />
+            )}
+          </button>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {selectedBot && (
-            <div className="hidden items-center gap-1.5 pr-1 sm:flex">
-              <Switch
-                id="header-bot-enabled"
-                aria-label={t("Enable or pause Bot")}
-                checked={selectedBot.enabled}
-                disabled={togglingEnabled}
-                onCheckedChange={(checked) => void handleToggleEnabled(checked)}
-              />
-            </div>
-          )}
+        <div className="flex shrink-0 items-center gap-0.5">
           <Button
             type="button"
-            variant="outline"
-            size="xs"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("New conversation")}
+            title={t("New conversation")}
+            disabled={!selectedBot}
+            onClick={() => setNewChatOpen(true)}
+          >
+            <SquarePenIcon className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("Details & settings")}
+            title={t("Details & settings")}
             disabled={!selectedBot}
             onClick={() => setDetailSheetOpen(true)}
           >
-            <SlidersHorizontalIcon className="size-3.5" />
-            <span className="hidden sm:inline">{t("Details & settings")}</span>
+            <SlidersHorizontalIcon className="size-4" />
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="hidden md:inline-flex"
-            disabled={!activeChatId || resettingChat}
-            onClick={() => void handleResetChat()}
-          >
-            <RotateCcwIcon className={cn("size-3.5", resettingChat && "animate-spin")} />
-            <span className="hidden xl:inline">{t("New segment")}</span>
-          </Button>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("Command Palette")} onClick={openPalette}>
-            <SearchIcon className="size-4" />
-          </Button>
-          {allApprovals.length > 0 && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                setItemTab("approvals");
-                setQueryItems("approvals");
-              }}
-              className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-            >
-              <ShieldCheckIcon className="size-3.5 text-amber-500" />
-              <span className="hidden sm:inline">{t("Approvals")}</span>
-              <span className="font-mono font-semibold">{allApprovals.length}</span>
-            </Button>
+          {selectedBot && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={t("More options")}>
+                  <EllipsisIcon className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <div className="flex items-center justify-between px-2 py-1.5 text-xs">
+                  <span>{t("Bot enabled")}</span>
+                  <Switch
+                    checked={selectedBot.enabled}
+                    disabled={togglingEnabled}
+                    onCheckedChange={(checked) => void handleToggleEnabled(checked)}
+                    aria-label={t("Enable or pause Bot")}
+                  />
+                </div>
+                <DropdownMenuItem
+                  onSelect={(e) => {
+                    e.preventDefault();
+                    void handleResetChat();
+                  }}
+                  disabled={!activeChatId || resettingChat}
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                  {t("New segment")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => setDetailSheetOpen(true)}
+                  className={cn(botRoleIconColorClass(selectedRoleTemplate))}
+                >
+                  <SlidersHorizontalIcon className="size-3.5" />
+                  {t("Bot profile & memory")}
+                </DropdownMenuItem>
+                {!selectedBot.is_chief && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      disabled={deletingBot}
+                      onSelect={(e) => {
+                        e.preventDefault();
+                        void handleDeleteBot();
+                      }}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                      {deletingBot ? t("Deleting…") : t("Delete Bot")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
           <LocaleSwitcher />
           <ThemeToggleButton />
         </div>
       </header>
 
-      {/* Main 2-column workbench (Left Bots/Chats/Items + Center Message Feed) */}
+      {/* Main 2-column area */}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        {/* Left sidebar (desktop) */}
-        <aside className="bg-muted/20 hidden w-68 shrink-0 border-r lg:flex lg:flex-col">
-          <ChatSidebarPanel
-            bots={bots}
-            selectedBotId={selectedBotId}
-            busyBotIds={busyBotIds}
-            onSelectBot={selectBot}
-            onNewBot={() => setCreateBotOpen(true)}
-            chats={botChats}
-            botHomeChatId={botHomeChatId}
-            activeChatId={activeChatId}
-            onSelectChat={selectChat}
-            onNewChat={() => setNewChatOpen(true)}
-            botItems={botItems}
-            allApprovals={allApprovals}
-            selectedItemId={selectedItemId}
-            onSelectItem={selectItem}
-            itemTab={itemTab}
-            onItemTabChange={handleItemTabChange}
-          />
-        </aside>
+        <aside className="hidden w-64 shrink-0 border-r lg:flex lg:flex-col">{renderSidebarPanel()}</aside>
 
-        {/* Center message column */}
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="bg-background relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {stream.streamError && (
-            <div className="px-3 pt-2.5 sm:px-4">
-              <Alert variant="destructive">
+            <div className="mx-auto w-full max-w-3xl px-4 pt-2">
+              <Alert variant="destructive" className="py-2">
                 <AlertCircleIcon />
-                <AlertDescription className="flex items-center justify-between gap-2">
-                  <span>{stream.streamError}</span>
-                  <Button type="button" size="xs" variant="outline" onClick={stream.clearError}>
+                <AlertDescription className="flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate">{stream.streamError}</span>
+                  <Button type="button" size="xs" variant="ghost" onClick={stream.clearError}>
                     {t("Dismiss")}
                   </Button>
                 </AlertDescription>
@@ -524,217 +596,173 @@ export default function ChatPage() {
             </div>
           )}
 
-          {/* Global Needs-you quick approval strip */}
-          <ApprovalStrip
-            items={allApprovals}
-            onSelectItem={selectItem}
-            onAnswered={(updated) => {
-              if (selectedItemId === updated.id) setSelectedItemId(null);
-              refreshWorkspace();
-            }}
-            onViewAll={() => {
-              setItemTab("approvals");
-              if (typeof window !== "undefined" && window.innerWidth < 1024) {
-                setMobileLeftOpen(true);
-              }
+          <MessageFeed
+            messages={stream.messages}
+            optimistic={stream.optimistic}
+            drafts={stream.activeDrafts}
+            loading={stream.loading}
+            bots={bots}
+            activeBot={selectedBot}
+            onPickSuggestion={(text) => void handleSend(text)}
+            itemsByNumber={itemsByNumber}
+            onOpenItem={(it) => {
+              setSelectedItem(it);
+              setItemDialogOpen(true);
             }}
           />
 
-          {/* Scrollable feed */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-            <MessageFeed
-              messages={stream.messages}
-              optimistic={stream.optimistic}
-              drafts={stream.activeDrafts}
-              loading={stream.loading}
-              bots={bots}
-              activeBot={selectedBot}
-            />
-          </div>
-
-          {/* Bottom fixed composer with @mention autocomplete & Direct Instruction toggle */}
-          <div className="bg-background relative shrink-0 border-t px-3 py-2.5 sm:px-4">
-            {/* @mention autocomplete dropdown */}
-            {mention && mentionCandidates.length > 0 && inputMode === "chat" && (
+          {/* Orca-style rounded composer card */}
+          <div className="relative shrink-0 px-3 pt-1 pb-2.5 sm:px-6 sm:pb-3">
+            {mention && mentionCandidates.length > 0 && (
               <div
                 role="listbox"
                 aria-label={t("Mention a Bot")}
-                className="bg-popover text-popover-foreground absolute right-3 bottom-full left-3 z-20 mb-1.5 max-h-52 overflow-y-auto rounded-lg border p-1 shadow-md sm:right-auto sm:left-4 sm:w-80"
+                className="bg-popover text-popover-foreground absolute right-3 bottom-full left-3 z-20 mb-2 max-h-56 overflow-y-auto rounded-xl border p-1.5 shadow-lg sm:right-auto sm:left-1/2 sm:w-80 sm:-translate-x-1/2"
               >
-                {mentionCandidates.map((b, idx) => {
-                  const Icon = botRoleIcon(b.role_template);
-                  const active = idx === mentionIdx;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        insertMention(b);
-                      }}
+                {mentionCandidates.map((b, idx) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === mentionIdx}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertMention(b);
+                    }}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                      idx === mentionIdx ? "bg-accent text-accent-foreground" : "hover:bg-muted/60",
+                    )}
+                  >
+                    <span
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors",
-                        active ? "bg-accent text-accent-foreground" : "hover:bg-muted/60",
+                        "flex size-6 shrink-0 items-center justify-center rounded-full text-sm",
+                        botAvatarClass(b.role_template),
                       )}
                     >
-                      <Icon className={cn("size-3.5 shrink-0", botRoleIconColorClass(b.role_template))} />
-                      <span className="truncate font-medium">{b.title}</span>
-                      <span className="text-muted-foreground ml-auto font-mono text-[11px]">@{b.name}</span>
-                    </button>
-                  );
-                })}
+                      {botAvatarEmoji(b.role_template)}
+                    </span>
+                    <span className="truncate font-medium">{b.title}</span>
+                    <span className="text-muted-foreground ml-auto font-mono text-[11px]">@{b.name}</span>
+                  </button>
+                ))}
               </div>
             )}
 
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <ToggleGroup
-                type="single"
-                variant="outline"
-                size="sm"
-                spacing={0}
-                value={inputMode}
-                onValueChange={(v) => {
-                  if (v === "chat" || v === "instruct") setInputMode(v);
-                }}
-              >
-                <ToggleGroupItem value="chat" className="gap-1.5 text-xs">
-                  <MessageSquareIcon className="size-3.5" aria-hidden="true" />
-                  {t("Chat")}
-                </ToggleGroupItem>
-                <ToggleGroupItem value="instruct" className="gap-1.5 text-xs">
-                  <TerminalIcon className="size-3.5" aria-hidden="true" />
-                  {t("Direct instruction")}
-                </ToggleGroupItem>
-              </ToggleGroup>
-
-              <div className="flex items-center gap-2">
-                {activeChat && activeChat.id !== botHomeChatId && (
-                  <Badge variant="secondary" className="hidden max-w-44 truncate text-[10px] sm:inline-flex">
-                    {activeChat.title}
-                  </Badge>
-                )}
-                <span className="text-muted-foreground hidden font-mono text-[11px] sm:inline">
-                  {streamStatusLabel}
-                </span>
-              </div>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSend();
-              }}
-              className="flex items-end gap-2"
-            >
-              <Textarea
-                ref={textareaRef}
-                rows={2}
-                value={draftText}
-                disabled={sending || !selectedBot || Boolean(activeChat?.closed_at && inputMode === "chat")}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDraftText(val);
-                  if (inputMode === "chat") {
+            <div className="mx-auto w-full max-w-3xl">
+              <div className="bg-muted/45 focus-within:bg-background focus-within:ring-ring/25 border-border/60 rounded-2xl border transition-all focus-within:ring-2">
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={draftText}
+                  disabled={sending || !selectedBot}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDraftText(val);
+                    e.target.style.height = "auto";
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
                     const cursor = e.target.selectionStart ?? val.length;
-                    const found = detectMention(val, cursor);
-                    setMention(found);
+                    setMention(detectMention(val, cursor));
                     setMentionIdx(0);
-                  } else {
-                    setMention(null);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (mention && mentionCandidates.length > 0 && inputMode === "chat") {
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      setMentionIdx((i) => (i + 1) % mentionCandidates.length);
-                      return;
-                    }
-                    if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
-                      return;
-                    }
-                    if ((e.key === "Enter" || e.key === "Tab") && !e.nativeEvent.isComposing) {
-                      const target = mentionCandidates[mentionIdx];
-                      if (target) {
+                  }}
+                  onKeyDown={(e) => {
+                    if (mention && mentionCandidates.length > 0) {
+                      if (e.key === "ArrowDown") {
                         e.preventDefault();
-                        insertMention(target);
+                        setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                        return;
+                      }
+                      if ((e.key === "Enter" || e.key === "Tab") && !e.nativeEvent.isComposing) {
+                        const target = mentionCandidates[mentionIdx];
+                        if (target) {
+                          e.preventDefault();
+                          insertMention(target);
+                          return;
+                        }
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setMention(null);
                         return;
                       }
                     }
-                    if (e.key === "Escape") {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      setMention(null);
-                      return;
+                      void handleSend();
                     }
-                  }
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={
-                  inputMode === "instruct"
-                    ? t("Send a direct scheduling instruction to {bot}…", { bot: selectedBot?.title ?? t("Bot") })
-                    : t("Message {bot}, or use @botname to route to another Bot (Enter to send)", {
-                        bot: selectedBot?.title ?? t("Bot"),
-                      })
-                }
-                className="max-h-36 min-h-[44px] min-w-0 flex-1 resize-none text-sm"
-              />
-              <Button
-                type="submit"
-                size="icon"
-                disabled={
-                  sending || !selectedBot || !draftText.trim() || Boolean(activeChat?.closed_at && inputMode === "chat")
-                }
-                aria-label={t("Send")}
-                className="size-10 shrink-0"
-              >
-                {sending ? <Loader2Icon className="size-4 animate-spin" /> : <SendIcon className="size-4" />}
-              </Button>
-            </form>
+                  }}
+                  placeholder={t("Ask anything, or mention a Bot with @")}
+                  className="placeholder:text-muted-foreground/70 block max-h-44 min-h-11 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14.5px] leading-relaxed outline-none"
+                />
+
+                <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2.5">
+                  <div className="flex items-center gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("Mention a Bot")}
+                      title={t("Mention a Bot")}
+                      onClick={insertAtSymbol}
+                    >
+                      <span className="text-sm font-medium">@</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("New conversation")}
+                      title={t("New conversation")}
+                      onClick={() => setNewChatOpen(true)}
+                    >
+                      <PlusIcon className="size-4" />
+                    </Button>
+                  </div>
+
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {modelLabel && (
+                      <span className="text-muted-foreground hidden max-w-48 truncate text-xs sm:inline">
+                        {modelLabel}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon"
+                      disabled={sending || !selectedBot || !draftText.trim()}
+                      aria-label={t("Send")}
+                      onClick={() => void handleSend()}
+                      className="size-7 rounded-full"
+                    >
+                      {sending ? <Loader2Icon className="size-3.5 animate-spin" /> : <ArrowUpIcon className="size-4" />}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-muted-foreground/80 mt-1.5 flex items-center justify-center gap-2.5 text-[11px]">
+                <span>{selectedBot ? t("Talking to {bot}", { bot: selectedBot.title }) : t("Select a Bot")}</span>
+                {activeBotSandboxLabel(isViewingHome, activeChat)}
+              </div>
+            </div>
           </div>
-        </main>
+        </div>
       </div>
 
-      {/* Mobile Left Sheet (Bots, Conversations & Items) */}
+      {/* Mobile sidebar sheet */}
       <Sheet open={mobileLeftOpen} onOpenChange={setMobileLeftOpen}>
         <SheetContent side="left" className="w-76 p-0">
           <SheetHeader className="sr-only">
-            <SheetTitle>{t("Bots & conversations")}</SheetTitle>
+            <SheetTitle>{t("Bots")}</SheetTitle>
           </SheetHeader>
-          <ChatSidebarPanel
-            bots={bots}
-            selectedBotId={selectedBotId}
-            busyBotIds={busyBotIds}
-            onSelectBot={selectBot}
-            onNewBot={() => {
-              setMobileLeftOpen(false);
-              setCreateBotOpen(true);
-            }}
-            chats={botChats}
-            botHomeChatId={botHomeChatId}
-            activeChatId={activeChatId}
-            onSelectChat={selectChat}
-            onNewChat={() => {
-              setMobileLeftOpen(false);
-              setNewChatOpen(true);
-            }}
-            botItems={botItems}
-            allApprovals={allApprovals}
-            selectedItemId={selectedItemId}
-            onSelectItem={selectItem}
-            itemTab={itemTab}
-            onItemTabChange={handleItemTabChange}
-          />
+          {renderSidebarPanel()}
         </SheetContent>
       </Sheet>
 
-      {/* Right Bot Detail & Settings Sheet */}
       <BotDetailSheet
         open={detailSheetOpen}
         onOpenChange={setDetailSheetOpen}
@@ -754,7 +782,6 @@ export default function ChatPage() {
         }}
       />
 
-      {/* Create Bot Dialog */}
       <CreateBotDialog
         open={createBotOpen}
         onOpenChange={setCreateBotOpen}
@@ -763,25 +790,23 @@ export default function ChatPage() {
         onCreated={(created) => {
           void botsSnap.refresh(true);
           setQueryBotId(created.id);
-          setQueryChatId(created.home_chat_id ?? "");
+          setQueryChatId("");
         }}
       />
 
-      {/* Item Detail Dialog */}
       <ItemDetailDialog
         item={selectedItem}
         bots={bots}
         open={itemDialogOpen && selectedItem !== null}
-        onOpenChange={(o) => {
-          setItemDialogOpen(o);
-          if (!o) setSelectedItemId(null);
+        onOpenChange={(open) => {
+          setItemDialogOpen(open);
+          if (!open) setSelectedItem(null);
         }}
         onItemChanged={() => {
-          refreshWorkspace();
+          void itemsSnap.refresh(true);
         }}
       />
 
-      {/* New topic Dialog */}
       <Dialog open={newChatOpen} onOpenChange={setNewChatOpen}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
@@ -813,4 +838,27 @@ export default function ChatPage() {
       </Dialog>
     </div>
   );
+}
+
+function activeBotSandboxLabel(isViewingHome: boolean, chat: ChatInfo | null) {
+  if (isViewingHome) return <span>· {t("Home Chat")}</span>;
+  if (chat) return <span>· {chat.title}</span>;
+  return null;
+}
+
+function computeHeaderTitle(isViewingHome: boolean, bot: BotInfo | null, chat: ChatInfo | null): string {
+  if (!isViewingHome) return chat?.title ?? t("Chat");
+  if (!bot) return t("Chat");
+  if (bot.is_chief) return t("Chief Home Chat");
+  return t("{title} · Home Chat", { title: bot.title });
+}
+
+function statusDotClass(bot: BotInfo, thinking: boolean): string {
+  if (!bot.enabled) return "bg-muted-foreground/40";
+  return thinking ? "animate-pulse bg-primary" : "bg-emerald-500";
+}
+
+function statusTitleText(bot: BotInfo, thinking: boolean): string {
+  if (thinking) return t("Bot thinking");
+  return bot.enabled ? t("Idle") : t("Paused");
 }

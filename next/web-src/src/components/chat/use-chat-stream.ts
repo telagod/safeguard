@@ -119,6 +119,13 @@ export function useChatStream(
       const res = await api.chat(id, 0, 100, signal);
       if (signal?.aborted) return;
       setMessages(res.messages);
+      const serverUserTexts = new Set(res.messages.filter((m) => m.author === "operator").map((m) => m.text.trim()));
+      setOptimistic((prev) =>
+        prev.filter((o) => {
+          const ageMs = Date.now() - Date.parse(o.createdAt);
+          return ageMs < 15000 || !serverUserTexts.has(o.text.trim());
+        }),
+      );
       setStreamError(null);
     } catch (err) {
       if (signal?.aborted) return;
@@ -260,12 +267,19 @@ export function useChatStream(
         setMessages((prev) => upsertMessage(prev, msg));
         if (msg.author === "operator") {
           setOptimistic((prev) => {
+            if (prev.length === 0) return prev;
+            // Echo may arrive before POST /messages resolves (turnId not bound yet),
+            // or after an item-update triggered history reload. Match by turnId first,
+            // then fall back to matching text on the most recent pending bubble.
             if (msg.turn_id) {
               const filtered = prev.filter((o) => o.turnId !== msg.turn_id);
               if (filtered.length !== prev.length) return filtered;
             }
-            const idx = prev.findIndex((o) => o.text.trim() === msg.text.trim());
-            if (idx >= 0) return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+            for (let i = prev.length - 1; i >= 0; i--) {
+              if (prev[i]?.text.trim() === msg.text.trim()) {
+                return [...prev.slice(0, i), ...prev.slice(i + 1)];
+              }
+            }
             return prev;
           });
         } else {

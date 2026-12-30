@@ -112,7 +112,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       {children}
 
       <CommandDialog open={paletteOpen} onOpenChange={setPaletteOpen} className="sm:max-w-xl">
-        <CommandInput placeholder={t("搜索页面、Bot、任务，或输入命令…")} />
+        <CommandInput placeholder={t("搜索页面、Bot 或任务…")} />
         <CommandList className="max-h-[60dvh]">
           <CommandEmpty>{t("No matching results.")}</CommandEmpty>
 
