@@ -826,33 +826,39 @@ func (s *UpstreamProxyStore) roundTripCandidatesHedged(ctx context.Context, req 
 	if !replayable && len(candidates) > 1 {
 		candidates = candidates[:1]
 	}
-	raceCtx, cancel := context.WithTimeout(ctx, upstreamTotalTimeout)
-	defer cancel()
+	// raceCtx bounds only header-selection / racing phase. Winner response bodies must NOT
+	// be bound to raceCtx (cancelling raceCtx on return used to sever the winner's body stream).
+	raceCtx, raceCancel := context.WithTimeout(ctx, upstreamTotalTimeout)
+	defer raceCancel()
 	var winnerSet atomic.Bool
 	var attempts atomic.Int32
 	results := make(chan upstreamHTTPResult, len(candidates))
+	cancels := make([]context.CancelFunc, 0, len(candidates))
 	for i, cand := range candidates {
-		go func(i int, cand upstreamCandidate) {
+		candCtx, candCancel := context.WithCancel(ctx)
+		cancels = append(cancels, candCancel)
+		go func(i int, cand upstreamCandidate, actx context.Context, cancelBody context.CancelFunc) {
 			if i > 0 {
 				timer := time.NewTimer(time.Duration(i) * upstreamHedgeDelay)
 				select {
 				case <-raceCtx.Done():
 					timer.Stop()
+					cancelBody()
 					results <- upstreamHTTPResult{cand: cand, skipped: true}
 					return
 				case <-timer.C:
 				}
 			}
 			attempts.Add(1)
-			actx, acancel := context.WithTimeout(raceCtx, upstreamAttemptTimeout)
-			defer acancel()
 			attemptReq, cerr := cloneRequestForUpstream(actx, req, replayable)
 			if cerr != nil {
+				cancelBody()
 				results <- upstreamHTTPResult{cand: cand, err: cerr}
 				return
 			}
 			resp, err := s.roundTripOnceViaProxy(actx, cand.url, attemptReq)
 			if err != nil {
+				cancelBody()
 				if !(raceCtx.Err() != nil && (ctx.Err() != nil || winnerSet.Load())) {
 					code, global := classifyUpstreamErr(err)
 					if rctx := raceCtx.Err(); rctx != nil && ctx.Err() == nil && !winnerSet.Load() {
@@ -864,14 +870,13 @@ func (s *UpstreamProxyStore) roundTripCandidatesHedged(ctx context.Context, req 
 				return
 			}
 			if raceCtx.Err() != nil || winnerSet.Load() {
-				if resp != nil && resp.Body != nil {
-					_ = resp.Body.Close()
-				}
+				_ = resp.Body.Close()
+				cancelBody()
 				results <- upstreamHTTPResult{cand: cand, skipped: true}
 				return
 			}
 			results <- upstreamHTTPResult{cand: cand, resp: resp}
-		}(i, cand)
+		}(i, cand, candCtx, candCancel)
 	}
 	pending := len(candidates)
 	var lastErr error
@@ -880,6 +885,10 @@ func (s *UpstreamProxyStore) roundTripCandidatesHedged(ctx context.Context, req 
 	for pending > 0 {
 		select {
 		case <-raceCtx.Done():
+			// Cancel all candidates on hard timeout / caller cancel.
+			for _, c := range cancels {
+				c()
+			}
 			if ctx.Err() != nil {
 				return nil, upstreamCandidate{}, UpstreamMeta{ProxyID: lastCand.id, Attempts: attempted, ErrorCode: EgressErrorUpstreamUnavailable}, ctx.Err()
 			}
@@ -897,7 +906,7 @@ func (s *UpstreamProxyStore) roundTripCandidatesHedged(ctx context.Context, req 
 			attempted++
 			if res.resp != nil {
 				if winnerSet.CompareAndSwap(false, true) {
-					cancel()
+					// Cancel losing candidates after their pending results drain so winner body remains live.
 					go func(remaining int) {
 						for ; remaining > 0; remaining-- {
 							r := <-results
@@ -909,9 +918,7 @@ func (s *UpstreamProxyStore) roundTripCandidatesHedged(ctx context.Context, req 
 					s.recordSuccess(res.cand.idx, targetKey, 0)
 					return res.resp, res.cand, UpstreamMeta{ProxyID: res.cand.id, Attempts: attempted}, nil
 				}
-				if res.resp.Body != nil {
-					_ = res.resp.Body.Close()
-				}
+				_ = res.resp.Body.Close()
 				continue
 			}
 			lastCand = res.cand

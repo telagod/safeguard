@@ -521,7 +521,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 					continue
 				}
 				arKey := strings.ToLower(strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(ar.Target, "https://"), "http://"), "/"))
-				if arKey != "" && (arKey == targetKey || (in.ItemID != "" && ar.ItemID == in.ItemID)) {
+				if arKey != "" && arKey == targetKey && len(targetKey) > 0 {
 					fmt.Fprintf(os.Stderr, "[safeguard-next] dedup: reuse existing %s run %s instead of creating new run for %s\n", stq, ar.ID, r.Target)
 					return ar, nil
 				}

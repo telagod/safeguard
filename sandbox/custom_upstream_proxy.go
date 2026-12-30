@@ -402,11 +402,11 @@ func (s *UpstreamProxyStore) RoundTripPlainHTTPMeta(ctx context.Context, req *ht
 		}
 		targetKey := normalizeUpstreamTarget(target)
 		totalCtx, cancel := context.WithTimeout(ctx, upstreamTotalTimeout)
-		defer cancel()
 		remaining := candidates
 		for len(remaining) > 0 {
 			resp, winner, meta, err := s.roundTripCandidatesHedged(totalCtx, req, targetKey, remaining)
 			if err != nil {
+				cancel()
 				return nil, meta, err
 			}
 			if resp.StatusCode == http.StatusTooManyRequests && len(remaining) > 1 &&
@@ -427,8 +427,10 @@ func (s *UpstreamProxyStore) RoundTripPlainHTTPMeta(ctx context.Context, req *ht
 				}
 				continue
 			}
+			resp.Body = &bodyCancelOnClose{ReadCloser: resp.Body, cancel: cancel}
 			return resp, meta, nil
 		}
+		cancel()
 		return nil, UpstreamMeta{ErrorCode: EgressErrorUpstreamCooldown},
 			newUpstreamProxyError(EgressErrorUpstreamCooldown, "", len(candidates), target, errors.New("all upstream proxies returned HTTP 429"))
 	default:
@@ -771,4 +773,15 @@ func loadRunnerUpstreamProxyConfig(auditRoot string) UpstreamProxyConfig {
 		}
 	}
 	return cfg
+}
+
+type bodyCancelOnClose struct {
+	io.ReadCloser
+	cancel func()
+}
+
+func (b *bodyCancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }

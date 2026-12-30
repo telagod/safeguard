@@ -292,13 +292,28 @@ export function useChatStream(
         } else {
           const clearId = turnId ? turnId : (msg.turn_id ?? "");
           if (clearId) {
-            // Drop any buffered deltas for the finished turn before clearing the draft.
             deltaBufRef.current.delete(clearId);
             setDrafts((prev) => {
               if (!prev[clearId]) return prev;
               const next = { ...prev };
               delete next[clearId];
               return next;
+            });
+          } else {
+            // Non-turn message (e.g. group report or mail summary): clear drafts from this bot whose text already matches.
+            setDrafts((prev) => {
+              const next = { ...prev };
+              let changed = false;
+              for (const [k, d] of Object.entries(next)) {
+                if (msg.bot_id && d.botId !== msg.bot_id) continue;
+                const trimmedDraft = d.text.trim();
+                if (trimmedDraft && msg.text.trim().startsWith(trimmedDraft.slice(0, 40))) {
+                  deltaBufRef.current.delete(k);
+                  delete next[k];
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
             });
           }
           callbacksRef.current.onBotMessage?.(msg);
