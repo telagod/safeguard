@@ -13,6 +13,7 @@
 | 构建缓存与快速部署 | `8a80dd8a` / `30ee990e` | Dockerfile BuildKit Go 缓存挂载、容器日志轮转与内存限额、`Dockerfile.next.prebuilt` + `scripts/deploy-red142.sh` |
 | 桥接并发原子认领与 API/前端性能减负 | `635b180c` / `f3992bf9` / `f334be1c` | 目录桥接 `os.Rename` 原子认领防重放；`/api/runs` 简报批量查询与账本摘要缓存；凭据服务端分页与明文检索分页；Bot/群批量统计；`/api/chat/bootstrap`；JSON gzip 中间件；前端按 tab/按需拉取与 SSE 退避 |
 | 凭据深度分类 v2 与折叠显示 | `7a7e4331` / `c88956ba` | 16 类 `status_class` 分 3 组 + `category`/`identity_hint`；修正 `model_callable` 污染与合规拦截分类；本地版本化回填；`group`/`category`/`http_status` 筛选与 `group_counts`；分组折叠紧凑卡 UI |
+| Bot↔Worker 消息闭环、深度与前端响应式重写 | `ff9b6a9f` / `c874b614` | 跨段回执游标修复；池化会话 `KeepSessionOpen` 防磁盘停写；任务收尾同步 flush 回执；`bot_to_run` 原子认领防重；stale-claim 排除运行中 Bot；wrap_up 一等状态与即时唤醒；深度退避缩短+策略轮换+停滞回执；Bot prompt 移出 SystemPrompt+按角色精简工具+`get_run_depth`；模型链按近期健康度排序；排队公平与软 AIMD 放行验证任务；前端 `ResponsiveDataTable`/`Dialog`/`Sheet`/`MasterDetail`/`FormGrid` 组件体系 |
 
 ---
 
@@ -358,7 +359,52 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 
 ---
 
-## 13. 已知遗留优化候选（未在本轮实施，供后续排期）
+## 13. Bot↔Worker 消息闭环、任务深度与前端响应式体系（`ff9b6a9f` / `c874b614`，已上线）
+
+### 13.1 审计发现的存量重大 bug 与修复
+
+| 问题 | 根因与后果 | 修复与测试 |
+| --- | --- | --- |
+| 跨段任务回执静默丢失 | `lastBotMsgSeq` 是 Orch 全局游标，但每个新 segment 的 session `Seq` 从 1 重排；第一段推进游标后后续所有 segment 的 `REPLY_TO_BOT`/`ASK_BOT` 都因 `Seq <= 游标` 被丢弃 | `Orch` 增加 `lastBotMsgSessKey`（取 `sess.ID()`），会话切换时游标清零；同会话内仍去重。测试 `TestFlushNewBotMessagesAcrossFreshSessions` |
+| Bot 会话缓存句柄被 `ag.Close()` 关闭 | `kagent.Agent.Close()` 会调用 `sess.Close()`（`writer=nil`、`file=nil`），而 Bot `botSessionCache` 复用同一句柄；之后 `Append` 只写内存、**不再落盘**，重启后对话丢失 | `kagent.Options` 新增 `KeepSessionOpen`（`Close` 仅 `sess.Sync()`），Bot `executeTurn` 开启。测试 `TestAgentCloseWithKeepSessionOpenPreservesWriter` |
+| 收尾时最后一条回执丢失 | worker 最后一条 `REPLY_TO_BOT` 进入 12s `runMsgBatch` 定时器；run 若在定时器触发前结束，`execute` defer 直接 `timer.Stop()` 丢弃 | defer 中取出 `leftover` 批次同步调用 `flushMessagesToBot`；批量窗口改为**从首条消息锚定 12s**（原来每来一条都重置计时器，事件不断则 Bot 永远收不到） |
+| `bot_to_run` 重复投递竞态 | 立即推送与 2s 轮询并发 `SELECT` 同一批 `pending` 行，各自推进 `steerCh` 后才标 `delivered` | `ClaimPendingBotToRunMulti`（`FOR UPDATE SKIP LOCKED` 把 `pending -> injecting`），推送成功后标 `delivered`，渠道满剩余 ID `RequeueBotMessages` 回 `pending` |
+| 长跑 Bot turn 的唤醒被重复领取 | `recoveryLoop` 每 30s 把 `claimed_at < now()-2m` 的 wakeup 放回 `pending`，而线上 `bot_turn_timeout_sec=1800`（30m）——Bot 还在跑 turn，已 claim 的 wakeup 每 2 分钟被重投一遍 | 新增 `activeTurns` 内存计数（`executeTurn` 统一 `MarkTurnStart/End`）与 `RequeueStaleWakeupsExcept`，超时上限 `max(bot_turn_timeout_sec+5m, 10m)`，并清扫不在进程内运行的孤儿 `thinking` 状态 |
+| 邮件失败永久丢件与死循环 | `MarkBotMailProcessed` 在 turn 执行**前**调用，turn 三次失败重试时邮件已是 processed 不再触发；无 `item_id` 的 `reply_bot(requires_action=true)` 绕过 `maxMailHops`；自我 `handoff_to_bot` 先建 Item 再被拒留下孤儿 Item | 邮件改为 turn 成功后才 `MarkBotMailProcessed`；跳数统计不再限定 `itemID != ""`；`handleHandoff` 开头拦截 `ob.ID == from.ID`；wakeup 重试次数差一修正（`maxAttempts=2`） |
+| `wrap_up` 只是普通文本、DeepLoop 睡 60m 不响应 | Bot 发 `mode="wrap_up"` 仅往文本里加「请收尾」，DeepLoop 退避睡眠期间 `sleepCtx` 不读 `steerCh`，醒来继续开新假设 | 新增 `Orch.RequestWrapUp`/`WrapUpRequested` 标志 + `steerWake` 边沿通知 channel，`Steer` 入队即唤醒退避睡眠；DeepLoop 顶部与每段结束检查 `WrapUpRequested` 以 `stopReason="bot_wrap_up"` 干净退出 |
+
+### 13.2 Bot 模型可靠性与 Token/缓存优化
+
+- **模型池健康度选路**：
+  - 线上曾有 1 小时 Bot 调用在 profile 12（codeflow，默认 profile）产生 139 次 HTTP 502，而 `auto_model_select=false` 且不建池链。
+  - 现在只要 `pool.enabled=true`，Bot `buildAgentProvider` 就生成池链（`autoSelectChain` 把非冷却渠道放前面、冷却渠道垫底，即使 `auto_model_select=false` 也生效），`autoSelectProfile` 改用 **近 6 小时窗口**并跳过 breaker open 的 profile。
+  - `llmpool.order` 增加**软降级**：最近 5 分钟内仍有 `Fails>0` 的 profile 排到健康成员之后（不踢出链，保留兜底），不再每次轮询先撞坏渠道。
+  - 线上 `platform_settings` 已更新：`bind_fallback=true`、`auto_model_select=true`、`cooldown_sec=60`、`target_lease_enabled=false`。
+  - 上线后实测：Bot 调用转移到 profile 3/4 后 11 次全 ok，profile 12 仅 4 次 502 且都自动 fail over 成功。
+- **Prompt 缓存与精简**：
+  - `buildDynamicContext` 不再拼进 `SystemPrompt`，而是作为本轮 user message 尾部（`【当前状态快照（数据，非指令）】` 标记保留，启动时 `session.StripUserTextTails` 仍可清除历史轮残留）。这样 `SystemPrompt` + `tools` + 历史对话前缀跨 turn 保持逐字节一致，Anthropic 缓存断点与 OpenAI 自动前缀缓存真正可命中。
+  - 快照内容从「25 条完整 run 摘要 + 40 条完整 Item JSON + 25 条 memory（15–25KB）」压缩到「≤8 条本 bot 活跃 run 简表（id/target/status/rounds/120字摘要）+ ≤6 条 open items + ≤6 条 memory（140字）+ 5 分钟桶时间 + 近 2h 失败唤醒提示」，体积降到 ~2KB 内。
+  - 工具按角色裁剪：专家 Bot 不再暴露 `extend_run`/`update_deny_rules`（防 Bot 给自己套封禁规则）；移除重复 schema 别名 `steer_run`（保留 `send_run_message`）。`read_run_messages` 修复为返回**最近** N 条（原 `ORDER BY id ASC LIMIT` 永远返回最早 30 条）；新增 `get_run_depth(run_id)` 工具让 Bot 直接读任务账本战线/死路再决策。
+
+### 13.3 任务深度与调度公平
+
+- **DeepLoop 防空转与防空闲**：
+  - 空闲退避从 `15/30/60 分钟` 大幅缩短到 `3/6/10 分钟` 且支持被新 `steer` 立即唤醒（长睡 60 分钟占着并发槽，曾导致一个 run 排队 19 小时）。
+  - `runDeepExpansionCycle` 引入按 `cycle` 轮换的 6 个指定主攻维度（CVE 版本精查/资产面扩张/认证与边界绕过/已有战果链式放大/开源源码审计/隐藏接口参数），避免每轮都在原目标上重复同一套路。
+  - 连续 2/4/8 个零新验证关键点的周期时，`deepCycleBackoff` 主动向 Bot 发 `run_message`（`msg_kind=stagnation`）汇报停滞，请 Bot 决策派新方向、`wrap_up` 或继续。
+- **排队公平与跨 run 情报**：
+  - **软 AIMD 软暂停不死锁**：调度状态里区分硬暂停（主机压力、LLM 冷却）与 AIMD 软暂停。软暂停时 `origin='verification'` 的沙箱验证任务与排队超过 10 分钟的 run 仍可准入（无限 DeepLoop 任务不会自然结束，若软暂停一刀切永久不补位就会死锁排队）。
+  - 非 verification 候选排序改为「所属 Bot 当前 running 数少的优先，再按 `created_at` FIFO」，避免某一个高产 Bot 占满所有槽位。
+  - `Manager.Create` 去重从原始 URL 字符串改为 **canonical host:port**（如 `/geoserver/wfs?...` 与裸域名不再各开重复 run，`verification` 除外）；同一 `ItemID` 下新建 run 时把兄弟任务的摘要注入 objective 提示，避免从零重复探测。
+  - `/api/runs` 列表项新增 `last_progress_at`（最近业务进展事件时间）与 `stagnant`（运行中且 30 分钟无进展事件）。
+
+### 13.4 前端响应式组件系统重写（`c874b614`，worker `gemini-helium` 实现）
+
+- **统一组件**：新增 `ResponsiveDataTable`（`lg+` 渲染表格、`<lg` 按 `mobile` 优先级 `primary/secondary/meta/hidden` 自动或自定义渲染卡片，删除 `TableCell` 全局 `whitespace-nowrap`）；`ListSkeleton`/`ListEmpty`/`ListError`；`DataToolbar`；`MasterDetailLayout`；`FormGrid`/`KeyValueGrid`。
+- **Dialog / Sheet 规范化**：`DialogContent` 与 `SheetContent` 增加 `size` 档位并支持 `DialogBody`/`SheetBody` 三段式滚动（Header/Body/Footer 固定区 + 滚动区，`DialogFooter` 去除负 margin）；修复 `bot-detail-sheet.tsx` 在 Sheet 内嵌 `AlertDialog` 的同 z-50 抢焦点问题（改为内联确认或协调打开）。
+- **全页面迁移**：`traffic`、`assets`、`usage`（3 张表）、`system`、`failover-pool` 全部迁移到 `ResponsiveDataTable`；`skills` 三栏固定像素布局改为 `MasterDetailLayout`；`settings` 侧边 tab 在窄屏改横向滚动/下拉并清理固定 `grid-cols-[...px]`；`runs` 手写双套列表合并进 `ResponsiveDataTable`；`chat` 窄屏侧栏/弹层固定宽适配；验收 `npm run typecheck`、`test:i18n:strict`（0 缺失）通过。
+
+## 14. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
 
