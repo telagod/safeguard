@@ -404,7 +404,33 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 - **Dialog / Sheet 规范化**：`DialogContent` 与 `SheetContent` 增加 `size` 档位并支持 `DialogBody`/`SheetBody` 三段式滚动（Header/Body/Footer 固定区 + 滚动区，`DialogFooter` 去除负 margin）；修复 `bot-detail-sheet.tsx` 在 Sheet 内嵌 `AlertDialog` 的同 z-50 抢焦点问题（改为内联确认或协调打开）。
 - **全页面迁移**：`traffic`、`assets`、`usage`（3 张表）、`system`、`failover-pool` 全部迁移到 `ResponsiveDataTable`；`skills` 三栏固定像素布局改为 `MasterDetailLayout`；`settings` 侧边 tab 在窄屏改横向滚动/下拉并清理固定 `grid-cols-[...px]`；`runs` 手写双套列表合并进 `ResponsiveDataTable`；`chat` 窄屏侧栏/弹层固定宽适配；验收 `npm run typecheck`、`test:i18n:strict`（0 缺失）通过。
 
-## 14. 已知遗留优化候选（未在本轮实施，供后续排期）
+## 14. 跨 run 假设/死路注册表、主人消息优先级插队与渠道 failover 兜底（`2d8fa03a`）
+
+本节落地上一轮遗留的三项深度优化：
+
+### 14.1 跨 run 共享假设与死路注册表
+
+- **问题**：上一轮只在同一 `ItemID` 的兄弟任务之间传递摘要，且只在无 `running` 兄弟时才带历史已结束任务；不同 Item 或 Bot 在不同时间针对同一目标主机新开任务时，仍会重复提出并验证早已证伪的假设，跨进程重启也会丢失账本上下文。
+- **存储**：新增 `v2_hypothesis_registry` 表（`PRIMARY KEY (target_key, signature)`，`source_runs text[]` 记录观测来源 run，记录 `kind/title/status/outcome_note/updated_at`）。签名对 `kind + title` 做小写化、去空白与标点后的 SHA1 前 12 位归一，使不同措辞的同一假设合并到同一行；终态（`refuted`/`exhausted`/`verified`）不会被其它旧快照的 `open`/`active` 回退。
+- **采集器**：`startHypothesisRegistryCollector` 每 45s 增量读取运行中任务的内存 `LedgerHandle().SnapshotAll()`（回退到磁盘 `ledger.json` 经 mtime 缓存的 `readLedgerDisk`），按 canonical `host[:port]`（剥离默认 80/443 端口）upsert 假设与 `DeadEnds`。全程后台执行，不阻塞 Orch 热路径锁。
+- **新任务注入**：`Manager.Create` 对所有非 `verification` 任务调用 `sharedHypothesisBrief`，注入 ≤2.6KB 分桶简报：「已证伪/多次未突破方向（附原因）」「兄弟任务正在探索的方向（避免撞车）」「已出成果的方向（优先利用立足点纵深）」，并提示若有强新证据可在 `HYPOTHESIS` 中写明差异点再推翻重测。
+
+### 14.2 主人消息优先级插队（抢占后台唤醒 turn）
+
+- **问题**：`drainOnce`（后台 wakeup turn）与 `runChatTurnAsync`（主人私聊）串行竞争同一把 `rt.mu`，且 `bot_turn_timeout_sec` 可达 30 分钟——后台 turn 一旦跑长 LLM 循环或工具链，主人发消息只能干等。
+- **实现**：`BotRuntime` 新增 `bgCancel/bgPreempted/pendingIDs`（由 `stMu` 保护）。`drainOnce` 的后台 turn 使用独立可取消 `turnCtx`；主人私聊 `runChatTurnAsync`、`runRichChatTurnAsync` 及群聊 `runGroupRound` 在获取 `rt.mu` **之前**先调用 `rt.preemptBackgroundTurn()`（只取消后台 wakeup turn，绝不取消主人对话自身）。
+- **无损退回**：被抢占后 `drainOnce` 从 `takeBackgroundOutcome` 取出本次已 claim 的 wakeup IDs，调用 `RequeueWakeupIDs` **原样退回 `pending`（不增加 `attempts`、不延迟 `run_at`）**，避免主人一句话把任务结案/邮件唤醒事件消耗掉。
+- **会话表面完整性**：取消可能发生在模型已发出 tool_use 而工具结果尚未落盘的瞬间；由于 Session 句柄在 `sessCache` 中复用（不会重新走 Open 时的崩溃修复），取消后主动调用 `closeInterruptedToolPairs` 扫描 `DeriveMessages()` 中未配对的 `tool_use` 补写 `is_error=true` 的中断说明 `tool_result` 并 `Sync()`，保证下一轮主人对话发给模型 API 绝不会触发孤儿 tool_call 400 错误。前端收到 `chat_error{silent:true}` 清掉被掐断的后台半截流式气泡。
+
+### 14.3 429/5xx 自定义规则的 failover 兜底
+
+- **问题**：用户若在 `Retry.ErrorRules` 给 429/5xx 配 `retry_same` 且设了很大的 `Retries`，或配 `reject`（原实现 `reject` 直接 yield 错误返回且 `recordFailure` 跳过健康统计），会导致请求卡死在故障渠道上反复重试，既不切换池内健康渠道也不触发熔断。
+- **修改（`next/llmpool/llmpool.go`）**：
+  - 单成员 `retry_same` 重试上限硬封顶 `retries <= 2`（最多 3 次尝试），`RetryWait` 封顶 3s，随后必定 fail over 到下一可用成员。
+  - `reject` 规则仅对请求形状类 4xx 生效；遇到 `408/429/5xx` 一律按渠道故障 `failover` 处理，且 `recordFailure` 对 408/429/5xx 即使命中 `reject` 规则也照常 `health.Trip` 记入熔断与软降级统计。
+  - 回归测试覆盖：429 + `Retries=20` + `retry_same` 规则下失败渠道最多调 3 次即切到健康成员一次成功；`5xx: reject` 规则下仍自动切换且失败成员健康计数增加。
+
+## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
 
