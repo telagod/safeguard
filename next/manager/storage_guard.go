@@ -155,6 +155,28 @@ func (m *Manager) loadLastGuard(ctx context.Context) *GuardResult {
 
 // StorageStats computes live per-tier sizes and protected record counts.
 func (m *Manager) StorageStats(ctx context.Context) (*StorageStats, error) {
+	// Full filesystem walks over 60GB+ of task workspaces take tens of seconds;
+	// cache the computed stats for 2 minutes (guard passes refresh/invalidate it).
+	m.guardStatsMu.Lock()
+	if m.guardStatsCached != nil && time.Since(m.guardStatsAt) < 2*time.Minute {
+		cached := m.guardStatsCached
+		m.guardStatsMu.Unlock()
+		return cached, nil
+	}
+	m.guardStatsMu.Unlock()
+	ss, err := m.computeStorageStats(ctx)
+	if err != nil || ss == nil {
+		return ss, err
+	}
+	// Refresh live disk-free counters cheaply on cache hits so disk meter stays current.
+	m.guardStatsMu.Lock()
+	m.guardStatsCached = ss
+	m.guardStatsAt = time.Now()
+	m.guardStatsMu.Unlock()
+	return ss, nil
+}
+
+func (m *Manager) computeStorageStats(ctx context.Context) (*StorageStats, error) {
 	r := m.storageGuardSettings(ctx)
 	_, free, total := diskUsageFor(m.cfg.WorkspaceRoot)
 	ss := &StorageStats{
@@ -324,6 +346,9 @@ func (m *Manager) RunStorageGuard(ctx context.Context, mode string) (*GuardResul
 	}
 
 	res.Note = buildGuardNote(res)
+	m.guardStatsMu.Lock()
+	m.guardStatsCached = nil
+	m.guardStatsMu.Unlock()
 	_ = m.store.SetSetting(context.Background(), m.lastGuardKey(), *res, "")
 	return res, nil
 }

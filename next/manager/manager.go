@@ -118,10 +118,13 @@ type Manager struct {
 	pressureStrikes   int
 	pressureCoolTicks int // hysteresis ticks to hold before resuming after a pressure pause
 
-	dynTargetRuns    int // AIMD steady-state concurrency window (0 = uninitialized)
-	recoverTicks     int // consecutive calm ticks required to resume from pressure pause
-	lastGrowTime     time.Time // last additive-increase timestamp (rate-limit growth)
+	dynTargetRuns int       // AIMD steady-state concurrency window (0 = uninitialized)
+	recoverTicks  int       // consecutive calm ticks required to resume from pressure pause
+	lastGrowTime  time.Time // last additive-increase timestamp (rate-limit growth)
 
+	guardStatsMu     sync.Mutex
+	guardStatsCached *StorageStats
+	guardStatsAt     time.Time
 	guardHashMu      sync.Mutex
 	guardHashCache   map[string]string
 	guardTickCounter int
@@ -674,10 +677,9 @@ func (m *Manager) scheduleOnce() {
 	}
 	if s.Autoscale.Mode == "pressure_aware" {
 		if m.dynTargetRuns <= 0 {
-			m.dynTargetRuns = running
-			if m.dynTargetRuns <= 0 {
-				m.dynTargetRuns = m.defaultSteadyConcurrent()
-			}
+			// Start from host-appropriate steady state (e.g. 8 for a 7-core host),
+			// never from an already-inflated running count; grow upward via AIMD.
+			m.dynTargetRuns = m.defaultSteadyConcurrent()
 			if maxC > 0 && m.dynTargetRuns > maxC {
 				m.dynTargetRuns = maxC
 			}
