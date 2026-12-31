@@ -351,7 +351,10 @@ func (c *Controller) Push(ctx context.Context) (prodsandbox.UpstreamProxyConfig,
 	c.mu.Lock()
 	same := string(b) == c.lastCfg
 	c.mu.Unlock()
-	r := c.runner()
+	var r Runner
+	if c.runner != nil {
+		r = c.runner()
+	}
 	if r == nil {
 		return cfg, nil
 	}
