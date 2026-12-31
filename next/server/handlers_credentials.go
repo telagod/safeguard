@@ -26,6 +26,15 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	classFilter := strings.TrimSpace(r.URL.Query().Get("status_class"))
+	groupFilter := strings.TrimSpace(r.URL.Query().Get("group"))
+	if groupFilter != "" && groupFilter != "all" && len(store.ClassesForGroup(groupFilter)) == 0 {
+		groupFilter = ""
+	}
+	categoryFilter := strings.TrimSpace(r.URL.Query().Get("category"))
+	if categoryFilter == "all" {
+		categoryFilter = ""
+	}
+	httpStatus, _ := strconv.Atoi(r.URL.Query().Get("http_status"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 200
@@ -40,7 +49,10 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), StatusClass: classFilter, Search: q, Limit: limit, Offset: offset}
+	f := store.CredentialFilter{
+		Status: r.URL.Query().Get("status"), StatusClass: classFilter, Group: groupFilter,
+		Category: categoryFilter, HTTPStatus: httpStatus, Search: q, Limit: limit, Offset: offset,
+	}
 	items, total, counts, err := s.Store.ListCredentialsFiltered(r.Context(), f, func(enc string) string {
 		return v.DecryptString(enc)
 	})
@@ -55,7 +67,12 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	if counts == nil {
 		counts = map[string]int{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts, "class_counts": classCounts, "limit": limit, "offset": offset})
+	groupCounts := store.GroupCounts(classCounts)
+	catCounts := s.credentialCategoryCountsCached(r)
+	writeJSON(w, 200, map[string]any{
+		"items": items, "total": total, "counts": counts, "class_counts": classCounts,
+		"group_counts": groupCounts, "category_counts": catCounts, "limit": limit, "offset": offset,
+	})
 }
 
 func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
@@ -156,4 +173,25 @@ func (s *Server) credentialClassCountsCached(r *http.Request) map[string]int {
 	credCountsCache.class = classCounts
 	credCountsCache.at = time.Now()
 	return classCounts
+}
+
+var credCatCountsCache struct {
+	mu  sync.Mutex
+	cat map[string]int
+	at  time.Time
+}
+
+func (s *Server) credentialCategoryCountsCached(r *http.Request) map[string]int {
+	credCatCountsCache.mu.Lock()
+	defer credCatCountsCache.mu.Unlock()
+	if credCatCountsCache.cat != nil && time.Since(credCatCountsCache.at) < 10*time.Second {
+		return credCatCountsCache.cat
+	}
+	cat, _ := s.Store.CategoryCounts(r.Context())
+	if cat == nil {
+		cat = map[string]int{}
+	}
+	credCatCountsCache.cat = cat
+	credCatCountsCache.at = time.Now()
+	return cat
 }

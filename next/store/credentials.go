@@ -29,6 +29,8 @@ type Credential struct {
 	StatusClass   string     `json:"status_class"` // fine-grained reason class (see ClassifyCredentialStatus)
 	HTTPStatus    int        `json:"http_status"`  // last probe HTTP status code (0 = network/transport)
 	StatusDetail  string     `json:"status_detail,omitempty"`
+	Category      string     `json:"category"`                // llm_key | cloud_iam | oauth_identity | dev_platform | app_saas | other
+	IdentityHint  string     `json:"identity_hint,omitempty"` // client_email·project / masked tail fingerprint for collapsed row
 	ModelCallable bool       `json:"model_callable,omitempty"`
 	SpendUSD      float64    `json:"spend_usd,omitempty"`
 	SpendKnown    bool       `json:"spend_known,omitempty"`
@@ -45,6 +47,9 @@ type Credential struct {
 type CredentialFilter struct {
 	Status      string
 	StatusClass string
+	Group       string // available | pending | dead
+	Category    string
+	HTTPStatus  int
 	Query       string // non-secret metadata SQL filter (legacy)
 	Search      string // case-insensitive search across secret plaintext AND metadata
 	Limit       int
@@ -90,6 +95,9 @@ func (s *Store) migrateCredentialVault(ctx context.Context) error {
 		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS status_class TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS http_status INTEGER NOT NULL DEFAULT 0`,
 		`CREATE INDEX IF NOT EXISTS idx_v2_credentials_class ON v2_credentials (status_class)`,
+		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS identity_hint TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_v2_credentials_category ON v2_credentials (category)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {
@@ -112,9 +120,11 @@ func (s *Store) UpsertCredential(ctx context.Context, c *Credential, encryptFn f
 	if c.Status == "" {
 		c.Status = "unverified"
 	}
+	cat := DeriveCredentialCategory(c.Provider, c.Kind)
+	hint := CredentialIdentityHint(c.Secret, c.Provider, c.Kind)
 	_, err := s.pool.Exec(ctx, `INSERT INTO v2_credentials
-        (secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, created_at, updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),now())
+        (secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, category, identity_hint, created_at, updated_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now(),now())
         ON CONFLICT (secret_fp) DO UPDATE SET
             kind = CASE WHEN EXCLUDED.kind <> '' THEN EXCLUDED.kind ELSE v2_credentials.kind END,
             provider = CASE WHEN EXCLUDED.provider <> '' THEN EXCLUDED.provider ELSE v2_credentials.provider END,
@@ -124,8 +134,10 @@ func (s *Store) UpsertCredential(ctx context.Context, c *Credential, encryptFn f
             run_id = CASE WHEN EXCLUDED.run_id <> '' AND v2_credentials.run_id = '' THEN EXCLUDED.run_id ELSE v2_credentials.run_id END,
             item_id = CASE WHEN EXCLUDED.item_id <> '' AND v2_credentials.item_id = '' THEN EXCLUDED.item_id ELSE v2_credentials.item_id END,
             bot_id = CASE WHEN EXCLUDED.bot_id <> '' AND v2_credentials.bot_id = '' THEN EXCLUDED.bot_id ELSE v2_credentials.bot_id END,
+            category = EXCLUDED.category,
+            identity_hint = CASE WHEN EXCLUDED.identity_hint <> '' THEN EXCLUDED.identity_hint ELSE v2_credentials.identity_hint END,
             updated_at = now()`,
-		fp, enc, c.Kind, c.Provider, c.BaseURL, c.SourceURL, c.SourcePath, c.RunID, c.ItemID, c.BotID, c.SourceKind, c.Status)
+		fp, enc, c.Kind, c.Provider, c.BaseURL, c.SourceURL, c.SourcePath, c.RunID, c.ItemID, c.BotID, c.SourceKind, c.Status, cat, hint)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +149,7 @@ func scanCred(row interface{ Scan(...any) error }, decryptFn func(string) string
 	var checked *time.Time
 	err := row.Scan(&c.ID, &c.secretFp, &c.secretEnc, &c.Kind, &c.Provider, &c.BaseURL, &c.SourceURL, &c.SourcePath,
 		&c.RunID, &c.ItemID, &c.BotID, &c.SourceKind, &c.Status, &c.StatusDetail, &c.ModelCallable, &c.SpendUSD, &c.SpendKnown,
-		&checked, &c.CreatedAt, &c.UpdatedAt, &c.StatusClass, &c.HTTPStatus)
+		&checked, &c.CreatedAt, &c.UpdatedAt, &c.StatusClass, &c.HTTPStatus, &c.Category, &c.IdentityHint)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -151,10 +163,16 @@ func scanCred(row interface{ Scan(...any) error }, decryptFn func(string) string
 	if c.StatusClass == "" {
 		c.StatusClass, c.HTTPStatus = InferStatusClass(c.Status, c.StatusDetail)
 	}
+	if c.Category == "" {
+		c.Category = DeriveCredentialCategory(c.Provider, c.Kind)
+	}
+	if c.IdentityHint == "" {
+		c.IdentityHint = CredentialIdentityHint(c.Secret, c.Provider, c.Kind)
+	}
 	return &c, nil
 }
 
-const credCols = `id, secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, status_detail, model_callable, spend_usd, spend_known, last_checked_at, created_at, updated_at, status_class, http_status`
+const credCols = `id, secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, status_detail, model_callable, spend_usd, spend_known, last_checked_at, created_at, updated_at, status_class, http_status, category, identity_hint`
 
 func (s *Store) GetCredentialByFingerprint(ctx context.Context, fp string, decryptFn func(string) string) (*Credential, error) {
 	row := s.pool.QueryRow(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE secret_fp=$1`, fp)
@@ -195,6 +213,21 @@ func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter,
 		args = append(args, f.Status)
 		conds = append(conds, `status=$`+itoaSQL(len(args)))
 	}
+	if f.Category != "" && f.Category != "all" {
+		args = append(args, f.Category)
+		conds = append(conds, `category=$`+itoaSQL(len(args)))
+	}
+	if f.HTTPStatus > 0 {
+		args = append(args, f.HTTPStatus)
+		conds = append(conds, `http_status=$`+itoaSQL(len(args)))
+	}
+	if classes := ClassesForGroup(f.Group); len(classes) > 0 {
+		quoted := make([]string, len(classes))
+		for i, c := range classes {
+			quoted[i] = `'` + c + `'`
+		}
+		conds = append(conds, `status_class IN (`+strings.Join(quoted, ",")+`)`)
+	}
 	// Free-text query (`Search`) may match the decrypted secret plaintext, so it
 	// is applied post-decryption below instead of restricting SQL by ciphertext.
 	where := strings.Join(conds, " AND ")
@@ -208,7 +241,7 @@ func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter,
 	}
 	args = append(args, limit, offset)
 	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + where +
-		` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC LIMIT $` +
+		` ORDER BY CASE status_class WHEN 'live_callable' THEN 0 WHEN 'live' THEN 1 WHEN 'region_blocked' THEN 2 WHEN 'rate_limited' THEN 3 WHEN 'quota_limited' THEN 4 WHEN 'permission_403' THEN 5 WHEN 'unverified' THEN 6 WHEN 'revoked' THEN 8 WHEN 'oauth_revoked' THEN 8 WHEN 'malformed_secret' THEN 10 WHEN 'unsupported_verifier' THEN 11 ELSE 7 END, updated_at DESC LIMIT $` +
 		itoaSQL(len(args)-1) + ` OFFSET $` + itoaSQL(len(args))
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
@@ -252,9 +285,16 @@ func (s *Store) ListCredentialsNeedingProbe(ctx context.Context, minAgeMinutes i
 }
 
 func (s *Store) UpdateCredentialProbeResult(ctx context.Context, id int64, status, detail string, modelCallable bool, spendUSD float64, spendKnown bool) error {
+	cls, httpStatus := InferStatusClass(status, detail)
+	coarse, _ := CoarseFromClass(cls)
+	if cls == ClassLiveCallable {
+		modelCallable = true
+	} else {
+		modelCallable = false
+	}
 	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET
-        status=$2, status_detail=$3, model_callable=$4, spend_usd=$5, spend_known=$6, last_checked_at=now(), updated_at=now()
-        WHERE id=$1`, id, status, detail, modelCallable, spendUSD, spendKnown)
+        status=$2, status_class=$3, http_status=$4, status_detail=$5, model_callable=$6, spend_usd=$7, spend_known=$8, last_checked_at=now(), updated_at=now()
+        WHERE id=$1`, id, coarse, cls, httpStatus, detail, modelCallable, spendUSD, spendKnown)
 	return err
 }
 
@@ -319,7 +359,7 @@ func itoaSQL(n int) string {
 // ResetCredentialStatusForReprobe marks a credential unverified so the probe
 // janitor re-checks it promptly on the correct provider surface.
 func (s *Store) ResetCredentialStatusForReprobe(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET status='unverified', status_detail='', last_checked_at=NULL WHERE id=$1`, id)
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET status='unverified', status_class='unverified', http_status=0, model_callable=false, status_detail='', last_checked_at=NULL WHERE id=$1`, id)
 	return err
 }
 
@@ -386,7 +426,7 @@ func (s *Store) BackfillStatusClasses(ctx context.Context) int {
 // only the requested [offset, offset+limit) page (decrypting only those rows).
 func (s *Store) listCredentialsSearch(ctx context.Context, f CredentialFilter, needle, where string, args []any, limit, offset int, decryptFn func(string) string) ([]*Credential, int, map[string]int, error) {
 	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + where +
-		` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC`
+		` ORDER BY CASE status_class WHEN 'live_callable' THEN 0 WHEN 'live' THEN 1 WHEN 'region_blocked' THEN 2 WHEN 'rate_limited' THEN 3 WHEN 'quota_limited' THEN 4 WHEN 'permission_403' THEN 5 WHEN 'unverified' THEN 6 WHEN 'revoked' THEN 8 WHEN 'oauth_revoked' THEN 8 WHEN 'malformed_secret' THEN 10 WHEN 'unsupported_verifier' THEN 11 ELSE 7 END, updated_at DESC`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, nil, err
@@ -407,7 +447,8 @@ func (s *Store) listCredentialsSearch(ctx context.Context, f CredentialFilter, n
 			strings.Contains(strings.ToLower(c.SourcePath), needle) ||
 			strings.Contains(strings.ToLower(c.SourceURL), needle) ||
 			strings.Contains(strings.ToLower(c.BaseURL), needle) ||
-			strings.Contains(strings.ToLower(c.StatusDetail), needle) {
+			strings.Contains(strings.ToLower(c.StatusDetail), needle) ||
+			strings.Contains(strings.ToLower(c.IdentityHint), needle) {
 			matched = append(matched, ref{id: c.ID})
 		}
 	}
@@ -444,4 +485,76 @@ func (s *Store) listCredentialsSearch(ctx context.Context, f CredentialFilter, n
 	}
 	counts, _ := s.CountCredentialsByStatus(ctx)
 	return out, total, counts, nil
+}
+
+// CategoryCounts returns full-vault counts grouped by category.
+func (s *Store) CategoryCounts(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT category, count(*) FROM v2_credentials WHERE category <> '' GROUP BY category`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int
+		if rows.Scan(&k, &n) == nil {
+			out[k] = n
+		}
+	}
+	return out, nil
+}
+
+// GroupCounts derives full-vault counts for the three UI groups from classCounts.
+func GroupCounts(classCounts map[string]int) map[string]int {
+	out := map[string]int{CredGroupAvailable: 0, CredGroupPending: 0, CredGroupDead: 0}
+	for cls, n := range classCounts {
+		out[GroupForClass(cls)] += n
+	}
+	return out
+}
+
+// UpdateCredentialHints updates derived display-only metadata (category, identity hint).
+func (s *Store) UpdateCredentialHints(ctx context.Context, id int64, category, hint string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET category=$2, identity_hint=$3 WHERE id=$1`, id, category, hint)
+	return err
+}
+
+// ListAllCredentialsForBackfill loads every credential row (decrypted via callback)
+// in batches of 1000 using keyset pagination so 4000+ rows are read efficiently.
+func (s *Store) ListAllCredentialsForBackfill(ctx context.Context, decryptFn func(string) string) ([]*Credential, error) {
+	out := make([]*Credential, 0, 8192)
+	var lastID int64
+	for {
+		rows, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE id > $1 ORDER BY id ASC LIMIT 1000`, lastID)
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for rows.Next() {
+			c, err := scanCred(rows, decryptFn)
+			if err == nil && c != nil {
+				out = append(out, c)
+				lastID = c.ID
+				n++
+			}
+		}
+		rows.Close()
+		if n == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ApplyBackfillRow persists local re-classification results without touching
+// last_checked_at or secret material.
+func (s *Store) ApplyBackfillRow(ctx context.Context, id int64, kind, provider, category, hint, coarse, class string, httpStatus int, modelCallable bool) error {
+	if category == "" {
+		category = DeriveCredentialCategory(provider, kind)
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET
+        kind=$2, provider=$3, category=$4, identity_hint=$5, status=$6, status_class=$7, http_status=$8, model_callable=$9
+        WHERE id=$1`, id, kind, provider, category, hint, coarse, class, httpStatus, modelCallable && class == ClassLiveCallable)
+	return err
 }

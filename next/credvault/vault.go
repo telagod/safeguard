@@ -85,6 +85,7 @@ func (s *Service) Ingest(ctx context.Context, c *store.Credential) (*store.Crede
 	if strings.TrimSpace(c.Secret) == "" {
 		return nil, fmt.Errorf("empty secret")
 	}
+	NormalizeCredentialIdentity(c)
 	out, err := s.st.UpsertCredential(ctx, c, s.encrypt)
 	if err != nil {
 		return nil, err
@@ -112,9 +113,8 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	}
 	if probeTarget != "" {
 		if ok, why := compliance.IsForbiddenURL(probeTarget); ok {
-			st := "unverified"
 			detail := "已跳过外网判活（目标属于强制合规封禁域名）: " + why
-			_ = s.st.UpdateCredentialProbeResult(ctx, c.ID, st, detail, false, 0, false)
+			_ = s.st.SetCredentialClassAndStatus(ctx, c.ID, "unverified", store.ClassProxyBlocked, 0, detail, false, 0, false)
 			return s.st.GetCredential(ctx, c.ID, s.decrypt)
 		}
 	}
@@ -144,6 +144,13 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	case liv == "unreachable" || liv == "error":
 		status = "error"
 	}
+	// Capture raw builtin model_callable evidence BEFORE ApplyQualificationMetadata,
+	// which overwrites metadata["model_callable"] with qualification heuristics
+	// (setting true="not required" for non-AI keys and even rejected outcomes).
+	rawModelCallable := false
+	if out.Metadata != nil {
+		rawModelCallable, _ = out.Metadata["model_callable"].(bool)
+	}
 	qual := verifier.ApplyQualificationMetadata(&out, firstNonEmptyStr(c.Kind, ""))
 	detail := strings.TrimSpace(out.Summary)
 	if detail == "" {
@@ -157,10 +164,7 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	if liv != "" {
 		detail = detail + fmt.Sprintf(" · liveness=%s", liv)
 	}
-	mc := false
-	if out.Metadata != nil {
-		mc, _ = out.Metadata["model_callable"].(bool)
-	}
+	mc := rawModelCallable && out.Liveness == verifier.LivenessLive
 	if len([]rune(detail)) > 500 {
 		detail = string([]rune(detail)[:500]) + "…"
 	}
@@ -178,7 +182,13 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	if ok {
 		status = coarse
 	}
-	_ = s.st.SetCredentialClassAndStatus(ctx, c.ID, status, cls, out.ResponseStatus, detail, mc, qual.SpendCapacityUSD, qual.SpendCapacityKnown)
+	_ = s.st.SetCredentialClassAndStatus(ctx, c.ID, status, cls, out.ResponseStatus, detail, cls == store.ClassLiveCallable, qual.SpendCapacityUSD, qual.SpendCapacityKnown)
+	hintCat := store.DeriveCredentialCategory(c.Provider, c.Kind)
+	if prov := strings.TrimSpace(out.Provider); prov != "" {
+		hintCat = store.DeriveCredentialCategory(prov, c.Kind)
+	}
+	hintText := store.CredentialIdentityHint(c.Secret, c.Provider, c.Kind)
+	_ = s.st.UpdateCredentialHints(ctx, c.ID, hintCat, hintText)
 	updated, err := s.st.GetCredential(ctx, c.ID, s.decrypt)
 	if err == nil && updated != nil {
 		s.tryClaimCredentialLoot(ctx, updated)
@@ -264,6 +274,7 @@ func (s *Service) RunJanitorLoop(ctx context.Context, workspaceRoot string) {
 		return
 	case <-initT.C:
 		go s.st.BackfillStatusClasses(context.Background())
+		go s.RunTaxonomyBackfillIfNeeded(context.Background())
 		s.fixMisclassifiedGoogleKeys(ctx)
 		s.harvestWorkspaceFiles(ctx, workspaceRoot)
 		s.probeBatch(ctx)
@@ -512,6 +523,35 @@ func (s *Service) fixMisclassifiedGoogleKeys(ctx context.Context) {
 		if strings.HasPrefix(sec, "AQ.") || strings.HasPrefix(sec, "AIza") {
 			_ = s.st.UpdateCredentialProvider(ctx, c.ID, "aistudio", "gemini")
 			_ = s.st.ResetCredentialStatusForReprobe(ctx, c.ID)
+		}
+	}
+}
+
+// NormalizeCredentialIdentity resolves generic placeholder kind/provider values
+// (e.g. kind='credential' from CLAIM vuln_class) via verifier.ClassifySecret so
+// rows display meaningful provider/kind/category labels immediately at ingest.
+func NormalizeCredentialIdentity(c *store.Credential) {
+	if c == nil {
+		return
+	}
+	needKind := c.Kind == "" || strings.EqualFold(c.Kind, "credential") || strings.EqualFold(c.Kind, "claim")
+	needProv := c.Provider == "" || strings.EqualFold(c.Provider, "credential") || strings.Contains(c.Provider, "://") || strings.Contains(c.Provider, ".")
+	if !needKind && !needProv {
+		return
+	}
+	ctxText := strings.Join([]string{c.SourcePath, c.SourceURL, c.BaseURL, c.Provider, c.Kind}, " ")
+	cls := verifier.ClassifySecret(c.Secret, c.Kind, c.BaseURL, ctxText)
+	if needKind && cls.Kind != "" {
+		c.Kind = cls.Kind
+	}
+	if needProv && cls.Provider != "" {
+		c.Provider = cls.Provider
+	}
+	// Hard invariant: AIza and AQ. keys belong exclusively to Google AI Studio.
+	if strings.HasPrefix(c.Secret, "AIza") || strings.HasPrefix(c.Secret, "AQ.") {
+		c.Provider = "aistudio"
+		if c.Kind == "" || strings.EqualFold(c.Kind, "credential") {
+			c.Kind = "gemini"
 		}
 	}
 }
