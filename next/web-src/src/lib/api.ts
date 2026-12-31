@@ -244,7 +244,8 @@ export const api = {
     get<RunFileContent>(`/runs/${encodeURIComponent(id)}/files/content${qs({ path })}`, signal),
 
   // --- credentials ---
-  credentials: (signal?: AbortSignal) => get<{ items: CredentialItem[] }>("/credentials", signal),
+  credentials: (signal?: AbortSignal) =>
+    get<{ items: CredentialItem[]; total?: number; counts?: Record<string, number> }>("/credentials", signal),
   createCredential: (body: CreateCredentialInput) => post<{ item: CredentialItem }>("/credentials", body),
   probeCredential: (id: number) => post<{ item: CredentialItem }>(`/credentials/${id}/probe`),
   deleteCredential: (id: number) => del<{ ok: boolean }>(`/credentials/${id}`),

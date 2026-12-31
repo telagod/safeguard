@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +54,7 @@ func FetchGHSA(ctx context.Context, client *http.Client, query, cveID string, pe
 
 func FetchGHSAAt(ctx context.Context, client *http.Client, baseURL, query, cveID string, perPage int) ([]GitHubAdvisory, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = proxyhttp.MustClient(20*time.Second)
 	}
 	if perPage <= 0 || perPage > 30 {
 		perPage = 20
@@ -110,7 +112,7 @@ type KEVCatalog struct {
 
 func NewKEVCatalog(client *http.Client) *KEVCatalog {
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = proxyhttp.MustClient(30*time.Second)
 	}
 	return &KEVCatalog{
 		byCVE:     map[string]map[string]any{},
@@ -195,7 +197,7 @@ var EPSSEndpoint = "https://api.first.org/data/v1/epss?cve="
 func EPSSMap(ctx context.Context, client *http.Client, cveIDs []string) map[string]float64 {
 	out := map[string]float64{}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = proxyhttp.MustClient(15*time.Second)
 	}
 	clean := make([]string, 0, len(cveIDs))
 	seen := map[string]bool{}
@@ -269,7 +271,7 @@ type ExploitDBIndex struct {
 
 func NewExploitDBIndex(client *http.Client) *ExploitDBIndex {
 	if client == nil {
-		client = &http.Client{Timeout: 45 * time.Second}
+		client = proxyhttp.MustClient(45*time.Second)
 	}
 	return &ExploitDBIndex{
 		byCVE:   map[string][]ExploitDBEntry{},
@@ -432,7 +434,7 @@ func FetchNucleiCVESIndex(ctx context.Context, client *http.Client, commit strin
 
 func FetchNucleiCVESIndexAt(ctx context.Context, client *http.Client, base, commit string) ([]NucleiTemplateEntry, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = proxyhttp.MustClient(30*time.Second)
 	}
 	if commit == "" {
 		commit = "79fb682760ab3d5b0e22afbb44709353cbebf023"

@@ -102,10 +102,10 @@ func TestClassifySecretOfficialVsGateway(t *testing.T) {
 			wantProv: "aws_bedrock", wantKind: "aws_bedrock_api_key", wantOrig: KeyOriginOfficial, wantCat: "ai-llm",
 		},
 		{
-			name:   "Vertex Express AQ key is official vertex_ai",
-			secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4", kind: "vertex_express",
-			rawText:  "VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4",
-			wantProv: "vertex_ai", wantKind: "vertex_express", wantOrig: KeyOriginOfficial, wantCat: "ai-llm",
+			name:   "AQ key belongs to AI Studio Gemini API (not Vertex)",
+			secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4", kind: "gemini",
+			rawText:  "GEMINI_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4",
+			wantProv: "aistudio", wantKind: "gemini", wantOrig: KeyOriginOfficial, wantCat: "ai-llm",
 		},
 		{
 			name:   "Google y29 access token is cloud IAM google_oauth",

@@ -128,16 +128,25 @@ export default function CredentialsPage() {
   const items = snap.value?.items ?? [];
 
   const counts = React.useMemo(() => {
+    const c = snap.value?.counts;
+    if (c) {
+      return {
+        total: (c.live ?? 0) + (c.invalid ?? 0) + (c.unverified ?? 0) + (c.error ?? 0),
+        live: c.live ?? 0,
+        invalid: c.invalid ?? 0,
+        unverified: c.unverified ?? 0,
+      };
+    }
     let live = 0;
     let invalid = 0;
     let unverified = 0;
-    for (const c of items) {
-      if (c.status === "live") live++;
-      else if (c.status === "invalid") invalid++;
-      else if (c.status === "unverified") unverified++;
+    for (const cred of items) {
+      if (cred.status === "live") live++;
+      else if (cred.status === "invalid") invalid++;
+      else if (cred.status === "unverified") unverified++;
     }
-    return { total: items.length, live, invalid, unverified };
-  }, [items]);
+    return { total: snap.value?.total ?? items.length, live, invalid, unverified };
+  }, [items, snap.value]);
 
   const filtered = React.useMemo(() => {
     return items.filter((c) => {

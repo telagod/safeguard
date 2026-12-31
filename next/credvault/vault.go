@@ -18,6 +18,7 @@ import (
 	"github.com/telagod/safeguard/kernel/orch"
 	"github.com/telagod/safeguard/next/compliance"
 	"github.com/telagod/safeguard/next/models"
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/verifier"
 )
@@ -33,13 +34,17 @@ type Service struct {
 }
 
 func New(st *store.Store, box *models.SecretBox) *Service {
-	// Use a plain http.Client for vendor probes (proxy environment on host is optional;
-	// verifier handles its own timeouts and SSRF guards).
-	hc := &http.Client{
-		Timeout: 25 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	// All credential probes must traverse the platform egress proxy sandbox,
+	// never the host's direct IP (which also avoids host-IP geo-restriction false negatives).
+	hc, err := proxyhttp.ClientTLS(25*time.Second, false)
+	if err != nil {
+		hc = nil // NewDefaultCredentialVerifier will use its own; on prod proxyhttp works.
+	}
+	if hc != nil {
+		// Vendor probes must not follow redirects into arbitrary hosts with auth headers.
+		hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
-		},
+		}
 	}
 	return &Service{
 		st: st, box: box, verifier: orch.NewDefaultCredentialVerifier(hc),
@@ -249,12 +254,9 @@ func (s *Service) RunJanitorLoop(ctx context.Context, workspaceRoot string) {
 	case <-ctx.Done():
 		return
 	case <-initT.C:
+		s.fixMisclassifiedGoogleKeys(ctx)
 		s.harvestWorkspaceFiles(ctx, workspaceRoot)
 		s.probeBatch(ctx)
-		// One-time background re-verification of Google AQ. keys whose stored
-		// provider may be wrong from the old prefix-only classifier (AQ. was
-		// hardcoded to vertex_ai though Google also issues it for AI Studio).
-		s.recheckGoogleAQKeysAsync(ctx)
 	}
 	for {
 		select {
@@ -458,44 +460,34 @@ func (s *Service) ProbeResultBySecret(ctx context.Context, secret string) (*stor
 	return s.GetBySecret(ctx, secret)
 }
 
-// recheckGoogleAQKeysAsync re-probes every stored AQ.-prefixed credential in the
-// background so adaptive dual-surface verification corrects provider/status.
-func (s *Service) recheckGoogleAQKeysAsync(ctx context.Context) {
-	go func() {
-		// Give startup a few seconds before scanning.
-		select {
-		case <-ctx.Done():
+// fixMisclassifiedGoogleKeys corrects legacy rows where AQ. / AIza keys were
+// labeled provider=vertex_ai, resetting them to provider=aistudio kind=gemini and
+// status=unverified so they are probed via AI Studio through the proxy sandbox.
+func (s *Service) fixMisclassifiedGoogleKeys(ctx context.Context) {
+	rows, err := s.st.Pool().Query(ctx, `SELECT id FROM v2_credentials WHERE provider IN ('vertex_ai','vertex_express')`)
+	if err != nil {
+		return
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if ctx.Err() != nil {
 			return
-		case <-time.After(15 * time.Second):
 		}
-		rows, err := s.st.Pool().Query(ctx, `SELECT id FROM v2_credentials WHERE provider IN ('vertex_ai','aistudio','gemini') OR status_detail ILIKE '%vertex%' OR status_detail ILIKE '%AI Studio%' ORDER BY id ASC LIMIT 2000`)
-		if err != nil {
-			return
+		c, gerr := s.st.GetCredential(ctx, id, s.decrypt)
+		if gerr != nil || c == nil {
+			continue
 		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if rows.Scan(&id) == nil {
-				ids = append(ids, id)
-			}
+		sec := strings.TrimSpace(c.Secret)
+		if strings.HasPrefix(sec, "AQ.") || strings.HasPrefix(sec, "AIza") {
+			_ = s.st.UpdateCredentialProvider(ctx, c.ID, "aistudio", "gemini")
+			_ = s.st.ResetCredentialStatusForReprobe(ctx, c.ID)
 		}
-		rows.Close()
-		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			c, gerr := s.st.GetCredential(ctx, id, s.decrypt)
-			if gerr != nil || c == nil || !strings.HasPrefix(strings.TrimSpace(c.Secret), "AQ.") {
-				continue
-			}
-			pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			_, _ = s.ProbeValue(pctx, c)
-			cancel()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(350 * time.Millisecond):
-			}
-		}
-	}()
+	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/telagod/safeguard/next/netguard"
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"github.com/telagod/safeguard/next/store"
 )
 
@@ -143,7 +144,7 @@ func NewEngine(guard *netguard.Guard, st *store.Store) *Engine {
 	defer cancel()
 	cs := NewCacheStore(pool)
 	_ = cs.EnsureSchema(ctx)
-	hc := &http.Client{Timeout: 25 * time.Second}
+	hc := proxyhttp.MustClient(25 * time.Second)
 	return &Engine{
 		guard:      guard,
 		store:      st,

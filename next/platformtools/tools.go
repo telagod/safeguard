@@ -7,8 +7,7 @@ package platformtools
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"errors"
+		"errors"
 	"fmt"
 	"github.com/telagod/safeguard/next/compliance"
 	"io"
@@ -20,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"github.com/telagod/safeguard/next/store"
 )
 
@@ -366,10 +366,12 @@ func (s *Service) ExecuteHTTPRequest(ctx context.Context, run *store.Run, method
 		req.Header.Set(k, v)
 	}
 
-	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, // security scanner must tolerate self-signed target certs
-		MaxIdleConnsPerHost: 4,
+	// Execute through the platform egress proxy sandbox (never host IP direct).
+	tr, terr := proxyhttp.NewTransport(true)
+	if terr != nil {
+		return nil, fmt.Errorf("platform egress proxy sandbox unavailable: %w", terr)
 	}
+	tr.MaxIdleConnsPerHost = 4
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   time.Duration(timeoutSec) * time.Second,

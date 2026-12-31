@@ -65,7 +65,23 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	if denyFile := strings.TrimSpace(os.Getenv("SAFEGUARD_DENY_RULES_FILE")); denyFile != "" {
+		if rawDeny, rerr := os.ReadFile(denyFile); rerr == nil {
+			var denyRules []sandbox.EgressDenyRule
+			if json.Unmarshal(rawDeny, &denyRules) == nil {
+				if serr := policy.SetDenyRules(denyRules); serr != nil {
+					log.Printf("[egress-proxy] deny rules file warning: %v", serr)
+				} else {
+					log.Printf("[egress-proxy] loaded %d compliance deny rules from file", len(denyRules))
+				}
+			}
+		}
+	}
 	proxy := sandbox.NewEgressProxy(policy)
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("SAFEGUARD_REQUIRE_UPSTREAM"))) {
+	case "1", "true", "yes":
+		proxy.RequireUpstream = true
+	}
 	upstreamFile := strings.TrimSpace(os.Getenv(sandbox.EnvUpstreamProxyFile))
 	if upstreamFile == "" && logPath != "" {
 		upstreamFile = filepath.Join(filepath.Dir(logPath), sandbox.UpstreamProxyFileName)

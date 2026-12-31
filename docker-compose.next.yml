@@ -106,14 +106,53 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-}
+      SAFEGUARD_PLATFORM_EGRESS_PROXY: http://platform-egress:3128
     depends_on:
       postgres-next:
         condition: service_healthy
       safeguard-next-runner:
         condition: service_healthy
+      platform-egress:
+        condition: service_started
+
+  # Platform-level egress proxy sandbox. All non-task external HTTP traffic made
+  # by the panel (credential probes, intel lookups, CVE feeds, orch-platform bridge,
+  # model calls) is forced through this sandbox and the upstream proxy pool.
+  platform-egress:
+    image: ${SAFEGUARD_NEXT_EGRESS_PROXY_IMAGE:-safeguard-egress-proxy:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-proxy
+    container_name: platform-egress
+    restart: unless-stopped
+    user: "10001:10001"
+    networks:
+      - next-app-net
+      - platform-egress-wan
+    environment:
+      SAFEGUARD_TASK_ID: _platform
+      SAFEGUARD_PROXY_PORT: "3128"
+      SAFEGUARD_SOCKS_PORT: "1080"
+      SAFEGUARD_EGRESS_LOG_PATH: /audit/egress.jsonl
+      SAFEGUARD_ALLOW_PUBLIC_EGRESS: "1"
+      SAFEGUARD_REQUIRE_UPSTREAM: "1"
+      SAFEGUARD_UPSTREAM_PROXY_FILE: /policy/upstream-proxy.json
+      SAFEGUARD_DENY_RULES_FILE: /policy/deny-rules.json
+      # Deny ALL bridge/internal/private networks (never allow container loopback/metadata).
+      SAFEGUARD_NEVER_CIDRS: 0.0.0.0/8,10.0.0.0/8,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7,fe80::/10
+    volumes:
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit/_platform/audit:/audit:rw
+      - ${NEXT_HOST_DATA:-/opt/safeguard-next/data}/egress-audit/_platform/policy:/policy:ro
+    depends_on:
+      postgres-next:
+        condition: service_healthy
 
 networks:
   next-app-net:
+  # Non-internal egress network used by the platform-egress sandbox to reach the
+  # upstream DC proxy pool; it is not attached to safeguard-next or task workers.
+  platform-egress-wan:
+    driver: bridge
   next-runner-net:
     internal: true
   # NOTE: the egress bridge ($SAFEGUARD_NEXT_EGRESS_NET, default next-egress-net) is

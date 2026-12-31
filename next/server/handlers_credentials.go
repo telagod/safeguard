@@ -19,44 +19,51 @@ func (s *Server) vault() *credvault.Service {
 func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	v := s.vault()
 	if v == nil {
-		writeJSON(w, 200, map[string]any{"items": []*store.Credential{}})
+		writeJSON(w, 200, map[string]any{"items": []*store.Credential{}, "total": 0, "counts": map[string]int{}})
 		return
 	}
-	q := r.URL.Query().Get("q")
-	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), Query: q, Limit: 300}
-	// When querying plaintext secret substring, pass a broader DB filter and filter by secret below.
-	filters := []store.CredentialFilter{f}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 20000
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), Limit: limit, Offset: offset}
 	if q != "" {
-		filters = []store.CredentialFilter{{Status: f.Status, Limit: 500}}
+		// Plaintext secrets are encrypted at rest, so fetch up to a generous window and
+		// filter in memory so searching raw keys works too.
+		f.Query = ""
+		f.Limit = 50000
+		f.Offset = 0
 	}
-	var items []*store.Credential
-	var err error
-	for _, fl := range filters {
-		items, err = s.Store.ListCredentials(r.Context(), fl, func(enc string) string {
-			return v.DecryptString(enc)
-		})
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
+	items, total, counts, err := s.Store.ListCredentialsFiltered(r.Context(), f, func(enc string) string {
+		return v.DecryptString(enc)
+	})
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
-	// Plaintext substring filter in memory (fast for <=500 items) so searching the key itself works.
-	if strings.TrimSpace(q) != "" {
-		needle := strings.ToLower(strings.TrimSpace(q))
-		var filtered []*store.Credential
+	if q != "" {
+		needle := strings.ToLower(q)
+		filtered := make([]*store.Credential, 0, len(items))
 		for _, c := range items {
 			if strings.Contains(strings.ToLower(c.Secret), needle) || strings.Contains(strings.ToLower(c.Provider), needle) ||
 				strings.Contains(strings.ToLower(c.SourcePath), needle) || strings.Contains(strings.ToLower(c.SourceURL), needle) ||
-				strings.Contains(strings.ToLower(c.BaseURL), needle) || strings.Contains(strings.ToLower(c.Kind), needle) {
+				strings.Contains(strings.ToLower(c.BaseURL), needle) || strings.Contains(strings.ToLower(c.Kind), needle) ||
+				strings.Contains(strings.ToLower(c.StatusDetail), needle) {
 				filtered = append(filtered, c)
 			}
 		}
+		total = len(filtered)
 		items = filtered
 	}
 	if items == nil {
 		items = []*store.Credential{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	if counts == nil {
+		counts = map[string]int{}
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts})
 }
 
 func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {

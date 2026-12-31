@@ -22,6 +22,8 @@ type EgressProxy struct {
 	Policy          *EgressPolicy
 	Upstream        *UpstreamProxyStore
 	PrivateUpstream *UpstreamProxyStore
+	// RequireUpstream forbids direct dialing even when upstream config reports mode=direct.
+	RequireUpstream bool
 	httpServer      *http.Server
 	httpLn          net.Listener
 	socksLn         net.Listener
@@ -39,10 +41,17 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 
 func (p *EgressProxy) publicUpstreamMode() string {
 	if p == nil || p.Upstream == nil {
+		if p != nil && p.RequireUpstream {
+			return UpstreamProxyModeBlocked
+		}
 		return UpstreamProxyModeDirect
 	}
 	cfg, _ := p.Upstream.Config()
-	return normalizeUpstreamProxyMode(cfg.Mode)
+	mode := normalizeUpstreamProxyMode(cfg.Mode)
+	if mode == UpstreamProxyModeDirect && p.RequireUpstream {
+		return UpstreamProxyModeBlocked
+	}
+	return mode
 }
 
 func (p *EgressProxy) hasPrivateRoute() bool {
@@ -118,7 +127,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	var up net.Conn
 	var addr netip.Addr
 	var meta UpstreamMeta
-	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
+	if publicMode == UpstreamProxyModeDirect && !p.RequireUpstream && !p.hasPrivateRoute() {
 		up, addr, err = p.Policy.DialPinned(ctx, host, port, "https-connect")
 		if err != nil {
 			if isPolicyDenial(err) {
@@ -206,7 +215,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	var addr netip.Addr
 	var resp *http.Response
 	var meta UpstreamMeta
-	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
+	if publicMode == UpstreamProxyModeDirect && !p.RequireUpstream && !p.hasPrivateRoute() {
 		up, a, derr := p.Policy.DialPinned(ctx, host, port, "http")
 		if derr != nil {
 			if isPolicyDenial(derr) {
@@ -379,7 +388,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	if publicMode == UpstreamProxyModeDirect && !p.hasPrivateRoute() {
+	if publicMode == UpstreamProxyModeDirect && !p.RequireUpstream && !p.hasPrivateRoute() {
 		up, addr, err = p.Policy.DialPinned(ctx, host, port, "socks5")
 		if err != nil {
 			// 0x02 = connection not allowed by ruleset

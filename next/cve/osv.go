@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"strings"
 	"time"
 )
@@ -19,7 +21,7 @@ type OSVSource struct {
 
 func NewOSVSource(client *http.Client) *OSVSource {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = proxyhttp.MustClient(20*time.Second)
 	}
 	return &OSVSource{BaseURL: "https://api.osv.dev", Client: client}
 }

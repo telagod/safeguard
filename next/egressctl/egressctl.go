@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/telagod/safeguard/next/compliance"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -45,16 +48,64 @@ type Controller struct {
 	cfg    func() settings.Settings
 	runner func() Runner
 
-	mu       sync.Mutex
-	lastPush time.Time
-	lastErr  string
-	lastCfg  string
+	mu          sync.Mutex
+	lastPush    time.Time
+	lastErr     string
+	lastCfg     string
+	platformDir string
 }
 
 // New builds a Controller. runner is a getter because the runner client is
 // created during manager construction (may be nil in tests / local mode).
 func New(st Store, box *models.SecretBox, guard *netguard.Guard, cfg func() settings.Settings, runner func() Runner) *Controller {
 	return &Controller{st: st, box: box, guard: guard, cfg: cfg, runner: runner}
+}
+
+// SetPlatformPolicyDir configures the shared host directory mounted into the
+// platform egress proxy sandbox. upstream proxy pool and compliance deny rules
+// are written here on every Push so the platform sandbox never dials direct.
+func (c *Controller) SetPlatformPolicyDir(dir string) {
+	c.mu.Lock()
+	c.platformDir = strings.TrimSpace(dir)
+	c.mu.Unlock()
+}
+
+func (c *Controller) writePlatformPolicyFiles(cfg prodsandbox.UpstreamProxyConfig) {
+	c.mu.Lock()
+	dir := c.platformDir
+	c.mu.Unlock()
+	if dir == "" {
+		return
+	}
+	// For platform egress sandbox we require proxy mode: if config is direct/blocked
+	// with no proxies, write blocked (fail-closed), never direct.
+	pcfg := cfg
+	if len(pcfg.Proxies) == 0 {
+		pcfg.Mode = prodsandbox.UpstreamProxyModeBlocked
+		pcfg.Reason = "no enabled upstream proxy available for platform egress sandbox"
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	ub, err := json.Marshal(pcfg)
+	if err == nil {
+		tmp := filepath.Join(dir, ".upstream-proxy.json.tmp")
+		if os.WriteFile(tmp, ub, 0o644) == nil {
+			_ = os.Rename(tmp, filepath.Join(dir, "upstream-proxy.json"))
+		}
+	}
+	// Compliance deny rules (non-disableable mainland-China exclusions).
+	rules := make([]map[string]string, 0)
+	for _, r := range compliance.DenyRules() {
+		rules = append(rules, map[string]string{"kind": r.Kind, "pattern": r.Pattern})
+	}
+	db, err := json.Marshal(rules)
+	if err == nil {
+		tmp := filepath.Join(dir, ".deny-rules.json.tmp")
+		if os.WriteFile(tmp, db, 0o644) == nil {
+			_ = os.Rename(tmp, filepath.Join(dir, "deny-rules.json"))
+		}
+	}
 }
 
 // MaskAddress returns a display hint for a proxy URL (host:port + masked creds).
@@ -293,6 +344,7 @@ func (c *Controller) Push(ctx context.Context) (prodsandbox.UpstreamProxyConfig,
 	if err != nil {
 		return cfg, err
 	}
+	c.writePlatformPolicyFiles(cfg)
 	b, _ := json.Marshal(cfg)
 	c.mu.Lock()
 	same := string(b) == c.lastCfg

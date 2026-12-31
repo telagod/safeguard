@@ -19,6 +19,7 @@ import (
 	"github.com/telagod/safeguard/next/llmpool"
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
+	"github.com/telagod/safeguard/next/proxyhttp"
 	"github.com/telagod/safeguard/next/usage"
 )
 
@@ -85,6 +86,13 @@ func HTTPClientFor(g *netguard.Guard, c *models.Config) (*http.Client, error) {
 		// Streaming LLM calls may legitimately run for minutes; the total
 		// timeout stays off and the provider's idle watchdog bounds stalls.
 		return g.HTTPClientViaProxy(0, pu), nil
+	}
+	// Route model traffic through the platform egress proxy sandbox by default
+	// so model providers never see the host's direct IP.
+	if eff := proxyhttp.ProxyFor(""); eff != "" {
+		if tr, terr := proxyhttp.TransportForProxy(eff); terr == nil {
+			return &http.Client{Timeout: 0, Transport: tr}, nil
+		}
 	}
 	return g.HTTPClient(0), nil
 }

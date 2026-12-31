@@ -175,7 +175,7 @@ func TestGate1MultiSecretAndNewVendors(t *testing.T) {
 	for _, s := range all {
 		kinds[s.SecretKind] = true
 	}
-	for _, want := range []string{"azure_openai", "xai", "huggingface", "dashscope", "vertex_express", "google_oauth"} {
+	for _, want := range []string{"azure_openai", "xai", "huggingface", "dashscope", "gemini", "google_oauth"} {
 		if !kinds[want] {
 			t.Fatalf("expected Gate1 to extract %q, got kinds=%v (all=%+v)", want, kinds, all)
 		}
@@ -218,7 +218,7 @@ func TestGate1ExtractsCloudBedrockAndGoogleCredentialFamilies(t *testing.T) {
 	for _, c := range all {
 		byKind[c.SecretKind] = append(byKind[c.SecretKind], c)
 	}
-	for _, want := range []string{"aws_bedrock_api_key", "aws_access_key", "vertex_express", "gemini", "google_access_token", "alibaba_access_key", "nvidia", "cerebras", "fireworks", "sambanova", "google_external_account"} {
+	for _, want := range []string{"aws_bedrock_api_key", "aws_access_key", "gemini", "google_access_token", "alibaba_access_key", "nvidia", "cerebras", "fireworks", "sambanova", "google_external_account"} {
 		if len(byKind[want]) == 0 {
 			t.Fatalf("expected extraction of %q, got kinds=%v", want, keysOfCandidateMap(byKind))
 		}
@@ -282,8 +282,8 @@ func TestSelectBuiltinVerifierCoversNewCredentialFamilies(t *testing.T) {
 		cand CandidateContext
 		want string
 	}{
-		{"naked AQ key defaults to Gemini API (AI Studio) with adaptive Vertex fallback", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "gemini_key"},
-		{"AQ key with explicit VERTEX_API_KEY label selects vertex_ai_key", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4", RawText: "VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "vertex_ai_key"},
+		{"naked AQ key is classified as Gemini AI Studio", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "gemini_key"},
+		{"AQ key even with VERTEX label is still AI Studio", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4", RawText: "VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "gemini_key"},
 		{"bedrock ABSK bearer", CandidateContext{Secret: "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="}, "bedrock_api_key"},
 		{"bedrock short-lived", CandidateContext{Secret: "bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29tP1gtQW16LURhdGU9MjAyNjEyMjdUMDAwMDAwWiZYLUFtei1FeHBpcmVzPTM2MDAmWC1BbXotU2lnbmF0dXJlPTl4SzJtUDdxUjR2Tjh3WjNiWTZjVDFoSjVmRDBzRzJhTDlvWDdwTTRuUThyVDN2VzZ5QjFjRTVoSjBrRDJzRg=="}, "bedrock_api_key"},
 		{"bedrock IAM key stays STS", CandidateContext{Secret: "AKIAK9M3pQ7vR2nL8wZ", RawText: "bedrock"}, "aws_sts_identity"},
@@ -308,7 +308,7 @@ func TestSelectBuiltinVerifierCoversNewCredentialFamilies(t *testing.T) {
 }
 
 func TestVerifyVertexExpressKeyOutcomes(t *testing.T) {
-	const key = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
+	const key = "VQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -679,15 +679,17 @@ func TestVerifyAzureXAIDashScopeHuggingFace(t *testing.T) {
 	}
 }
 
-func TestGoogleAQAdaptiveDualSurface(t *testing.T) {
+func TestGoogleAQKeysNeverUseVertex(t *testing.T) {
 	const key = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
 
-	t.Run("vertex 403 API-not-enabled falls back to AI Studio and reports aistudio", func(t *testing.T) {
+	t.Run("vertex_ai_key builtin delegates AQ keys to AI Studio endpoint", func(t *testing.T) {
+		sawVertexPath := false
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			if strings.Contains(r.URL.Path, "/v1/publishers/google/models/") {
+			if strings.Contains(r.URL.Path, "/publishers/") || strings.Contains(r.URL.Path, "aiplatform") {
+				sawVertexPath = true
 				w.WriteHeader(403)
-				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent Platform API has not been used in project 648802207805 before or it is disabled. Enable it by visiting https://console.developers.google.com","status":"PERMISSION_DENIED"}}`))
+				_, _ = w.Write([]byte(`{"error":{"message":"forbidden"}}`))
 				return
 			}
 			if r.URL.Path == "/v1beta/models" {
@@ -702,32 +704,11 @@ func TestGoogleAQAdaptiveDualSurface(t *testing.T) {
 		}))
 		defer srv.Close()
 		out := RunBuiltinVerifier(context.Background(), "vertex_ai_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
-		if out.Liveness != LivenessLive || out.Provider != "aistudio" || out.VerifierKey != "gemini_key" {
-			t.Fatalf("expected fallback live aistudio, got %+v", out)
+		if sawVertexPath {
+			t.Fatalf("AQ key must never be probed against a Vertex endpoint")
 		}
-		if out.Metadata["adaptive_fallback"] == nil {
-			t.Fatalf("expected adaptive_fallback metadata, got %+v", out.Metadata)
-		}
-	})
-
-	t.Run("AI Studio 403 rejected AQ key falls back to Vertex Express", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if r.URL.Path == "/v1beta/models" {
-				w.WriteHeader(403)
-				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"API_KEY_SERVICE_BLOCKED: Requests to this API generativelanguage.googleapis.com are blocked for this key.","status":"PERMISSION_DENIED"}}`))
-				return
-			}
-			if strings.Contains(r.URL.Path, "/v1/publishers/google/models/") && strings.HasSuffix(r.URL.Path, ":generateContent") {
-				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
-				return
-			}
-			http.NotFound(w, r)
-		}))
-		defer srv.Close()
-		out := RunBuiltinVerifier(context.Background(), "gemini_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
-		if out.Liveness != LivenessLive || out.Provider != "vertex_ai" {
-			t.Fatalf("expected fallback live vertex_ai, got %+v", out)
+		if out.Liveness != LivenessLive || out.Provider != "aistudio" {
+			t.Fatalf("expected live aistudio result, got %+v", out)
 		}
 	})
 
@@ -744,7 +725,7 @@ func TestGoogleAQAdaptiveDualSurface(t *testing.T) {
 		}
 	})
 
-	t.Run("truly invalid key on both surfaces stays revoked", func(t *testing.T) {
+	t.Run("truly invalid key stays revoked", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(400)

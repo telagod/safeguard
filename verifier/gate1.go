@@ -33,7 +33,7 @@ var secretPatterns = []secretPattern{
 	{kind: "groq", category: "ai-llm", re: regexp.MustCompile(`gsk_[A-Za-z0-9]{24,}`)},
 	{kind: "xai", category: "ai-llm", re: regexp.MustCompile(`xai-[A-Za-z0-9_\-]{24,}`)},
 	{kind: "huggingface", category: "ai-llm", re: regexp.MustCompile(`(?:hf_[A-Za-z0-9]{24,}|api_org_[A-Za-z0-9]{24,})`)},
-	{kind: "vertex_express", category: "ai-llm", re: regexp.MustCompile(`\b(AQ\.[A-Za-z0-9_\-]{20,})`)},
+	{kind: "gemini", category: "ai-llm", re: regexp.MustCompile(`\b(AQ\.[A-Za-z0-9_\-]{20,})`)},
 	{kind: "gemini", category: "ai-llm", re: regexp.MustCompile(`AIza[A-Za-z0-9_\-]{25,}`)},
 	{kind: "perplexity", category: "ai-llm", re: regexp.MustCompile(`\bpplx-[A-Za-z0-9]{20,}`)},
 	{kind: "cerebras", category: "ai-llm", re: regexp.MustCompile(`\bcsk[-_][A-Za-z0-9_\-]{20,}`)},

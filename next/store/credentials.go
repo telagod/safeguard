@@ -44,6 +44,7 @@ type CredentialFilter struct {
 	Status string
 	Query  string
 	Limit  int
+	Offset int
 }
 
 func credentialFingerprint(secret string) string {
@@ -156,9 +157,23 @@ func (s *Store) GetCredential(ctx context.Context, id int64, decryptFn func(stri
 }
 
 func (s *Store) ListCredentials(ctx context.Context, f CredentialFilter, decryptFn func(string) string) ([]*Credential, error) {
+	items, _, _, err := s.ListCredentialsFiltered(ctx, f, decryptFn)
+	return items, err
+}
+
+// ListCredentialsFiltered queries credentials with pagination and returns the
+// filtered total plus full-vault status counts (so the UI never caps at 300).
+func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter, decryptFn func(string) string) ([]*Credential, int, map[string]int, error) {
 	limit := f.Limit
-	if limit <= 0 || limit > 500 {
-		limit = 200
+	if limit <= 0 {
+		limit = 2000
+	}
+	if limit > 50000 {
+		limit = 50000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	conds := []string{"1=1"}
 	args := []any{}
@@ -167,16 +182,25 @@ func (s *Store) ListCredentials(ctx context.Context, f CredentialFilter, decrypt
 		conds = append(conds, `status=$`+itoaSQL(len(args)))
 	}
 	if strings.TrimSpace(f.Query) != "" {
-		// Decrypt-in-memory filter is done in handler; DB filters provider/source/url for speed.
+		// Secrets are encrypted at rest; match provider/kind/source/url in SQL and
+		// also do plaintext secret substring filtering in the handler when asked.
 		args = append(args, "%"+strings.TrimSpace(f.Query)+"%")
 		p := `$` + itoaSQL(len(args))
-		conds = append(conds, `(provider ILIKE `+p+` OR kind ILIKE `+p+` OR source_url ILIKE `+p+` OR source_path ILIKE `+p+` OR base_url ILIKE `+p+`)`)
+		conds = append(conds, `(provider ILIKE `+p+` OR kind ILIKE `+p+` OR source_url ILIKE `+p+` OR source_path ILIKE `+p+` OR base_url ILIKE `+p+` OR status_detail ILIKE `+p+`)`)
 	}
-	args = append(args, limit)
-	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC LIMIT $` + itoaSQL(len(args))
+	where := strings.Join(conds, " AND ")
+	var total int
+	countArgs := append([]any(nil), args...)
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_credentials WHERE `+where, countArgs...).Scan(&total); err != nil {
+		return nil, 0, nil, err
+	}
+	args = append(args, limit, offset)
+	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + where +
+		` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC LIMIT $` +
+		itoaSQL(len(args)-1) + ` OFFSET $` + itoaSQL(len(args))
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
 	defer rows.Close()
 	var out []*Credential
@@ -186,7 +210,8 @@ func (s *Store) ListCredentials(ctx context.Context, f CredentialFilter, decrypt
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	counts, _ := s.CountCredentialsByStatus(ctx)
+	return out, total, counts, nil
 }
 
 // ListCredentialsNeedingProbe returns credentials with status unverified or error older than given minutes.
@@ -277,4 +302,11 @@ func itoaSQL(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// ResetCredentialStatusForReprobe marks a credential unverified so the probe
+// janitor re-checks it promptly on the correct provider surface.
+func (s *Store) ResetCredentialStatusForReprobe(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET status='unverified', status_detail='', last_checked_at=NULL WHERE id=$1`, id)
+	return err
 }

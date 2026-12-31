@@ -177,6 +177,9 @@ func New(cfg Config, st *store.Store, mm *models.Manager) (*Manager, error) {
 	if cfg.Intel != nil {
 		m.intel = cfg.Intel
 	} else {
+		if m.egress != nil && cfg.AuditRoot != "" {
+			m.egress.SetPlatformPolicyDir(filepath.Join(cfg.AuditRoot, "_platform", "policy"))
+		}
 		m.intel = intel.New(m.guard, func() settings.Settings { return m.settings.Current(context.Background()) })
 	}
 	m.cveEng = cve.NewEngine(m.guard, st)

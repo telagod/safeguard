@@ -143,7 +143,7 @@ func TestReconExtractsExpandedCredentialFamilies(t *testing.T) {
 		"const cf = 'CLOUDFLARE_API_TOKEN=9K2mP7qR4vN8wZ3bY6cT1hJ5fD0sG2aL';",
 	}, "\n")
 	res := ExtractRoutesAndSecrets(raw, "bundle.js")
-	want := map[string]bool{"aws_bedrock_api_key": false, "vertex_express": false, "gemini": false, "google_access_token": false, "nvidia": false, "cerebras": false, "cloudflare_token": false}
+	want := map[string]bool{"aws_bedrock_api_key": false, "gemini": false, "google_access_token": false, "nvidia": false, "cerebras": false, "cloudflare_token": false}
 	for _, tok := range res.TokenMatches {
 		if _, ok := want[tok.Kind]; ok {
 			want[tok.Kind] = true
@@ -183,7 +183,7 @@ func TestReconJSHarvestAndSpiderReturnTokenMatches(t *testing.T) {
 		t.Fatalf("HarvestJS: %v", err)
 	}
 	bJS, _ := json.Marshal(jsOut)
-	if !strings.Contains(string(bJS), key) || !strings.Contains(string(bJS), "vertex_express") {
+	if !strings.Contains(string(bJS), key) || !strings.Contains(string(bJS), "gemini") {
 		t.Fatalf("HarvestJS missing vertex token match: %s", string(bJS))
 	}
 	spOut, err := SpiderMPA(context.Background(), srv.Client(), srv.URL+"/", 3, 1)
