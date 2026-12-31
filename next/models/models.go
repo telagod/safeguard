@@ -836,10 +836,23 @@ func (m *Manager) Resolve(ctx context.Context, id int64) (*Config, error) {
 func (m *Manager) SetDefault(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var oldDefaultID int64
+	if prev, err := m.store.GetDefaultModel(ctx); err == nil && prev != nil {
+		oldDefaultID = prev.ID
+	}
 	if err := m.store.ClearDefaultModels(ctx, id); err != nil {
 		return err
 	}
 	err := m.store.SetDefaultModel(ctx, id)
+	if err == nil && oldDefaultID != id {
+		// Runs that were implicitly pinned to the previous default when created
+		// must follow the new default immediately on their next LLM request.
+		if u, ok := m.store.(interface {
+			UnpinImplicitActiveRuns(context.Context, int64, int64) (int64, error)
+		}); ok {
+			_, _ = u.UnpinImplicitActiveRuns(ctx, oldDefaultID, id)
+		}
+	}
 	if err == nil {
 		m.llCache = nil
 		m.llCacheAt = time.Time{}

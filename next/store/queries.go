@@ -136,6 +136,23 @@ func (s *Store) SetDefaultModel(ctx context.Context, id int64) error {
 	return err
 }
 
+// UnpinImplicitActiveRuns clears model_config_id on running/queued runs that did
+// not have an explicit profile_ids chain (profile_ids = '[]' or '[0]') and were
+// pinned to oldDefaultID (the previous platform default resolved at Create time).
+// Those runs follow the active default dynamically via chainProvider.Stream.
+func (s *Store) UnpinImplicitActiveRuns(ctx context.Context, oldDefaultID, newDefaultID int64) (int64, error) {
+	if oldDefaultID <= 0 || oldDefaultID == newDefaultID {
+		return 0, nil
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE v2_runs SET model_config_id=0
+		WHERE status IN ('running','queued') AND model_config_id=$1
+		  AND (profile_ids IS NULL OR profile_ids::text IN ('[]', '[0]'))`, oldDefaultID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // --- Runs ---
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
@@ -749,7 +766,6 @@ func (s *Store) ReclassifyLootAuto(ctx context.Context, id int64, category, seve
 	}
 	return s.GetLoot(ctx, id)
 }
-
 
 // ListEventsByKindsSince returns recent events matching given kinds (in ascending seq order, last `limit` rows).
 func (s *Store) ListEventsByKindsSince(ctx context.Context, runID string, afterSeq int64, kinds []string, limit int) ([]*Event, error) {

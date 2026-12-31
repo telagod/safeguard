@@ -503,7 +503,7 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		return nil, fmt.Errorf("forbidden target URL in objective: %s", why)
 	}
 	// Validate model config exists early so the user gets immediate feedback.
-	mc, err := m.models.Resolve(ctx, in.ModelConfigID)
+	_, err := m.models.Resolve(ctx, in.ModelConfigID)
 	if err != nil {
 		return nil, fmt.Errorf("model not configured: %w", err)
 	}
@@ -575,17 +575,20 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 		DenyRules:         deny,
 		PolicyRevision:    1,
 		Status:            store.RunStatusQueued,
-		ModelConfigID:     mc.ID,
-		ProfileIDs:        in.ProfileIDs,
-		Rotate:            in.Rotate,
-		EnableIntel:       in.EnableIntel,
-		MaxRounds:         in.MaxRounds,
-		MaxDurationSec:    in.MaxDurationSec,
-		Origin:            in.Origin,
-		BotID:             in.BotID,
-		ItemID:            in.ItemID,
-		OriginChatID:      in.OriginChatID,
-		DispatchKey:       in.DispatchKey,
+		// Keep ModelConfigID = 0 when caller did not explicitly pin a profile so
+		// running/queued runs follow the platform's active default profile live
+		// (chainProvider re-resolves the chain on every LLM request).
+		ModelConfigID:  in.ModelConfigID,
+		ProfileIDs:     in.ProfileIDs,
+		Rotate:         in.Rotate,
+		EnableIntel:    in.EnableIntel,
+		MaxRounds:      in.MaxRounds,
+		MaxDurationSec: in.MaxDurationSec,
+		Origin:         in.Origin,
+		BotID:          in.BotID,
+		ItemID:         in.ItemID,
+		OriginChatID:   in.OriginChatID,
+		DispatchKey:    in.DispatchKey,
 	}
 	if r.Origin == "" {
 		r.Origin = "operator"

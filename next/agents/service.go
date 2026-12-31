@@ -625,6 +625,9 @@ func (s *Service) autoSelectChain(ctx context.Context, bestID int64) []int64 {
 	}
 	openIDs := []int64{}
 	for _, c := range usable {
+		if c.ID == bestID {
+			continue
+		}
 		if s.mgr.Health() != nil && s.mgr.Health().IsOpen(c.ID) {
 			openIDs = append(openIDs, c.ID)
 			continue
@@ -659,13 +662,36 @@ func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Pro
 	// fallback members under the default bind_fallback=false.
 	var chainIDs []int64
 	if pinned == 0 && st.LLMPool.Enabled {
-		// Even when auto_model_select is off or no winner yet, pass a pool chain (with
-		// non-open profiles first) so Bots never run single-profile when the pool is on.
+		// Default: always head the chain with the platform's CURRENT default profile
+		// so switching the active model channel in /models immediately switches Bot
+		// traffic on the very next turn. Only when the user explicitly opts into
+		// auto_model_select AND there is no explicit default-profile preference do we
+		// consider a historical best profile (never ahead of a healthy default).
 		best := int64(0)
 		if st.Agents.AutoModelSelect {
 			best = s.autoSelectProfile(ctx, b)
 		}
 		chainIDs = s.autoSelectChain(ctx, best)
+		// Active default profile always heads the Bot chain when healthy so that
+		// switching the platform's default model channel takes effect immediately
+		// on every unpinned Bot turn (auto-select winner stays next as fallback).
+		if all, lerr := s.mgr.Models().ListFull(ctx); lerr == nil {
+			for _, c := range all {
+				if c != nil && c.IsDefault && c.Enabled && !c.PoolExclude {
+					if s.mgr.Health() == nil || !s.mgr.Health().IsOpen(c.ID) {
+						filtered := make([]int64, 0, len(chainIDs)+1)
+						filtered = append(filtered, c.ID)
+						for _, id := range chainIDs {
+							if id != c.ID {
+								filtered = append(filtered, id)
+							}
+						}
+						chainIDs = filtered
+					}
+					break
+				}
+			}
+		}
 	}
 	purpose := "bot:" + b.ID
 	prov := llmcfg.BuildForRun(s.mgr.Guard(), llmcfg.ResolverAdapter{M: s.mgr.Models()}, s.mgr.UsageSink(), s.mgr.Health(),
