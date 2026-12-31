@@ -120,17 +120,21 @@ func (s *Service) Start(ctx context.Context) error {
 			}
 		}
 	}
-	// Pre-compact oversized Bot session histories left over from 1M context-window
-	// settings using local deterministic checkpoints (no LLM call, sub-second).
-	for _, b := range bots {
-		if files, gerr := filepath.Glob(filepath.Join(s.cfg.DataDir, "agents", "bots", b.ID, "*.jsonl")); gerr == nil {
+	// Pre-compact oversized Bot session histories in the background (never block
+	// HTTP startup; session.Open replays the full append-only log).
+	go func() {
+		for _, b := range bots {
+			files, gerr := filepath.Glob(filepath.Join(s.cfg.DataDir, "agents", "bots", b.ID, "*.jsonl"))
+			if gerr != nil {
+				continue
+			}
 			for _, fp := range files {
 				if shrinkOversizedBotSession(fp) {
-					fmt.Printf("[agents] pre-compacted oversized bot session %s\n", fp)
+					fmt.Printf("[agents] background-compacted oversized bot session %s\n", fp)
 				}
 			}
 		}
-	}
+	}()
 	for _, b := range bots {
 		rt := s.Runtime(b.ID)
 		if !s.cfg.DisableBackgroundLoops {

@@ -32,8 +32,8 @@ import (
 	"github.com/telagod/safeguard/next/models"
 	"github.com/telagod/safeguard/next/netguard"
 	"github.com/telagod/safeguard/next/server"
-	"github.com/telagod/safeguard/next/skillsvc"
 	"github.com/telagod/safeguard/next/settings"
+	"github.com/telagod/safeguard/next/skillsvc"
 	"github.com/telagod/safeguard/next/store"
 	"github.com/telagod/safeguard/next/web"
 )
@@ -114,6 +114,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("manager init: %v", err)
 	}
+	// Push upstream proxy configuration to the platform egress proxy sandbox
+	// immediately so all egress-proxy sandbox clients have pool config ready.
+	_, _ = mgr.Egress().Push(ctx)
 	if err := mgr.Recover(ctx); err != nil {
 		log.Printf("recover interrupted runs warning: %v", err)
 	}
@@ -152,7 +155,7 @@ func main() {
 	staticFS := web.FS()
 	h := server.New(&server.Server{
 		Skills: skillLib,
-		Store: st, Models: mm, Manager: mgr, Auth: authSvc, Guard: guard,
+		Store:  st, Models: mm, Manager: mgr, Auth: authSvc, Guard: guard,
 		AllowedOrigins: allowed, Version: *version, StaticFS: staticFS,
 		Agents: agentSvc, Facade: agentFacade,
 	})
