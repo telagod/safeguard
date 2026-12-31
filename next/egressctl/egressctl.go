@@ -341,10 +341,12 @@ func (c *Controller) CurrentConfig(ctx context.Context) (prodsandbox.UpstreamPro
 // not configured (no-op).
 func (c *Controller) Push(ctx context.Context) (prodsandbox.UpstreamProxyConfig, error) {
 	cfg, err := c.CurrentConfig(ctx)
+	// Always write platform sandbox policy files (even on error -> fail-closed
+	// blocked config, never host direct) before returning any error.
+	c.writePlatformPolicyFiles(cfg)
 	if err != nil {
 		return cfg, err
 	}
-	c.writePlatformPolicyFiles(cfg)
 	b, _ := json.Marshal(cfg)
 	c.mu.Lock()
 	same := string(b) == c.lastCfg
