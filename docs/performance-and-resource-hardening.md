@@ -1,6 +1,6 @@
 # safeguard-next 性能、资源与模型调用深度治理手册
 
-本文档记录 2026-12-31 在 `feat/infra-rewrite` 分支上完成并部署到生产（red142，7 vCPU / 8GB RAM / 144GB 磁盘）的三轮性能、磁盘、并发与模型调用链治理。
+本文档记录 2026-12-31 在 `feat/infra-rewrite` 分支上完成并部署到生产（red142，7 vCPU / 8GB RAM / 144GB 磁盘）的四轮性能、磁盘、并发、模型调用链与 Web 前后端交互治理。
 涵盖**根因分析、修复机制、不可破坏的安全/合规不变量、配置参数、快速部署流水线与回滚方式**，供后续开发与线上排障参考。
 
 相关核心提交（按时间顺序）：
@@ -11,6 +11,7 @@
 | 磁盘与 CPU 基线治理 | `4c700b7b` / `7e5c9de4` / `58e057cc` | 修复 `session.load` O(N²) bug；Bot 会话缓存池；AIMD 稳态并发窗口；存储守护 L3/归档/会话压缩修复 |
 | Batch 1+2 模型与运行时深度优化 | `e12fffa6` | `max_tokens` 省略、重试收敛与 `Retry-After`、Provider 连接池复用、Anthropic 缓存断点、inotify 并发桥接、DeepLoop 退避休眠、超时免毁容器、审计批量入库与轮转修复 |
 | 构建缓存与快速部署 | `8a80dd8a` / `30ee990e` | Dockerfile BuildKit Go 缓存挂载、容器日志轮转与内存限额、`Dockerfile.next.prebuilt` + `scripts/deploy-red142.sh` |
+| 桥接并发原子认领与 API/前端性能减负 | `635b180c` / `f3992bf9` / `f334be1c` | 目录桥接 `os.Rename` 原子认领防重放；`/api/runs` 简报批量查询与账本摘要缓存；凭据服务端分页与明文检索分页；Bot/群批量统计；`/api/chat/bootstrap`；JSON gzip 中间件；前端按 tab/按需拉取与 SSE 退避 |
 
 ---
 
@@ -25,6 +26,9 @@
 | 单条战线模型卡死时的最坏请求放大 | 5 次/渠道 × 16 次外层 ≈ 80 倍全上下文 POST，且每次重试向 session 追加重复 user 消息 | 单一层级重试：内层 1 次、外层最多 6 次并遵守 `Retry-After`；原地重跑不追加重复消息 |
 | `max_tokens=0`（用户留空）实际行为 | 仍强制发送 `8192`，长脚本/PoC 被截断触发续写 | OpenAI 兼容渠道**彻底省略字段**；Anthropic 兜底 `64000` |
 | 单次代码增量部署耗时 | 5–10 分钟（含前端在 BuildKit 内冷构建 5–6 分钟） | `scripts/deploy-red142.sh` 全流程 **约 80 秒**（本地 6s 前端 + 远端 Go 缓存增量编译） |
+| `GET /api/credentials`（默认分页） | 默认一次拉全库（4098 条），逐行 AES-GCM 解密：**370ms / 3.65MB** | 服务端分页（默认 limit=200）：**22ms / 47KB（gzip 前）**；带 `status_class` 筛选 10ms / 31KB |
+| `GET /api/runs` | 每次轮询 200 次单条 brief DB 查询 + 逐个完整解析 `ledger.json`：**200ms / 331KB** | 单次 `WHERE key = ANY(...)` 批量取 brief + 内存账本/文件 mtime 缓存摘要：**79ms（gzip 后 77KB）** |
+| `GET /api/chat/bootstrap`（新增） | 聊天首屏分散串行/并发请求多个重接口 | 单次批量查询（bot 计数 + 群预览 140 字）一次返回：**14ms** |
 
 ---
 
@@ -297,11 +301,53 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 
 - **强制出口代理**：所有宿主侧外部 HTTP（凭据判活、Bot 搜索/Shodan/FOFA、CVE 情报、`orch-platform` HTTP 桥接、`llmcfg` 模型默认请求）统一走 `platform-egress` 沙箱代理。`proxyhttp` 的自定义 `DialContext` 只允许拨向代理地址；`platform-egress` 开启 `SAFEGUARD_REQUIRE_upstream=1`（无上游代理池可用时 fail-closed 返回 503，绝不直连宿主机网络），并加载 352 条国内合规封禁规则（`.cn`/政府/国内云与金融品牌等优先于 AllowPublicEgress 拒绝）。
 - **Google Key 分类**：`AQ.` 与 `AIza`（含 `AIzaSy`）**一律为 Google AI Studio**（`provider=aistudio`, `kind=gemini`），只打 `generativelanguage.googleapis.com/v1beta`，绝不自动降级/回退到 Vertex（绑定 GCP 项目号不改变其 AI Studio 属性）。AI Studio `/models` 返回 HTTP 400 `location is not supported` 或 429 均判为 `LivenessLimited`（Key 有效但出口区域受限/限流）而非失效；临时 `unreachable`/`unverified` 不进 10 分钟判活缓存。
-- **细分状态与分页**：`v2_credentials` 新增 `status_class`（12 类：`live_callable` / `live` / `rate_limited` / `quota_limited` / `billing_depleted` / `permission_403` / `region_blocked` / `revoked` / `network_error` / `proxy_blocked` / `server_error` / `unverified`）与 `http_status` 列；保留原 `status` 粗分类兼容。前端展示「细分状态 + HTTP 码」彩色徽标与带计数的筛选胶囊；列表 API `limit` 默认 20000（上限 50000），已取消原 300 条截断。
+- **细分状态与分页**：`v2_credentials` 新增 `status_class` 与 `http_status` 列，保留原 `status` 粗分类兼容。前端展示「细分状态 + HTTP 码」彩色徽标与带计数的筛选胶囊；列表 API 从最初的无上限（导致 4098 条全量解密返回 3.65MB）演进为**服务端分页（默认 limit=200）**，兼顾速度、全库徽标计数与明文凭据一键复制。凭据分类的下一轮深化（凭证子类型、可调用性独立维度、失效原因细分、折叠展示）见后续凭据治理专项设计。
 
 ---
 
-## 12. 已知遗留优化候选（未在本轮实施，供后续排期）
+## 12. Web 前后端加载性能与 API 治理（`f3992bf9` / `f334be1c`，已上线）
+
+### 12.1 问题画像：静态资源不慢，慢在首屏 API 和反复全量轮询
+
+静态 SPA 构建产物总大小约 4.2MB，首页首屏加载 13 个 content-hashed JS chunk（原始合计 ~940KB、gzip 后 **~294KB**），`/_next/static/` 已由源站返回 `Cache-Control: public, max-age=31536000, immutable` 并由 Cloudflare 边缘缓存。真正的加载瓶颈在数据接口与请求瀑布：
+
+1. 凭据页无参请求一次拉 4098 条、逐行 AES-GCM 解密并返回 3.65MB JSON，本机耗时 370ms；
+2. `/api/runs` 每次请求 200 条 run 时，在循环里逐条调用 `GetSetting("run_brief_v1:"+id)`（200 次串行 DB 往返）并逐个完整 `os.ReadFile` + `json.Unmarshal` 磁盘 `ledger.json` 只为统计各状态战线数量；
+3. `/api/bots` 对每个 bot 执行 `CountPendingWakeups` + `CountBotActiveRuns` + `ListItemsByBot(50)` + `GetChat`（N+1 查询）；`/api/groups` 对每个群单独拉最后一条消息（连带 SELECT `tool_calls`/`refs` 大 JSONB 字段再截断 140 字）；
+4. 前端 `/chat` 首屏同时启动 6 个常驻轮询（含只为 `@` 提及弹窗服务的全量 `/api/runs`、每 20s 一次的全量 `/api/items`），且必须等 `/api/bots` 返回 `home_chat_id` 后才开始拉消息历史；SSE 固定 3s 重连且每次连上都重新拉历史；
+5. `/settings` 除通知/评级外的所有 tab 每 10s 并发拉 6 个接口；`writeJSON` 不压缩 JSON 响应（依赖公网 Caddy `encode` 兜底，直连后端端口时传输全量原文）。
+
+### 12.2 后端改造机制与不变量
+
+| 接口 / 层 | 改造后行为 | 不变量与注意点 |
+| --- | --- | --- |
+| `GET /api/runs` | 先定 `limit`（默认 200，最大 200）；`Manager.BriefsForBatch` 一次查询 `v2_settings WHERE key = ANY($1)`；`Refiner.Resolve` 复用缓存判定与异步精炼触发；`RunCardDepthsBatch` 优先读 `m.active[id]` 的内存 `LedgerHandle().SnapshotAll()`，未在本进程运行的读磁盘 `ledgerSummaryDisk`（按 `path+size+mtime` 缓存解析结果） | `Refiner.Resolve` 未命中 LLM 缓存时仍保留后台单次单飞异步精炼；`ledgerSummary` 缓存内容对调用方只读 |
+| `GET /api/credentials` | 默认 `limit=200`（无参时），显式传 `limit` 最高允许 5000；`status`/`status_class` 下推 SQL；`q` 支持明文 secret 及元数据搜索（`Store.listCredentialsSearch` 单次流式扫描解密过滤，只取 `[offset, offset+limit)` 的 id 再批量查回这页明文，结果严格保持 SQL 排序）；`counts` 与 `class_counts` 始终返回**全库**聚合值（`class_counts` 10s 进程内缓存） | `items[].secret` 依旧为**完整明文**（不掩码）；`total` 为当前筛选条件下的精确总数；`offset >= total` 返回空 `items` 与正确 `total` |
+| `GET /api/bots` / `GET /api/bots?lite=1` | `ListBotsInfo` 与 `ListBotsInfoLite` 均改用 `Store.BotRuntimeCountsBatch` 一次性计算全部 bot 的 `[pending_wakeups, active_runs, needs_you_items]`（`active_runs` 只统计 `running`，不计 `queued`）；`lite=1` 走 `ListBotsInfoLite` 跳过非必要的 home chat 重复校验 | `home_chat_id`、Soul 等原字段完整返回；JSON 结构 `{items, chief_id}` 不变 |
+| `GET /api/groups` | `Store.LastTextsByChatBatch` 用 `SELECT DISTINCT ON (chat_id) ... left(text,140)` 一条查询取所有群最后消息预览；成员查询只 JOIN 未关闭的 `kind='group'` 会话 | 群列表返回字段与排序（`last_activity_at DESC`）不变 |
+| `GET /api/items?ids=1,2,3` | 新增 `Store.ListItemsByNumbers`（最多 200 个编号，`ANY($1)`），返回 `{items}`（不带 events） | 不传 `ids` 时保持原有 `status`/`bot_id`/`limit` 过滤行为 |
+| `GET /api/chat/bootstrap` | 一次返回 `{bots, groups, chief_id}`：`bots` 用批量计数（不带 `lite=1` 时也使用轻量计数），`groups` 用 `listGroupViews` 批量预览 | 前端对非 404 网络错误直接报错，对 404 自动降级为并发 `api.bots({lite:true}) + api.groups()`，便于旧后端灰度兼容 |
+| `gzipAPI` 中间件 | 挂在路由最外层内侧（`withAuth(corsJSON(gzipAPI(mux)))`），客户端 `Accept-Encoding` 含 `gzip` 且路径在 `/api/` 下时，对 `application/json` 与 `text/plain` 用 `gzip.BestSpeed` + `sync.Pool` 压缩，设置 `Content-Encoding: gzip`、合并 `Vary: Accept-Encoding` 并删除旧 `Content-Length` | **严格跳过**路径以 `/stream`、`/export-zip`、`/download` 结尾及 `/api/uploads/`；`HEAD`、204 与非压缩类型直通；`gzipResponseWriter` 实现 `Flush()` 与 `Unwrap()`，即使被流式接口使用也不破坏 `http.Flusher`/`ResponseController` |
+
+### 12.3 前端减负规则（前端 worker `gemini-helium` 实现，commit `f3992bf9`）
+
+1. **聊天页 `/chat`**：
+   - 挂载时统一通过 `bootstrapSnap` 拉 `/api/chat/bootstrap` 填充侧栏 bots、groups、chief_id；`activeChatId` 一旦从 `bots` 中解析出 `home_chat_id` 即触发历史加载。
+   - **移除常驻全量轮询**：runs 列表仅在用户打开 `@` 任务提及弹窗时通过 `api.runs(signal, 200)` 拉取；消息中的 `#N` 事项编号维护本地缓存 + 已请求集合（`requestedItemNumsRef`），按缺失的 number 调 `api.itemsByIds` 批量补拉；深链 `?item=<n>` 只按编号拉单条详情。
+   - **SSE 重连**：`lib/sse.ts` 引入指数退避 + ±20% 抖动（3s 起步，翻倍至封顶 30s，连接稳定或收到消息后重置）；`use-chat-stream.ts` 区分「首次 live」与「断线后重连 live」，首次不额外拉历史，重连时 2s 防抖合并 `refreshHistory`。
+2. **凭据页 `/credentials`**：全部筛选（`status`、`status_class`、`q` 200ms 防抖）和翻页（`PAGE_SIZE = 100`，`page`/`offset`）交给服务端，轮询间隔 15s；翻页/筛选期间用 `lastDataRef` 保留上一页数据避免骨架屏闪烁；徽标计数优先使用后端 `counts`/`class_counts`（不再用当前页 `items` 重算）；删除最后一条且非首页时自动回退一页。
+3. **设置页 `/settings`**：`settings` 主体仅进入/保存后拉（30s 低频兜底）；`proxyPool`、`llmProfiles`、`systemSandbox`、`systemQueue` 等附属请求通过 `scope = tabMatches ? 'key' : null` 仅在对应 tab 激活时挂载与轮询。
+4. **其它页面**：首页将重复的 loot 查询合并并放宽轮询至 15–20s；`/runs` 轮询 8s（有 running 时 5s）；`/usage` 中用于标签映射的 runs 列表不再随 usage 每 30s 刷新；`/findings`、`/assets`、`/traffic` 轮询放宽到 15s。
+
+### 12.4 实测数据与排障提示
+
+- 优化后服务器回环（`curl --compressed`）实测：`/api/runs` 79ms（gzip 后 77KB）；`/api/bots` 6ms；`/api/chat/bootstrap` 14ms；`/api/credentials?limit=100` 22ms（47KB）；`/api/credentials?limit=100&status_class=live_callable` 10ms（31KB）；`/api/credentials` 明文搜索 `q=sk-` 约 105ms（仍是对 4098 行做一次解密流扫描的正常量级）。
+- 若怀疑前端加载慢，先区分「源站慢 / Caddy 或 Cloudflare 链路 RTT / 首屏 N+1 请求」：直接到 red142 上用 `curl --compressed -w '%{time_total} %{size_download}' http://127.0.0.1:18787/...`（带 Bearer token）量回环耗时；若本机 <30ms 而浏览器慢，检查公网 RTT 与是否触发了全量无 `limit` 的 `/api/credentials`。
+- 不要给 `/api/credentials` 默认改回全量；如果脚本类工具确实需要遍历全库，使用显式分页循环（`limit<=1000&offset=N`）拉取，避免一次性 3.65MB 大响应。
+
+---
+
+## 13. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
 
