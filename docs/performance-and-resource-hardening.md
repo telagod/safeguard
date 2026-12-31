@@ -12,6 +12,7 @@
 | Batch 1+2 模型与运行时深度优化 | `e12fffa6` | `max_tokens` 省略、重试收敛与 `Retry-After`、Provider 连接池复用、Anthropic 缓存断点、inotify 并发桥接、DeepLoop 退避休眠、超时免毁容器、审计批量入库与轮转修复 |
 | 构建缓存与快速部署 | `8a80dd8a` / `30ee990e` | Dockerfile BuildKit Go 缓存挂载、容器日志轮转与内存限额、`Dockerfile.next.prebuilt` + `scripts/deploy-red142.sh` |
 | 桥接并发原子认领与 API/前端性能减负 | `635b180c` / `f3992bf9` / `f334be1c` | 目录桥接 `os.Rename` 原子认领防重放；`/api/runs` 简报批量查询与账本摘要缓存；凭据服务端分页与明文检索分页；Bot/群批量统计；`/api/chat/bootstrap`；JSON gzip 中间件；前端按 tab/按需拉取与 SSE 退避 |
+| 凭据深度分类 v2 与折叠显示 | `7a7e4331` / `c88956ba` | 16 类 `status_class` 分 3 组 + `category`/`identity_hint`；修正 `model_callable` 污染与合规拦截分类；本地版本化回填；`group`/`category`/`http_status` 筛选与 `group_counts`；分组折叠紧凑卡 UI |
 
 ---
 
@@ -301,7 +302,17 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 
 - **强制出口代理**：所有宿主侧外部 HTTP（凭据判活、Bot 搜索/Shodan/FOFA、CVE 情报、`orch-platform` HTTP 桥接、`llmcfg` 模型默认请求）统一走 `platform-egress` 沙箱代理。`proxyhttp` 的自定义 `DialContext` 只允许拨向代理地址；`platform-egress` 开启 `SAFEGUARD_REQUIRE_upstream=1`（无上游代理池可用时 fail-closed 返回 503，绝不直连宿主机网络），并加载 352 条国内合规封禁规则（`.cn`/政府/国内云与金融品牌等优先于 AllowPublicEgress 拒绝）。
 - **Google Key 分类**：`AQ.` 与 `AIza`（含 `AIzaSy`）**一律为 Google AI Studio**（`provider=aistudio`, `kind=gemini`），只打 `generativelanguage.googleapis.com/v1beta`，绝不自动降级/回退到 Vertex（绑定 GCP 项目号不改变其 AI Studio 属性）。AI Studio `/models` 返回 HTTP 400 `location is not supported` 或 429 均判为 `LivenessLimited`（Key 有效但出口区域受限/限流）而非失效；临时 `unreachable`/`unverified` 不进 10 分钟判活缓存。
-- **细分状态与分页**：`v2_credentials` 新增 `status_class` 与 `http_status` 列，保留原 `status` 粗分类兼容。前端展示「细分状态 + HTTP 码」彩色徽标与带计数的筛选胶囊；列表 API 从最初的无上限（导致 4098 条全量解密返回 3.65MB）演进为**服务端分页（默认 limit=200）**，兼顾速度、全库徽标计数与明文凭据一键复制。凭据分类的下一轮深化（凭证子类型、可调用性独立维度、失效原因细分、折叠展示）见后续凭据治理专项设计。
+- **细分状态与分页**：`v2_credentials` 新增 `status_class` 与 `http_status` 列，保留原 `status` 粗分类兼容。列表 API 从最初的无上限（导致 4098 条全量解密返回 3.65MB）演进为**服务端分页（默认 limit=200）**，兼顾速度、全库徽标计数与明文凭据一键复制。
+- **深度分类 v2 与折叠显示（`7a7e4331` + `c88956ba`，已上线）**：
+  - **16 类 `status_class` 分为 3 组**（`available` 可用与受限：`live_callable`/`live`/`region_blocked`/`rate_limited`/`quota_limited`/`permission_403`；`pending` 待判活与通道异常：`unverified`/`network_error`/`proxy_blocked`/`server_error`；`dead` 失效与不可判活：`revoked`/`oauth_revoked`/`billing_depleted`/`malformed_secret`/`incomplete_pair`/`unsupported_verifier`）。`ClassifyByFields` 按「通道/合规/5xx → 残缺形态 → 明确语义（location/Maps-only/服务未启用等）→ 计费/配额/限流 → revoked 证据 → HTTP 码语义 → 正向证据」的确定性优先序裁决，修掉 AI Studio 403 `Maps-only` 被误落 `permission_403`、`region_blocked`/限流与配额混淆、OAuth 吊销混入 revoked 等失真。
+  - **正交身份维度**：新增 `category`（`llm_key`/`cloud_iam`/`oauth_identity`/`dev_platform`/`app_saas`/`other`）与 `identity_hint`（GCP SA 为 `client_email · project_id`，普通 key 为尾 6 位指纹，**绝不含私钥/完整密钥体**）；入库 `Ingest` 统一经 `NormalizeCredentialIdentity`（`verifier.ClassifySecret`）把占位 `credential` 归一化，`AQ.`/`AIza` 强制归 `aistudio/gemini`。
+  - **修复 `model_callable` 污染**：`ProbeValue` 在 `ApplyQualificationMetadata` 前保存内置验证器原始 `model_callable`（后者此前用资格评估结果覆盖，导致 524 条已吊销 + 1118 条未验证凭据被误标 true），只有 `status_class == live_callable` 才持久化 true。
+  - **合规拦截显式分类**：`ProbeValue` 命中合规封禁时改走 `SetCredentialClassAndStatus(..., ClassProxyBlocked, ...)`。
+  - **一次性本地回填**：`credvault.RunTaxonomyBackfillIfNeeded` 以 `v2_settings.credential_taxonomy_version` 做版本闸门，启动 20s 后后台执行、纯本地重算（不做任何网络判活，不触碰外呼出口规则），线上实测 4369 行 8.5s 完成；误标 `model_callable` 从 1873 清零到 4（仅真实模型可调 key）。
+  - **API**：`GET /api/credentials` 新增 `group`、`category`、`http_status` 筛选参数，响应新增 `group_counts` 与 `category_counts`（10s 缓存），`q` 同时匹配 `identity_hint`。
+  - **前端折叠显示**：`/credentials` 改为「大类 Tab（模型 Key/云与 IAM/OAuth/开发者平台/应用平台）+ HTTP 状态码胶囊 + 三大分组折叠块（可用与受限、待判活默认展开；失效与不可判活默认收起且不请求列表，仅显示 `group_counts\) + 单行紧凑折叠卡（状态徽标 + provider + 身份摘要 + 单行明文 secret + 一键复制 + 判活 + 展开）+ 就地展开完整明文/JSON 格式化切换/判活详情/来源/关联 Run；支持分组视图与平铺列表切换（localStorage 记忆）和全部展开/收起」。
+  - **线上回填后分布**：available 293（`live` 240、`live_callable` 4、`permission_403` 41、`rate_limited` 4、`quota_limited` 4、`billing_depleted` 2）、pending 47、dead 4029（`revoked` 2010、`unsupported_verifier` 1383、`oauth_revoked` 430、`malformed_secret` 171、`incomplete_pair` 33）。
+  - **测试**：`next/store/credential_status_test.go` 覆盖 20 条分类用例、16 类分组全覆盖不重不漏、身份摘要不泄露私钥、类别映射与分组计数。
 
 ---
 
