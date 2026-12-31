@@ -117,7 +117,7 @@ remote "cd '$REMOTE_DIR' && nohup sh -c '
 
 echo "Waiting for remote build (log: $LOG_FILE)..."
 for i in $(seq 1 90); do
-  sleep 10
+  sleep 3
   RC_LINE="$(remote "grep '^rc=' $LOG_FILE 2>/dev/null | tail -1" || true)"
   if [ -n "$RC_LINE" ]; then
     echo "Remote build finished: $RC_LINE"
@@ -136,7 +136,7 @@ done
 
 echo "=== [4/4] Health check ==="
 for j in $(seq 1 24); do
-  sleep 5
+  sleep 3
   HEALTH="$(remote "curl -s -m 5 http://127.0.0.1:18787/api/health" || true)"
   if echo "$HEALTH" | grep -q '"ok":true'; then
     echo "Healthy: $HEALTH" | head -c 600
