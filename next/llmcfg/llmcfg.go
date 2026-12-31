@@ -266,9 +266,27 @@ type chainProvider struct {
 	globalRules  []llmpool.Rule
 	pinnedID     int64
 	chainIDs     []int64
+	// dynamicPinned optionally overrides pinnedID/chainIDs on every resolution
+	// (e.g. runs that follow the platform default channel live rather than the
+	// snapshot pinned when execute() started).
+	dynamicPinned func() (int64, []int64)
+}
+
+// WithDynamicPinned sets a live resolver for the run's pinned profile and explicit
+// chain so changing the platform default (or DB model_config_id) takes effect on
+// the very next LLM request of an already-running worker without restarting it.
+func WithDynamicPinned(p llm.Provider, fn func() (int64, []int64)) llm.Provider {
+	if cp, ok := p.(*chainProvider); ok {
+		cp.dynamicPinned = fn
+	}
+	return p
 }
 
 func (p *chainProvider) resolveMembers(ctx context.Context) ([]*llmpool.Member, error) {
+	pinnedID, chainIDs := p.pinnedID, p.chainIDs
+	if p.dynamicPinned != nil {
+		pinnedID, chainIDs = p.dynamicPinned()
+	}
 	all, err := p.store.ListAll(ctx)
 	if err != nil {
 		return nil, err
@@ -290,14 +308,14 @@ func (p *chainProvider) resolveMembers(ctx context.Context) ([]*llmpool.Member, 
 		picked = append(picked, c)
 		_ = active
 	}
-	if len(p.chainIDs) > 0 {
-		for _, id := range p.chainIDs {
+	if len(chainIDs) > 0 {
+		for _, id := range chainIDs {
 			if c, ok := byID[id]; ok {
 				add(c, len(picked) == 0)
 			}
 		}
-	} else if p.pinnedID > 0 {
-		if c, ok := byID[p.pinnedID]; ok {
+	} else if pinnedID > 0 {
+		if c, ok := byID[pinnedID]; ok {
 			add(c, true)
 		}
 		if p.bindFallback && p.poolEnabled {
@@ -338,7 +356,7 @@ func (p *chainProvider) resolveMembers(ctx context.Context) ([]*llmpool.Member, 
 			continue
 		}
 		rank := c.Priority
-		if i == 0 && len(p.chainIDs) == 0 && p.pinnedID == 0 && c.IsDefault {
+		if i == 0 && len(chainIDs) == 0 && pinnedID == 0 && c.IsDefault {
 			rank = llmpool.RankActive
 		}
 		m := &llmpool.Member{

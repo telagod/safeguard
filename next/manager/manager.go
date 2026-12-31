@@ -1341,6 +1341,21 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		rp := m.retryPolicy()
 		provider = llmcfg.BuildForRun(m.guard, llmcfg.ResolverAdapter{M: m.models}, m.usageSink, m.health,
 			st.LLMPool.Enabled, st.LLMPool.BindFallback, llmcfg.GlobalRulesFromPolicy(rp), r.ModelConfigID, r.ProfileIDs)
+		// Runs without an explicit profile_ids chain follow the platform's live
+		// model binding (v2_runs.model_config_id, or 0 = active default) on every
+		// LLM request rather than the snapshot pinned at execute() start.
+		if len(r.ProfileIDs) == 0 || (len(r.ProfileIDs) == 1 && r.ProfileIDs[0] == 0) {
+			rid := r.ID
+			provider = llmcfg.WithDynamicPinned(provider, func() (int64, []int64) {
+				fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				fresh, ferr := m.store.GetRun(fctx, rid)
+				if ferr != nil || fresh == nil {
+					return 0, nil
+				}
+				return fresh.ModelConfigID, nil
+			})
+		}
 	}
 	if err != nil {
 		m.failRun(r, "llm_init_failed: "+err.Error())
