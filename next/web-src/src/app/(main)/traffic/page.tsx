@@ -42,7 +42,7 @@ export default function TrafficPage() {
   const snap = useSnapshot(
     `traffic:list:${q}`,
     (signal) => api.traffic({ q, limit: 200 }, signal),
-    8_000,
+    15_000,
   );
   const items = snap.value?.items ?? [];
 

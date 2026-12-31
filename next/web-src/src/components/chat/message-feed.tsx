@@ -39,7 +39,7 @@ function parseToolCalls(raw: unknown): ChatToolCall[] {
   return out;
 }
 
-function extractItemNumbers(text: string): number[] {
+export function extractItemNumbers(text: string): number[] {
   const nums = new Set<number>();
   for (const m of text.matchAll(/(?:Item|事项|审批卡|审批)\s*#(\d{1,5})/gi)) {
     if (m[1]) nums.add(Number(m[1]));

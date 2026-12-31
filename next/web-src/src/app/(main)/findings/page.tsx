@@ -246,7 +246,7 @@ export default function FindingsPage() {
         },
         signal,
       ),
-    8_000,
+    15_000,
   );
 
   const items = lootSnap.value?.items ?? [];

@@ -179,14 +179,14 @@ export default function RunsPage() {
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
-  const runsSnap = useSnapshot("runs:list", (signal) => api.runs(signal), 5_000);
+  const runsSnap = useSnapshot("runs:list", (signal) => api.runs(signal, 200), 8_000);
   const metaSnap = useSnapshot(
     "runs:meta",
     async (signal) => {
       const [profilesRes, settingsRes, botsRes] = await Promise.all([
         api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
         api.settings(signal).catch(() => undefined),
-        api.bots(signal).catch(() => ({ items: [] as BotInfo[], chief_id: "" })),
+        api.bots(signal, { lite: true }).catch(() => ({ items: [] as BotInfo[], chief_id: "" })),
       ]);
       return {
         profiles: profilesRes.profiles ?? profilesRes.items ?? [],

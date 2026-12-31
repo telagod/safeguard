@@ -72,14 +72,21 @@ export class SSEParser {
   }
 }
 
+const BASE_RETRY_MS = 3000;
+const MAX_RETRY_MS = 30000;
+const STABLE_CONNECTION_MS = 30000;
+
 export class SSEStream extends EventTarget {
   onopen: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   private controller = new AbortController();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private stableTimer: ReturnType<typeof setTimeout> | undefined;
   private lastEventID: string;
-  private retryDelay = 3000;
+  private serverRetryMs: number | null = null;
+  private attempt = 0;
+  private openedAt: number | null = null;
 
   constructor(
     private url: string,
@@ -94,6 +101,20 @@ export class SSEStream extends EventTarget {
   close(): void {
     this.controller.abort();
     clearTimeout(this.timer);
+    clearTimeout(this.stableTimer);
+  }
+
+  private resetBackoff(): void {
+    this.attempt = 0;
+  }
+
+  private nextRetryDelay(): number {
+    const base = this.serverRetryMs ?? BASE_RETRY_MS;
+    const expDelay = Math.min(MAX_RETRY_MS, base * 2 ** this.attempt);
+    this.attempt = Math.min(this.attempt + 1, 10);
+    // ±20% jitter avoids reconnect storms across tabs, capped at 30s.
+    const jittered = Math.round(expDelay * (0.8 + Math.random() * 0.4));
+    return Math.min(MAX_RETRY_MS, Math.max(100, jittered));
   }
 
   private event(event: Event): void {
@@ -132,15 +153,23 @@ export class SSEStream extends EventTarget {
         await response.body?.cancel();
         throw new Error("SSE connection failed");
       }
+      this.openedAt = Date.now();
+      clearTimeout(this.stableTimer);
+      this.stableTimer = setTimeout(() => {
+        if (!this.controller.signal.aborted) this.resetBackoff();
+      }, STABLE_CONNECTION_MS);
       this.event(new Event("open"));
       const parser = new SSEParser(
         this.lastEventID,
-        (event) => this.event(event),
+        (event) => {
+          this.resetBackoff();
+          this.event(event);
+        },
         (id) => {
           this.lastEventID = id;
         },
         (delay) => {
-          this.retryDelay = delay;
+          this.serverRetryMs = delay;
         },
       );
       const decoder = new TextDecoder();
@@ -153,13 +182,21 @@ export class SSEStream extends EventTarget {
     } catch {
       // Network loss and malformed responses retry; close/401 abort permanently.
     } finally {
+      clearTimeout(this.stableTimer);
+      this.stableTimer = undefined;
+      if (this.openedAt !== null && Date.now() - this.openedAt >= STABLE_CONNECTION_MS) {
+        this.resetBackoff();
+      }
+      this.openedAt = null;
       await reader?.cancel().catch(() => {
         // An already-failed reader may reject cancellation too.
       });
       reader?.releaseLock();
       if (!this.controller.signal.aborted) {
         this.event(new Event("error"));
-        if (!this.controller.signal.aborted) this.timer = setTimeout(() => void this.connect(), this.retryDelay);
+        if (!this.controller.signal.aborted) {
+          this.timer = setTimeout(() => void this.connect(), this.nextRetryDelay());
+        }
       }
     }
   }

@@ -50,12 +50,11 @@ export default function UsagePage() {
   const snap = useSnapshot(
     `usage:${days}`,
     async (signal) => {
-      const [summary, byProfile, byRun, recent, runsRes] = await Promise.all([
+      const [summary, byProfile, byRun, recent] = await Promise.all([
         api.usageSummary(days, signal),
         api.usageByProfile(days, signal),
         api.usageByRun(days, signal),
         api.usageRecent(100, signal),
-        api.runs(signal).catch(() => ({ items: [] })),
       ]);
       return {
         totals: summary.totals,
@@ -63,18 +62,23 @@ export default function UsagePage() {
         byProfile: byProfile.items ?? [],
         byRun: byRun.items ?? [],
         recent: recent.items ?? [],
-        runs: runsRes.items ?? [],
       };
     },
     30_000,
+  );
+  // Load run metadata once (no 30s polling or focus refetch) just to resolve run IDs to labels.
+  const runsSnap = useSnapshot(
+    "usage:runs",
+    (signal) => api.runs(signal, 200).catch(() => ({ items: [] })),
+    0,
   );
 
   const data = snap.value;
   const totals = data?.totals;
 
   const runMap = React.useMemo(() => {
-    return new Map((data?.runs ?? []).map((r) => [r.id, r]));
-  }, [data?.runs]);
+    return new Map((runsSnap.value?.items ?? []).map((r) => [r.id, r]));
+  }, [runsSnap.value?.items]);
 
   const cacheHitRate = React.useMemo(() => {
     if (!totals) return 0;
@@ -124,7 +128,15 @@ export default function UsagePage() {
                 </button>
               ))}
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={() => void snap.refresh(true)}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void snap.refresh(true);
+                void runsSnap.refresh(true);
+              }}
+            >
               <RefreshCwIcon className={snap.refreshing ? "animate-spin" : undefined} />
               {t("Refresh")}
             </Button>

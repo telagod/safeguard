@@ -1153,6 +1153,23 @@ export interface CredentialItem {
   updated_at: string;
 }
 
+export interface CredentialsQuery {
+  status?: string;
+  statusClass?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CredentialsResponse {
+  items: CredentialItem[];
+  total?: number;
+  counts?: Record<string, number>;
+  class_counts?: Record<string, number>;
+  limit?: number;
+  offset?: number;
+}
+
 export interface CreateCredentialInput {
   secret: string;
   provider?: string;

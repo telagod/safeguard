@@ -28,6 +28,8 @@ import type {
   CreateRunInput,
   CreateRunResult,
   CredentialItem,
+  CredentialsQuery,
+  CredentialsResponse,
   DefaultsSettings,
   EgressRule,
   EgressSettings,
@@ -202,7 +204,7 @@ export const api = {
   saveRetryPolicy: (p: RetryPolicy) => post<RetryPolicy>("/llm/retry-policy", p),
 
   // --- runs ---
-  runs: (signal?: AbortSignal) => get<{ items: RunCard[] }>("/runs", signal),
+  runs: (signal?: AbortSignal, limit?: number) => get<{ items: RunCard[] }>(`/runs${qs({ limit })}`, signal),
   runStats: (signal?: AbortSignal) => get<RunStats>("/runs/stats", signal),
   createRun: (input: CreateRunInput) => post<CreateRunResult>("/runs", input),
   run: (id: string, signal?: AbortSignal) =>
@@ -244,8 +246,20 @@ export const api = {
     get<RunFileContent>(`/runs/${encodeURIComponent(id)}/files/content${qs({ path })}`, signal),
 
   // --- credentials ---
-  credentials: (signal?: AbortSignal) =>
-    get<{ items: CredentialItem[]; total?: number; counts?: Record<string, number>; class_counts?: Record<string, number> }>("/credentials", signal),
+  credentials: (params: CredentialsQuery | AbortSignal = {}, maybeSignal?: AbortSignal) => {
+    const query: CredentialsQuery = params instanceof AbortSignal ? {} : params;
+    const signal: AbortSignal | undefined = params instanceof AbortSignal ? params : maybeSignal;
+    return get<CredentialsResponse>(
+      `/credentials${qs({
+        status: query.status && query.status !== "all" ? query.status : undefined,
+        status_class: query.statusClass && query.statusClass !== "all" ? query.statusClass : undefined,
+        q: query.q || undefined,
+        limit: query.limit,
+        offset: query.offset,
+      })}`,
+      signal,
+    );
+  },
   createCredential: (body: CreateCredentialInput) => post<{ item: CredentialItem }>("/credentials", body),
   probeCredential: (id: number) => post<{ item: CredentialItem }>(`/credentials/${id}/probe`),
   deleteCredential: (id: number) => del<{ ok: boolean }>(`/credentials/${id}`),
@@ -384,7 +398,10 @@ export const api = {
     get<ActivityResponse>(`/activity${qs(params ?? {})}`, signal),
 
   // --- bots ---
-  bots: (signal?: AbortSignal) => get<{ items: BotInfo[]; chief_id: string }>("/bots", signal),
+  bots: (signal?: AbortSignal, opts?: { lite?: boolean }) =>
+    get<{ items: BotInfo[]; chief_id: string }>(`/bots${qs({ lite: opts?.lite ? 1 : undefined })}`, signal),
+  chatBootstrap: (signal?: AbortSignal) =>
+    get<{ bots: BotInfo[]; groups: GroupChatView[]; chief_id: string }>("/chat/bootstrap", signal),
   botTemplates: (signal?: AbortSignal) => get<{ items: BotTemplate[] }>("/bots/templates", signal),
   createBot: (input: CreateBotInput) => post<BotInfo>("/bots", input),
   botDetail: (ref: string, signal?: AbortSignal) =>
@@ -471,6 +488,8 @@ export const api = {
   resetChat: (id: string) => post<ChatInfo>(`/chats/${encodeURIComponent(id)}/reset`),
   items: (status = "open", botId?: string, signal?: AbortSignal) =>
     get<{ items: AgentItem[] }>(`/items${qs({ status, bot_id: botId })}`, signal),
+  itemsByIds: (ids: number[], signal?: AbortSignal) =>
+    get<{ items: AgentItem[] }>(`/items${qs({ ids: ids.join(",") })}`, signal),
   createItem: (input: {
     title: string;
     done_means?: string;

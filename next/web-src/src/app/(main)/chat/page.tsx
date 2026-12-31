@@ -26,7 +26,7 @@ import { ChatSidebarPanel } from "@/components/chat/chat-sidebar";
 import { CreateBotDialog } from "@/components/chat/create-bot-dialog";
 import { GroupChatDialog } from "@/components/chat/create-group-dialog";
 import { ItemDetailDialog } from "@/components/chat/item-detail-dialog";
-import { MessageFeed } from "@/components/chat/message-feed";
+import { extractItemNumbers, MessageFeed } from "@/components/chat/message-feed";
 import { useChatStream } from "@/components/chat/use-chat-stream";
 import { LocaleSwitcher, ThemeToggleButton } from "@/components/shell/theme-controls";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -46,7 +46,7 @@ import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { AgentItem, AttachmentRef, BotInfo, GroupChatView, LLMProfile, RunCard } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -96,23 +96,49 @@ export default function ChatPage() {
   const [mentionIdx, setMentionIdx] = React.useState(0);
   const [taskFilter, setTaskFilter] = React.useState("");
 
-  const botsSnap = useSnapshot("chat:bots", (signal) => api.bots(signal), 12_000);
-  const groupsSnap = useSnapshot("chat:groups", (signal) => api.groups(signal), 15_000);
-  const runsSnap = useSnapshot("chat:runs", (signal) => api.runs(signal), 15_000);
-  const itemsSnap = useSnapshot("chat:allItems", (signal) => api.items("", undefined, signal), 20_000);
+  const bootstrapFallbackRef = React.useRef(false);
+  const bootstrapSnap = useSnapshot(
+    "chat:bootstrap",
+    async (signal) => {
+      if (!bootstrapFallbackRef.current) {
+        try {
+          return await api.chatBootstrap(signal);
+        } catch (err) {
+          if (signal.aborted) throw err;
+          if (!(err instanceof ApiError) || err.status !== 404) throw err;
+          bootstrapFallbackRef.current = true;
+        }
+      }
+      const [botsRes, groupsRes] = await Promise.all([
+        api.bots(signal, { lite: true }),
+        api.groups(signal).catch(() => ({ items: [] as GroupChatView[] })),
+      ]);
+      return {
+        bots: botsRes.items ?? [],
+        groups: groupsRes.items ?? [],
+        chief_id: botsRes.chief_id ?? "",
+      };
+    },
+    30_000,
+  );
+  // Only fetch runs when the @ mention popup is open; never poll full runs in background.
+  const runsSnap = useSnapshot(mention ? "chat:runs" : null, (signal) => api.runs(signal, 200), 0);
   const profilesSnap = useSnapshot(
     "chat:profiles",
     async (signal) => {
       const res = await api.llmProfiles(signal).catch(() => ({ profiles: [] as LLMProfile[], items: [] }));
       return res.profiles;
     },
-    60_000,
+    0,
   );
 
-  const bots = botsSnap.value?.items ?? [];
-  const groups = groupsSnap.value?.items ?? [];
+  const [itemsCache, setItemsCache] = React.useState<Map<number, AgentItem>>(() => new Map());
+  const requestedItemNumsRef = React.useRef<Set<number>>(new Set());
+
+  const bots = bootstrapSnap.value?.bots ?? [];
+  const groups = bootstrapSnap.value?.groups ?? [];
   const runs = runsSnap.value?.items ?? [];
-  const chiefId = botsSnap.value?.chief_id ?? "";
+  const chiefId = bootstrapSnap.value?.chief_id ?? "";
 
   const activeKind: "bot" | "group" = queryGroupId ? "group" : "bot";
 
@@ -134,21 +160,44 @@ export default function ChatPage() {
   const activeChatId = activeKind === "group" ? (selectedGroup?.id ?? null) : botHomeChatId || null;
 
   const stream = useChatStream(activeChatId, {
-    onItemUpdated: () => {
-      void botsSnap.refresh(true);
-      void groupsSnap.refresh(true);
+    onItemUpdated: (updated) => {
+      void bootstrapSnap.refresh(true);
+      setItemsCache((prev) => {
+        const next = new Map(prev);
+        next.set(updated.number, updated);
+        return next;
+      });
+      requestedItemNumsRef.current.add(updated.number);
     },
     onBotMessage: () => {
-      void botsSnap.refresh(true);
-      if (activeKind === "group") void groupsSnap.refresh(true);
+      void bootstrapSnap.refresh(true);
       setDetailRefreshNonce((n) => n + 1);
     },
   });
 
-  // After SSE connects, reload history once to catch anything persisted between initial GET and subscription.
+  // Skip initial SSE open (mount already calls loadHistory); only refresh on reconnect after a drop, debounced 2s.
+  const streamWasLiveRef = React.useRef(false);
+  const streamDisconnectedRef = React.useRef(false);
+  const reconnectChatRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!activeChatId || stream.streamState !== "live") return;
-    const tmr = setTimeout(() => void stream.refreshHistory(), 600);
+    if (reconnectChatRef.current !== activeChatId) {
+      reconnectChatRef.current = activeChatId;
+      streamWasLiveRef.current = false;
+      streamDisconnectedRef.current = false;
+    }
+    if (!activeChatId) return;
+    if (stream.streamState === "reconnecting") {
+      if (streamWasLiveRef.current) streamDisconnectedRef.current = true;
+      return;
+    }
+    if (stream.streamState !== "live") return;
+    if (!streamWasLiveRef.current) {
+      streamWasLiveRef.current = true;
+      return;
+    }
+    if (!streamDisconnectedRef.current) return;
+    streamDisconnectedRef.current = false;
+    const tmr = setTimeout(() => void stream.refreshHistory(), 2_000);
     return () => clearTimeout(tmr);
   }, [activeChatId, stream.streamState, stream.refreshHistory]);
 
@@ -161,22 +210,64 @@ export default function ChatPage() {
     return set;
   }, [stream.activeDrafts, selectedBot]);
 
-  const deepLinkedItem = React.useMemo(() => {
-    if (!queryItem) return null;
-    return (itemsSnap.value?.items ?? []).find((it) => it.id === queryItem || String(it.number) === queryItem) ?? null;
-  }, [queryItem, itemsSnap.value]);
+  // Fetch only the single deep-linked item (?item=<n>) instead of loading all items.
   React.useEffect(() => {
-    if (deepLinkedItem) {
-      setSelectedItem(deepLinkedItem);
-      setItemDialogOpen(true);
-    }
-  }, [deepLinkedItem]);
+    if (!queryItem) return;
+    const ac = new AbortController();
+    void api
+      .item(queryItem, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted || !res.item) return;
+        setItemsCache((prev) => {
+          const next = new Map(prev);
+          next.set(res.item.number, res.item);
+          return next;
+        });
+        requestedItemNumsRef.current.add(res.item.number);
+        setSelectedItem(res.item);
+        setItemDialogOpen(true);
+      })
+      .catch(() => {
+        // Ignore missing or inaccessible deep-linked items.
+      });
+    return () => ac.abort();
+  }, [queryItem]);
 
-  const itemsByNumber = React.useMemo(() => {
-    const map = new Map<number, AgentItem>();
-    for (const it of itemsSnap.value?.items ?? []) map.set(it.number, it);
-    return map;
-  }, [itemsSnap.value]);
+  // Batch-fetch only item numbers actually referenced in loaded messages (deduped and cached).
+  React.useEffect(() => {
+    const missing = new Set<number>();
+    for (const msg of stream.messages) {
+      if (msg.author === "operator" || msg.role === "user") continue;
+      for (const num of extractItemNumbers(msg.text)) {
+        if (!requestedItemNumsRef.current.has(num)) {
+          missing.add(num);
+        }
+      }
+    }
+    if (missing.size === 0) return;
+    const ids = [...missing];
+    for (const id of ids) requestedItemNumsRef.current.add(id);
+    let cancelled = false;
+    void api
+      .itemsByIds(ids)
+      .then((res) => {
+        if (cancelled || !res.items?.length) return;
+        setItemsCache((prev) => {
+          const next = new Map(prev);
+          for (const it of res.items) next.set(it.number, it);
+          return next;
+        });
+      })
+      .catch(() => {
+        // Allow retry on future message changes if the batch request failed.
+        for (const id of ids) requestedItemNumsRef.current.delete(id);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stream.messages]);
+
+  const itemsByNumber = itemsCache;
 
   const popupRuns = React.useMemo(() => {
     if (!mention) return [];
@@ -240,7 +331,7 @@ export default function ChatPage() {
     setSwitchingModel(true);
     try {
       await api.updateBot(bot.id, { model_profile_id: profileId });
-      await botsSnap.refresh(true);
+      await bootstrapSnap.refresh(true);
       toast.success(
         t("模型已切换为 {model}", {
           model: profileId > 0 ? botModelLabel(profileId, profilesSnap.value ?? []) : t("自动选模型"),
@@ -258,7 +349,7 @@ export default function ChatPage() {
     setTogglingEnabled(true);
     try {
       await api.updateBot(selectedBot.id, { enabled: checked });
-      await botsSnap.refresh(true);
+      await bootstrapSnap.refresh(true);
       setDetailRefreshNonce((n) => n + 1);
     } catch (err) {
       toast.error((err as Error).message);
@@ -271,7 +362,7 @@ export default function ChatPage() {
     if (!activeChatId || activeKind === "group") return;
     try {
       await api.resetChat(activeChatId);
-      await botsSnap.refresh(true);
+      await bootstrapSnap.refresh(true);
       toast.success(t("已开启新的对话分段"));
     } catch (err) {
       toast.error((err as Error).message);
@@ -320,9 +411,9 @@ export default function ChatPage() {
           run_ids: runIds,
           attachments: atts,
         });
-        setTimeout(() => void groupsSnap.refresh(true), 1500);
+        setTimeout(() => void bootstrapSnap.refresh(true), 1500);
       }
-      void botsSnap.refresh(true);
+      void bootstrapSnap.refresh(true);
       // Fallback safety: if SSE did not deliver echo within 8s, pull history from server.
       setTimeout(() => {
         void stream.refreshHistory();
@@ -896,7 +987,7 @@ export default function ChatPage() {
                     onClick={async () => {
                       try {
                         await api.removeGroupMember(selectedGroup.id, m.id);
-                        await groupsSnap.refresh(true);
+                        await bootstrapSnap.refresh(true);
                         toast.success(t("已移出群聊"));
                       } catch (err) {
                         toast.error((err as Error).message);
@@ -929,11 +1020,11 @@ export default function ChatPage() {
         profiles={modelProfiles}
         refreshNonce={detailRefreshNonce}
         onBotUpdated={() => {
-          void botsSnap.refresh(true);
+          void bootstrapSnap.refresh(true);
         }}
         onBotDeleted={(deletedId) => {
           if (selectedBot?.id === deletedId) setQueryBotId(chiefId || "");
-          void botsSnap.refresh(true);
+          void bootstrapSnap.refresh(true);
         }}
       />
 
@@ -943,7 +1034,7 @@ export default function ChatPage() {
         existingBots={bots}
         profiles={modelProfiles}
         onCreated={(created) => {
-          void botsSnap.refresh(true);
+          void bootstrapSnap.refresh(true);
           setQueryGroupId("");
           setQueryBotId(created.id);
         }}
@@ -956,7 +1047,7 @@ export default function ChatPage() {
         existingGroups={groups}
         initialAddToGroupId={groupDialogAddTarget}
         onDone={async (groupId) => {
-          await groupsSnap.refresh(true);
+          await bootstrapSnap.refresh(true);
           setQueryBotId("");
           setQueryGroupId(groupId);
         }}
@@ -970,8 +1061,28 @@ export default function ChatPage() {
           setItemDialogOpen(open);
           if (!open) setSelectedItem(null);
         }}
-        onItemChanged={() => {
-          void itemsSnap.refresh(true);
+        onItemChanged={(updated) => {
+          if (updated) {
+            setSelectedItem(updated);
+            setItemsCache((prev) => {
+              const next = new Map(prev);
+              next.set(updated.number, updated);
+              return next;
+            });
+            requestedItemNumsRef.current.add(updated.number);
+          } else if (selectedItem) {
+            const num = selectedItem.number;
+            void api
+              .item(String(num))
+              .then((res) => {
+                setItemsCache((prev) => {
+                  const next = new Map(prev);
+                  next.set(res.item.number, res.item);
+                  return next;
+                });
+              })
+              .catch(() => undefined);
+          }
         }}
       />
     </div>

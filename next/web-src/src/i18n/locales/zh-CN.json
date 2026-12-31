@@ -1492,5 +1492,6 @@
   "Save storage policy": "保存存储策略",
   "Clean large temporary files now?": "确定立即清理大体积临时文件？",
   "Only removes large files such as APKs and source repositories from non-running tasks. Credentials, findings, reports, and sessions are never touched.": "只清理未运行任务的 APK/源码仓等大文件，绝不碰凭据、战果、报告与会话。",
-  "Confirm cleanup": "确认清理"
+  "Confirm cleanup": "确认清理",
+  "Showing {from}–{to} of {total}": "第 {from}–{to} 条 / 共 {total} 条"
 }

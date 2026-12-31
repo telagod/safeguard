@@ -55,7 +55,7 @@ export default function AssetsPage() {
   const snap = useSnapshot(
     `assets:list:${typeFilter}:${q}`,
     (signal) => api.assets({ type: typeFilter === "all" ? "" : typeFilter, q, limit: 300 }, signal),
-    10_000,
+    15_000,
   );
 
   const items = snap.value?.items ?? [];
