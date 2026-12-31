@@ -1115,7 +1115,23 @@ export interface HttpRecord {
 
 export type CredentialStatus = "live" | "invalid" | "unverified" | "error";
 
+export type CredentialStatusClass =
+  | "live_callable"
+  | "live"
+  | "quota_limited"
+  | "rate_limited"
+  | "billing_depleted"
+  | "permission_403"
+  | "region_blocked"
+  | "revoked"
+  | "unverified"
+  | "network_error"
+  | "proxy_blocked"
+  | "server_error";
+
 export interface CredentialItem {
+  status_class?: string;
+  http_status?: number;
   id: number;
   secret: string;
   kind: string;

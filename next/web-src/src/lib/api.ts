@@ -245,7 +245,7 @@ export const api = {
 
   // --- credentials ---
   credentials: (signal?: AbortSignal) =>
-    get<{ items: CredentialItem[]; total?: number; counts?: Record<string, number> }>("/credentials", signal),
+    get<{ items: CredentialItem[]; total?: number; counts?: Record<string, number>; class_counts?: Record<string, number> }>("/credentials", signal),
   createCredential: (body: CreateCredentialInput) => post<{ item: CredentialItem }>("/credentials", body),
   probeCredential: (id: number) => post<{ item: CredentialItem }>(`/credentials/${id}/probe`),
   deleteCredential: (id: number) => del<{ ok: boolean }>(`/credentials/${id}`),

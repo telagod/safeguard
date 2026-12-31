@@ -24,8 +24,10 @@ type Credential struct {
 	RunID         string     `json:"run_id,omitempty"`
 	ItemID        string     `json:"item_id,omitempty"`
 	BotID         string     `json:"bot_id,omitempty"`
-	SourceKind    string     `json:"source_kind"` // claim | auto_bash | sandbox_file | notes | manual | loot
-	Status        string     `json:"status"`      // live | invalid | unverified | error
+	SourceKind    string     `json:"source_kind"`  // claim | auto_bash | sandbox_file | notes | manual | loot
+	Status        string     `json:"status"`       // coarse bucket: live | invalid | unverified | error
+	StatusClass   string     `json:"status_class"` // fine-grained reason class (see ClassifyCredentialStatus)
+	HTTPStatus    int        `json:"http_status"`  // last probe HTTP status code (0 = network/transport)
 	StatusDetail  string     `json:"status_detail,omitempty"`
 	ModelCallable bool       `json:"model_callable,omitempty"`
 	SpendUSD      float64    `json:"spend_usd,omitempty"`
@@ -41,10 +43,11 @@ type Credential struct {
 
 // CredentialFilter for listing credentials.
 type CredentialFilter struct {
-	Status string
-	Query  string
-	Limit  int
-	Offset int
+	Status      string
+	StatusClass string
+	Query       string
+	Limit       int
+	Offset      int
 }
 
 func credentialFingerprint(secret string) string {
@@ -83,6 +86,9 @@ func (s *Store) migrateCredentialVault(ctx context.Context) error {
 		`ALTER TABLE v2_loot ADD COLUMN IF NOT EXISTS secret_enc TEXT NOT NULL DEFAULT ''`,
 		// Remove ON DELETE CASCADE on v2_loot so deleting a run row NEVER deletes its verified findings!
 		`ALTER TABLE v2_loot DROP CONSTRAINT IF EXISTS v2_loot_run_id_fkey`,
+		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS status_class TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE v2_credentials ADD COLUMN IF NOT EXISTS http_status INTEGER NOT NULL DEFAULT 0`,
+		`CREATE INDEX IF NOT EXISTS idx_v2_credentials_class ON v2_credentials (status_class)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.pool.Exec(ctx, q); err != nil {
@@ -130,7 +136,7 @@ func scanCred(row interface{ Scan(...any) error }, decryptFn func(string) string
 	var checked *time.Time
 	err := row.Scan(&c.ID, &c.secretFp, &c.secretEnc, &c.Kind, &c.Provider, &c.BaseURL, &c.SourceURL, &c.SourcePath,
 		&c.RunID, &c.ItemID, &c.BotID, &c.SourceKind, &c.Status, &c.StatusDetail, &c.ModelCallable, &c.SpendUSD, &c.SpendKnown,
-		&checked, &c.CreatedAt, &c.UpdatedAt)
+		&checked, &c.CreatedAt, &c.UpdatedAt, &c.StatusClass, &c.HTTPStatus)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -141,10 +147,13 @@ func scanCred(row interface{ Scan(...any) error }, decryptFn func(string) string
 		c.Secret = decryptFn(c.secretEnc)
 	}
 	c.LastCheckedAt = checked
+	if c.StatusClass == "" {
+		c.StatusClass, c.HTTPStatus = InferStatusClass(c.Status, c.StatusDetail)
+	}
 	return &c, nil
 }
 
-const credCols = `id, secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, status_detail, model_callable, spend_usd, spend_known, last_checked_at, created_at, updated_at`
+const credCols = `id, secret_fp, secret_enc, kind, provider, base_url, source_url, source_path, run_id, item_id, bot_id, source_kind, status, status_detail, model_callable, spend_usd, spend_known, last_checked_at, created_at, updated_at, status_class, http_status`
 
 func (s *Store) GetCredentialByFingerprint(ctx context.Context, fp string, decryptFn func(string) string) (*Credential, error) {
 	row := s.pool.QueryRow(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE secret_fp=$1`, fp)
@@ -177,6 +186,10 @@ func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter,
 	}
 	conds := []string{"1=1"}
 	args := []any{}
+	if f.StatusClass != "" && f.StatusClass != "all" {
+		args = append(args, f.StatusClass)
+		conds = append(conds, `status_class=$`+itoaSQL(len(args)))
+	}
 	if f.Status != "" && f.Status != "all" {
 		args = append(args, f.Status)
 		conds = append(conds, `status=$`+itoaSQL(len(args)))
@@ -309,4 +322,62 @@ func itoaSQL(n int) string {
 func (s *Store) ResetCredentialStatusForReprobe(ctx context.Context, id int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET status='unverified', status_detail='', last_checked_at=NULL WHERE id=$1`, id)
 	return err
+}
+
+// StatusCountsByClass returns counts grouped by fine-grained status_class.
+func (s *Store) StatusCountsByClass(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT status_class, count(*) FROM v2_credentials WHERE status_class <> '' GROUP BY status_class`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int
+		if rows.Scan(&k, &n) == nil {
+			out[k] = n
+		}
+	}
+	return out, nil
+}
+
+// SetCredentialClassAndStatus updates coarse + fine status and HTTP status code.
+func (s *Store) SetCredentialClassAndStatus(ctx context.Context, id int64, status, class string, httpStatus int, detail string, modelCallable bool, spendUSD float64, spendKnown bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET
+        status=$2, status_class=$3, http_status=$4, status_detail=$5, model_callable=$6, spend_usd=$7, spend_known=$8, last_checked_at=now(), updated_at=now()
+        WHERE id=$1`, id, status, class, httpStatus, detail, modelCallable, spendUSD, spendKnown)
+	return err
+}
+
+// BackfillStatusClasses classifies legacy rows that have empty status_class from
+// their existing status/status_detail (idempotent, runs in batches).
+func (s *Store) BackfillStatusClasses(ctx context.Context) int {
+	rows, err := s.pool.Query(ctx, `SELECT id, status, status_detail FROM v2_credentials WHERE status_class = '' LIMIT 10000`)
+	if err != nil {
+		return 0
+	}
+	type item struct {
+		id     int64
+		st     string
+		detail string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.id, &it.st, &it.detail) == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	updated := 0
+	for _, it := range items {
+		cls, code := InferStatusClass(it.st, it.detail)
+		newCoarse, _ := CoarseFromClass(cls)
+		_, uerr := s.pool.Exec(ctx, `UPDATE v2_credentials SET status=$2, status_class=$3, http_status=$4 WHERE id=$1 AND status_class=''`, it.id, newCoarse, cls, code)
+		if uerr == nil {
+			updated++
+		}
+	}
+	return updated
 }

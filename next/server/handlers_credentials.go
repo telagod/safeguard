@@ -23,12 +23,13 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	classFilter := strings.TrimSpace(r.URL.Query().Get("status_class"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 20000
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), Limit: limit, Offset: offset}
+	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), StatusClass: classFilter, Limit: limit, Offset: offset}
 	if q != "" {
 		// Plaintext secrets are encrypted at rest, so fetch up to a generous window and
 		// filter in memory so searching raw keys works too.
@@ -63,7 +64,13 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	if counts == nil {
 		counts = map[string]int{}
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts})
+	classCounts, _ := s.Store.StatusCountsByClass(r.Context())
+	// Always run backfill once (cheap no-op once all rows classified) so legacy rows carry class.
+	if len(classCounts) == 0 {
+		s.Store.BackfillStatusClasses(r.Context())
+		classCounts, _ = s.Store.StatusCountsByClass(r.Context())
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts, "class_counts": classCounts})
 }
 
 func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
@@ -73,10 +80,10 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var in struct {
-		Secret   string `json:"secret"`
-		Provider string `json:"provider"`
-		BaseURL  string `json:"base_url"`
-		Kind     string `json:"kind"`
+		Secret    string `json:"secret"`
+		Provider  string `json:"provider"`
+		BaseURL   string `json:"base_url"`
+		Kind      string `json:"kind"`
 		SourceURL string `json:"source_url"`
 	}
 	if err := decodeJSON(r, &in); err != nil || strings.TrimSpace(in.Secret) == "" {

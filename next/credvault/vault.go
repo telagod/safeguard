@@ -169,7 +169,16 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	if prov := strings.TrimSpace(out.Provider); prov != "" && prov != c.Provider {
 		_ = s.st.UpdateCredentialProvider(ctx, c.ID, prov, "")
 	}
-	_ = s.st.UpdateCredentialProbeResult(ctx, c.ID, status, detail, mc, qual.SpendCapacityUSD, qual.SpendCapacityKnown)
+	cls := store.ClassifyByFields(status, liv, out.ResponseStatus, out.Summary, out.ResponseExcerpt)
+	// If probe was healthy with models accessible, check summary for model-call evidence.
+	if cls == store.ClassLive && mc {
+		cls = store.ClassLiveCallable
+	}
+	coarse, ok := store.CoarseFromClass(cls)
+	if ok {
+		status = coarse
+	}
+	_ = s.st.SetCredentialClassAndStatus(ctx, c.ID, status, cls, out.ResponseStatus, detail, mc, qual.SpendCapacityUSD, qual.SpendCapacityKnown)
 	updated, err := s.st.GetCredential(ctx, c.ID, s.decrypt)
 	if err == nil && updated != nil {
 		s.tryClaimCredentialLoot(ctx, updated)
@@ -254,6 +263,7 @@ func (s *Service) RunJanitorLoop(ctx context.Context, workspaceRoot string) {
 	case <-ctx.Done():
 		return
 	case <-initT.C:
+		go s.st.BackfillStatusClasses(context.Background())
 		s.fixMisclassifiedGoogleKeys(ctx)
 		s.harvestWorkspaceFiles(ctx, workspaceRoot)
 		s.probeBatch(ctx)

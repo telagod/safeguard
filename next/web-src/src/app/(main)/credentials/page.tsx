@@ -84,6 +84,65 @@ function statusLabel(status: CredentialStatus): string {
   }
 }
 
+const CLASS_META: Record<string, { label: string; tone: "green" | "lime" | "amber" | "orange" | "red" | "slate" | "blue" }> = {
+  live_callable: { label: "可用·模型可调", tone: "green" },
+  live: { label: "可用", tone: "green" },
+  rate_limited: { label: "限流中 (429)", tone: "amber" },
+  quota_limited: { label: "配额受限", tone: "amber" },
+  billing_depleted: { label: "额度耗尽 (402)", tone: "orange" },
+  permission_403: { label: "权限受限 (403)", tone: "orange" },
+  region_blocked: { label: "区域受限 (400)", tone: "orange" },
+  revoked: { label: "已失效/吊销", tone: "red" },
+  network_error: { label: "网络错误", tone: "slate" },
+  proxy_blocked: { label: "代理/合规拦截", tone: "slate" },
+  server_error: { label: "服务端异常 (5xx)", tone: "blue" },
+  unverified: { label: "未验证", tone: "slate" },
+};
+
+const CLASS_CHIP_ORDER = [
+  "live_callable",
+  "live",
+  "rate_limited",
+  "quota_limited",
+  "permission_403",
+  "region_blocked",
+  "billing_depleted",
+  "revoked",
+  "server_error",
+  "network_error",
+  "proxy_blocked",
+  "unverified",
+];
+
+function classToneStyle(tone?: string): string {
+  switch (tone) {
+    case "green":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    case "amber":
+      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    case "orange":
+      return "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-300";
+    case "red":
+      return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300";
+    case "blue":
+      return "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300";
+    default:
+      return "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300";
+  }
+}
+
+function credBadge(cred: CredentialItem): { text: string; cls: string } {
+  const meta = cred.status_class ? CLASS_META[cred.status_class] : undefined;
+  if (meta) {
+    const code = cred.http_status && cred.http_status > 0 ? ` · ${cred.http_status}` : "";
+    const extra =
+      (cred.status_class === "live_callable" || cred.status_class === "live") && cred.http_status === 200 ? "" : code;
+    return { text: t(meta.label) + extra, cls: classToneStyle(meta.tone) };
+  }
+  const code = cred.http_status && cred.http_status > 0 ? ` (${cred.http_status})` : "";
+  return { text: statusLabel(cred.status) + code, cls: statusBadgeStyle(cred.status) };
+}
+
 function sourceKindLabel(kind: string): string {
   switch (kind) {
     case "claim":
@@ -105,6 +164,7 @@ function sourceKindLabel(kind: string): string {
 
 export default function CredentialsPage() {
   const [statusFilter, setStatusFilter] = useQueryState("status", "all", STATUS_FILTERS);
+  const [classFilter, setClassFilter] = React.useState<string>("all");
   const [searchInput, setSearchInput] = React.useState("");
   const [query, setQuery] = React.useState("");
 
@@ -148,9 +208,21 @@ export default function CredentialsPage() {
     return { total: snap.value?.total ?? items.length, live, invalid, unverified };
   }, [items, snap.value]);
 
+  const classCounts = React.useMemo(() => {
+    const out: Record<string, number> = { ...(snap.value?.class_counts || {}) };
+    if (Object.keys(out).length === 0) {
+      for (const c of items) {
+        if (c.status_class) out[c.status_class] = (out[c.status_class] || 0) + 1;
+      }
+    }
+    return out;
+  }, [items, snap.value]);
+
   const filtered = React.useMemo(() => {
     return items.filter((c) => {
-      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      if (classFilter !== "all") {
+        if (c.status_class !== classFilter) return false;
+      } else if (statusFilter !== "all" && c.status !== statusFilter) return false;
       if (!query) return true;
       const hay = [
         c.secret,
@@ -167,7 +239,7 @@ export default function CredentialsPage() {
         .toLowerCase();
       return hay.includes(query);
     });
-  }, [items, statusFilter, query]);
+  }, [items, statusFilter, classFilter, query]);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -306,7 +378,10 @@ export default function CredentialsPage() {
             <button
               key={s}
               type="button"
-              onClick={() => setStatusFilter(s)}
+              onClick={() => {
+                setStatusFilter(s);
+                setClassFilter("all");
+              }}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                 statusFilter === s
@@ -327,6 +402,39 @@ export default function CredentialsPage() {
             className="h-9 pl-8 text-xs"
           />
         </div>
+      </div>
+
+      {/* Fine-grained status class chips */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-muted-foreground mr-1 text-xs">{t("细分状态")}:</span>
+        <button
+          type="button"
+          onClick={() => setClassFilter("all")}
+          className={cn(
+            "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+            classFilter === "all" ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t("全部细分")}
+        </button>
+        {CLASS_CHIP_ORDER.map((k) => {
+          const meta = CLASS_META[k];
+          const n = classCounts[k] ?? 0;
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setClassFilter(classFilter === k ? "all" : k)}
+              className={cn(
+                "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all",
+                classToneStyle(meta.tone),
+                classFilter === k ? "ring-ring ring-2" : "opacity-80 hover:opacity-100",
+              )}
+            >
+              {t(meta.label)} ({n})
+            </button>
+          );
+        })}
       </div>
 
       {/* List */}
@@ -371,8 +479,8 @@ export default function CredentialsPage() {
                   {/* Row 1: status + provider/kind tags + actions */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className={cn("text-[11px] font-medium", statusBadgeStyle(cred.status))}>
-                        {statusLabel(cred.status)}
+                      <Badge variant="outline" className={cn("text-[11px] font-medium", credBadge(cred).cls)}>
+                        {credBadge(cred).text}
                       </Badge>
                       {cred.provider && (
                         <Badge variant="secondary" className="font-mono text-[11px]">
