@@ -313,14 +313,12 @@ func (m *Manager) RunStorageGuard(ctx context.Context, mode string) (*GuardResul
 	cleaned, freed := m.cleanL3LargeFiles(liveRuns)
 	res.CleanedFiles += cleaned
 	res.FreedBytes += freed
-	// Stale raw download archives (.tgz/.zip/.apk >64MB untouched for >=6h) inside
+	// Stale raw download archives (.tgz/.zip/.apk >64MB untouched for >=4h) inside
 	// RUNNING tasks are pure re-downloadable mirrors (sources already extracted);
 	// clean them without touching any source code, scripts, notes or active writes.
-	if mode == "hard" || mode == "compress" {
-		rc, rf := m.cleanStaleArchivesInLiveRuns(liveRuns, 6*time.Hour)
-		res.CleanedFiles += rc
-		res.FreedBytes += rf
-	}
+	rc, rf := m.cleanStaleArchivesInLiveRuns(liveRuns, 4*time.Hour)
+	res.CleanedFiles += rc
+	res.FreedBytes += rf
 	if mode == "hard" {
 		res.CleanedFiles += m.cleanOrphanTaskDirs(ctx)
 	}

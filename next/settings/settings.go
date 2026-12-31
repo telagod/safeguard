@@ -82,8 +82,8 @@ type Retention struct {
 	// L0 (credentials/loot/PoC) and L1 (reports/NOTES/ledger/sessions) are NEVER deleted.
 	RunDays int `json:"run_days"`
 
-	DiskSoftPercent       int `json:"disk_soft_percent,omitempty"`       // default 75
-	DiskHardPercent       int `json:"disk_hard_percent,omitempty"`       // default 85
+	DiskSoftPercent       int `json:"disk_soft_percent,omitempty"`       // default 62
+	DiskHardPercent       int `json:"disk_hard_percent,omitempty"`       // default 72
 	SessionCompressDays   int `json:"session_compress_days,omitempty"`   // default 3
 	HTTPKeepDays          int `json:"http_keep_days,omitempty"`          // default 7
 }
@@ -416,10 +416,10 @@ func withDefaults(s Settings) Settings {
 		s.Retention.RunDays = d.Retention.RunDays
 	}
 	if s.Retention.DiskSoftPercent <= 0 {
-		s.Retention.DiskSoftPercent = 75
+		s.Retention.DiskSoftPercent = 62
 	}
 	if s.Retention.DiskHardPercent <= s.Retention.DiskSoftPercent {
-		s.Retention.DiskHardPercent = 85
+		s.Retention.DiskHardPercent = 72
 	}
 	if s.Retention.DiskHardPercent > 98 {
 		s.Retention.DiskHardPercent = 98
