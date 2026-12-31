@@ -2,23 +2,34 @@
 
 import * as React from "react";
 
-import Link from "next/link";
-
 import {
-  ActivityIcon,
-  ExternalLinkIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  FilterIcon,
   KeyRoundIcon,
+  LayoutGridIcon,
+  ListIcon,
   Loader2Icon,
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
   ShieldCheckIcon,
-  SparklesIcon,
-  Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { CopyButton } from "@/components/copy-button";
+import { CredentialGroupSection } from "@/components/credentials/credential-group-section";
+import {
+  CATEGORY_TABS,
+  classToneStyle,
+  GROUP_META,
+  GROUP_ORDER,
+  HTTP_STATUS_CHIPS,
+  STATUS_CLASS_META,
+  STATUS_CLASS_ORDER,
+  statusLabel,
+} from "@/components/credentials/credential-meta";
+import { CredentialRow } from "@/components/credentials/credential-row";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
@@ -33,7 +44,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -47,128 +57,65 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { httpHref } from "@/lib/http-href";
-import { formatRelativeTime } from "@/lib/time";
-import type { CredentialItem, CredentialStatus, CredentialsResponse } from "@/lib/types";
+import type { CredentialGroup, CredentialGroupCounts, CredentialItem, CredentialsResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const STATUS_FILTERS = ["all", "live", "invalid", "unverified"] as const;
-const PAGE_SIZE = 100;
+type ViewMode = "grouped" | "flat";
 
-function statusBadgeStyle(status: CredentialStatus): string {
-  switch (status) {
-    case "live":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-    case "invalid":
-      return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300";
-    case "error":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-    default:
-      return "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300";
-  }
+const VIEW_MODE_KEY = "cred-view-mode";
+const FLAT_PAGE_SIZE = 50;
+
+interface GlobalCredMeta {
+  counts?: Record<string, number>;
+  classCounts: Record<string, number>;
+  groupCounts?: CredentialGroupCounts;
+  categoryCounts: Record<string, number>;
 }
 
-function statusLabel(status: CredentialStatus): string {
-  switch (status) {
-    case "live":
-      return t("Usable");
-    case "invalid":
-      return t("Invalid");
-    case "error":
-      return t("Probe error");
-    default:
-      return t("Unverified");
+function sameNumberMap(a?: Record<string, number>, b?: Record<string, number>): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) {
+    if (a[k] !== b[k]) return false;
   }
+  return true;
 }
 
-const CLASS_META: Record<string, { label: string; tone: "green" | "lime" | "amber" | "orange" | "red" | "slate" | "blue" }> = {
-  live_callable: { label: "可用·模型可调", tone: "green" },
-  live: { label: "可用", tone: "green" },
-  rate_limited: { label: "限流中 (429)", tone: "amber" },
-  quota_limited: { label: "配额受限", tone: "amber" },
-  billing_depleted: { label: "额度耗尽 (402)", tone: "orange" },
-  permission_403: { label: "权限受限 (403)", tone: "orange" },
-  region_blocked: { label: "区域受限 (400)", tone: "orange" },
-  revoked: { label: "已失效/吊销", tone: "red" },
-  network_error: { label: "网络错误", tone: "slate" },
-  proxy_blocked: { label: "代理/合规拦截", tone: "slate" },
-  server_error: { label: "服务端异常 (5xx)", tone: "blue" },
-  unverified: { label: "未验证", tone: "slate" },
-};
-
-const CLASS_CHIP_ORDER = [
-  "live_callable",
-  "live",
-  "rate_limited",
-  "quota_limited",
-  "permission_403",
-  "region_blocked",
-  "billing_depleted",
-  "revoked",
-  "server_error",
-  "network_error",
-  "proxy_blocked",
-  "unverified",
-];
-
-function classToneStyle(tone?: string): string {
-  switch (tone) {
-    case "green":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-    case "amber":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-    case "orange":
-      return "border-orange-500/30 bg-orange-500/10 text-orange-700 dark:text-orange-300";
-    case "red":
-      return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300";
-    case "blue":
-      return "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300";
-    default:
-      return "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300";
-  }
-}
-
-function credBadge(cred: CredentialItem): { text: string; cls: string } {
-  const meta = cred.status_class ? CLASS_META[cred.status_class] : undefined;
-  if (meta) {
-    const code = cred.http_status && cred.http_status > 0 ? ` · ${cred.http_status}` : "";
-    const extra =
-      (cred.status_class === "live_callable" || cred.status_class === "live") && cred.http_status === 200 ? "" : code;
-    return { text: t(meta.label) + extra, cls: classToneStyle(meta.tone) };
-  }
-  const code = cred.http_status && cred.http_status > 0 ? ` (${cred.http_status})` : "";
-  return { text: statusLabel(cred.status) + code, cls: statusBadgeStyle(cred.status) };
-}
-
-function sourceKindLabel(kind: string): string {
-  switch (kind) {
-    case "claim":
-      return t("CLAIM extraction");
-    case "auto_bash":
-      return t("Command output");
-    case "sandbox_file":
-      return t("Sandbox file");
-    case "notes":
-      return t("Run notes");
-    case "manual":
-      return t("Manual entry");
-    case "loot":
-      return t("Finding loot");
-    default:
-      return kind || t("Unknown");
-  }
+function sameGroupCounts(a?: CredentialGroupCounts, b?: CredentialGroupCounts): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.available === b.available && a.pending === b.pending && a.dead === b.dead;
 }
 
 export default function CredentialsPage() {
-  const [statusFilter, setStatusFilter] = useQueryState("status", "all", STATUS_FILTERS);
-  const [classFilter, setClassFilter] = React.useState<string>("all");
+  const [viewMode, setViewMode] = React.useState<ViewMode>("grouped");
+  const [groupOpen, setGroupOpen] = React.useState<Record<CredentialGroup, boolean>>({
+    available: true,
+    pending: true,
+    dead: false,
+  });
+  const [flatGroup, setFlatGroup] = React.useState<"all" | CredentialGroup>("all");
+  const [category, setCategory] = React.useState<string>("all");
+  const [httpStatus, setHttpStatus] = React.useState<number | null>(null);
+  const [statusClass, setStatusClass] = React.useState<string>("all");
+  const [showClassBar, setShowClassBar] = React.useState(false);
+
   const [searchInput, setSearchInput] = React.useState("");
   const [query, setQuery] = React.useState("");
-  const [page, setPage] = React.useState(0);
+  const [flatPage, setFlatPage] = React.useState(0);
+
+  const [expandedIds, setExpandedIds] = React.useState<Set<number>>(() => new Set());
+  const [globalMeta, setGlobalMeta] = React.useState<GlobalCredMeta>({
+    classCounts: {},
+    categoryCounts: {},
+  });
+  const [refreshingAll, setRefreshingAll] = React.useState(false);
 
   const [addOpen, setAddOpen] = React.useState(false);
   const [secretInput, setSecretInput] = React.useState("");
@@ -178,9 +125,36 @@ export default function CredentialsPage() {
   const [adding, setAdding] = React.useState(false);
 
   const [probingId, setProbingId] = React.useState<number | null>(null);
-  const [deleteTarget, setDeleteTarget] = React.useState<CredentialItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<{
+    cred: CredentialItem;
+    onAfterDelete?: () => Promise<void>;
+  } | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
+  const groupRefreshersRef = React.useRef<Partial<Record<CredentialGroup, () => Promise<void>>>>({});
+
+  // Hydrate persisted view mode on client without risking static-export mismatch.
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(VIEW_MODE_KEY);
+      if (saved === "flat" || saved === "grouped") {
+        setViewMode(saved);
+      }
+    } catch {
+      /* ignore storage access errors */
+    }
+  }, []);
+
+  const changeViewMode = React.useCallback((next: ViewMode) => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(VIEW_MODE_KEY, next);
+    } catch {
+      /* ignore storage access errors */
+    }
+  }, []);
+
+  // 200ms debounced search
   const prevQueryRef = React.useRef("");
   React.useEffect(() => {
     const next = searchInput.trim();
@@ -188,74 +162,190 @@ export default function CredentialsPage() {
     const tmr = setTimeout(() => {
       prevQueryRef.current = next;
       setQuery(next);
-      setPage(0);
+      setFlatPage(0);
     }, 200);
     return () => clearTimeout(tmr);
   }, [searchInput]);
 
-  const offset = page * PAGE_SIZE;
-  const scope = `credentials:list:${statusFilter}:${classFilter}:${query}:${page}:${PAGE_SIZE}`;
-  const snap = useSnapshot(
-    scope,
+  const handleMeta = React.useCallback((res: CredentialsResponse) => {
+    setGlobalMeta((prev) => {
+      const nextCounts = res.counts ?? prev.counts;
+      const nextClassCounts = res.class_counts ?? prev.classCounts;
+      const nextGroupCounts = res.group_counts ?? prev.groupCounts;
+      const nextCategoryCounts = res.category_counts ?? prev.categoryCounts;
+      if (
+        sameNumberMap(prev.counts, nextCounts) &&
+        sameNumberMap(prev.classCounts, nextClassCounts) &&
+        sameGroupCounts(prev.groupCounts, nextGroupCounts) &&
+        sameNumberMap(prev.categoryCounts, nextCategoryCounts)
+      ) {
+        return prev;
+      }
+      return {
+        counts: nextCounts,
+        classCounts: nextClassCounts,
+        groupCounts: nextGroupCounts,
+        categoryCounts: nextCategoryCounts,
+      };
+    });
+  }, []);
+
+  const registerGroupRefresh = React.useCallback((group: CredentialGroup, fn: (() => Promise<void>) | null) => {
+    if (fn) {
+      groupRefreshersRef.current[group] = fn;
+    } else {
+      delete groupRefreshersRef.current[group];
+    }
+  }, []);
+
+  // Flat view snapshot (disabled via scope=null when in grouped mode).
+  const flatOffset = flatPage * FLAT_PAGE_SIZE;
+  const flatScope =
+    viewMode === "flat"
+      ? `credentials:flat:${flatGroup}:${category}:${httpStatus ?? 0}:${statusClass}:${query}:${flatPage}:${FLAT_PAGE_SIZE}`
+      : null;
+  const flatSnap = useSnapshot(
+    flatScope,
     (signal) =>
       api.credentials(
         {
-          status: statusFilter,
-          statusClass: classFilter,
+          group: flatGroup === "all" ? undefined : flatGroup,
+          category,
+          httpStatus: httpStatus ?? undefined,
+          statusClass,
           q: query,
-          limit: PAGE_SIZE,
-          offset,
+          limit: FLAT_PAGE_SIZE,
+          offset: flatOffset,
         },
         signal,
       ),
     15_000,
   );
 
-  // Retain the previous page snapshot while searching/filtering/paginating to avoid skeleton flicker.
-  const lastDataRef = React.useRef<CredentialsResponse | undefined>(undefined);
-  if (snap.value !== undefined) {
-    lastDataRef.current = snap.value;
-  }
-  const data = snap.value ?? lastDataRef.current;
-  const items = data?.items ?? [];
-  const filteredTotal = data?.total ?? items.length;
-  const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
-  const rangeStart = filteredTotal === 0 ? 0 : offset + 1;
-  const rangeEnd = filteredTotal === 0 ? 0 : Math.min(offset + items.length, filteredTotal);
+  React.useEffect(() => {
+    if (flatSnap.value) handleMeta(flatSnap.value);
+  }, [flatSnap.value, handleMeta]);
 
-  const counts = React.useMemo(() => {
-    const c = data?.counts;
-    if (c) {
+  const refreshActive = React.useCallback(async () => {
+    setRefreshingAll(true);
+    try {
+      if (viewMode === "flat") {
+        await flatSnap.refresh(true);
+        return;
+      }
+      const fns = Object.values(groupRefreshersRef.current).filter(
+        (fn): fn is () => Promise<void> => typeof fn === "function",
+      );
+      if (fns.length > 0) {
+        await Promise.all(fns.map((fn) => fn()));
+      } else {
+        const res = await api.credentials({ limit: 1 });
+        handleMeta(res);
+      }
+    } finally {
+      setRefreshingAll(false);
+    }
+  }, [viewMode, flatSnap.refresh, handleMeta]);
+
+  const toggleItem = React.useCallback((id: number) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleGroup = React.useCallback((group: CredentialGroup) => {
+    setGroupOpen((prev) => ({ ...prev, [group]: !prev[group] }));
+  }, []);
+
+  const allExpanded = GROUP_ORDER.every((g) => groupOpen[g]);
+  const handleToggleAllGroups = React.useCallback(() => {
+    if (allExpanded) {
+      setGroupOpen({ available: false, pending: false, dead: false });
+    } else {
+      setGroupOpen({ available: true, pending: true, dead: true });
+    }
+  }, [allExpanded]);
+
+  // Compute safe global group counts with fallbacks for older backends.
+  const groupCounts = React.useMemo<CredentialGroupCounts>(() => {
+    if (globalMeta.groupCounts) return globalMeta.groupCounts;
+    const cc = globalMeta.classCounts;
+    if (Object.keys(cc).length > 0) {
+      const sum = (classes: string[]) => classes.reduce((acc, k) => acc + (cc[k] ?? 0), 0);
       return {
-        total: (c.live ?? 0) + (c.invalid ?? 0) + (c.unverified ?? 0) + (c.error ?? 0),
-        live: c.live ?? 0,
-        invalid: c.invalid ?? 0,
-        unverified: c.unverified ?? 0,
+        available: sum(GROUP_META.available.classes),
+        pending: sum(GROUP_META.pending.classes),
+        dead: sum(GROUP_META.dead.classes),
       };
     }
-    let live = 0;
-    let invalid = 0;
-    let unverified = 0;
-    for (const cred of items) {
-      if (cred.status === "live") live++;
-      else if (cred.status === "invalid") invalid++;
-      else if (cred.status === "unverified") unverified++;
-    }
-    return { total: data?.total ?? items.length, live, invalid, unverified };
-  }, [items, data]);
+    const c = globalMeta.counts;
+    return {
+      available: c?.live ?? 0,
+      pending: (c?.unverified ?? 0) + (c?.error ?? 0),
+      dead: c?.invalid ?? 0,
+    };
+  }, [globalMeta]);
 
-  const classCounts = React.useMemo(() => {
-    if (data?.class_counts !== undefined) {
-      return data.class_counts;
+  const totalCount = React.useMemo(() => {
+    if (globalMeta.groupCounts) {
+      return globalMeta.groupCounts.available + globalMeta.groupCounts.pending + globalMeta.groupCounts.dead;
     }
-    const out: Record<string, number> = {};
-    for (const c of items) {
-      if (c.status_class) out[c.status_class] = (out[c.status_class] || 0) + 1;
+    const c = globalMeta.counts;
+    if (c) {
+      return (c.live ?? 0) + (c.invalid ?? 0) + (c.unverified ?? 0) + (c.error ?? 0);
     }
-    return out;
-  }, [items, data]);
+    return groupCounts.available + groupCounts.pending + groupCounts.dead;
+  }, [globalMeta, groupCounts]);
 
-  const hasActiveFilter = statusFilter !== "all" || classFilter !== "all" || Boolean(query);
+  const hasActiveFilter = category !== "all" || httpStatus !== null || statusClass !== "all" || Boolean(query);
+
+  const clearAllFilters = React.useCallback(() => {
+    setCategory("all");
+    setHttpStatus(null);
+    setStatusClass("all");
+    setFlatGroup("all");
+    setSearchInput("");
+    prevQueryRef.current = "";
+    setQuery("");
+    setFlatPage(0);
+  }, []);
+
+  const handleSelectStatusClass = React.useCallback(
+    (cls: string) => {
+      const next = statusClass === cls ? "all" : cls;
+      setStatusClass(next);
+      setFlatPage(0);
+      // Auto-open the target group when drilling into a specific class in grouped mode.
+      if (next !== "all" && viewMode === "grouped") {
+        const meta = STATUS_CLASS_META[next];
+        if (meta) {
+          setGroupOpen((prev) => (prev[meta.group] ? prev : { ...prev, [meta.group]: true }));
+        }
+      }
+    },
+    [statusClass, viewMode],
+  );
+
+  const handleKpiClick = React.useCallback(
+    (key: "all" | CredentialGroup) => {
+      if (key === "all") {
+        clearAllFilters();
+        return;
+      }
+      setStatusClass("all");
+      setHttpStatus(null);
+      setFlatPage(0);
+      if (viewMode === "flat") {
+        setFlatGroup((prev) => (prev === key ? "all" : key));
+      } else {
+        setGroupOpen((prev) => ({ ...prev, [key]: true }));
+      }
+    },
+    [viewMode, clearAllFilters],
+  );
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -278,7 +368,7 @@ export default function CredentialsPage() {
       setProviderInput("");
       setBaseUrlInput("");
       setSourceUrlInput("");
-      await snap.refresh(true);
+      await refreshActive();
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -291,7 +381,8 @@ export default function CredentialsPage() {
     try {
       const res = await api.probeCredential(cred.id);
       const latest = res.item;
-      const label = statusLabel(latest.status);
+      const meta = latest.status_class ? STATUS_CLASS_META[latest.status_class] : undefined;
+      const label = meta ? t(meta.labelKey) : statusLabel(latest.status);
       const detail = latest.status_detail ? `: ${latest.status_detail}` : "";
       if (latest.status === "live") {
         toast.success(`${label}${detail}`);
@@ -300,7 +391,7 @@ export default function CredentialsPage() {
       } else {
         toast.info(`${label}${detail}`);
       }
-      await snap.refresh(true);
+      await refreshActive();
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -308,17 +399,30 @@ export default function CredentialsPage() {
     }
   }
 
+  const requestDelete = React.useCallback(
+    (cred: CredentialItem, _group?: CredentialGroup, onAfterDelete?: () => Promise<void>) => {
+      setDeleteTarget({ cred, onAfterDelete });
+    },
+    [],
+  );
+
   async function handleDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await api.deleteCredential(deleteTarget.id);
+      await api.deleteCredential(deleteTarget.cred.id);
       toast.success(t("Credential deleted"));
+      const afterFn = deleteTarget.onAfterDelete;
       setDeleteTarget(null);
-      if (items.length <= 1 && page > 0) {
-        setPage((p) => Math.max(0, p - 1));
+      if (afterFn) {
+        await afterFn();
       } else {
-        await snap.refresh(true);
+        const itemsLen = flatSnap.value?.items.length ?? 0;
+        if (viewMode === "flat" && itemsLen <= 1 && flatPage > 0) {
+          setFlatPage((p) => Math.max(0, p - 1));
+        } else {
+          await refreshActive();
+        }
       }
     } catch (err) {
       toast.error((err as Error).message);
@@ -327,18 +431,51 @@ export default function CredentialsPage() {
     }
   }
 
-  const kpis: { key: (typeof STATUS_FILTERS)[number]; label: string; count: number; accent?: string }[] = [
-    { key: "all", label: t("All credentials"), count: counts.total },
-    { key: "live", label: t("Live & usable"), count: counts.live, accent: "text-emerald-600 dark:text-emerald-400" },
-    { key: "invalid", label: t("Invalid"), count: counts.invalid, accent: "text-red-600 dark:text-red-400" },
-    { key: "unverified", label: t("Unverified"), count: counts.unverified, accent: "text-muted-foreground" },
+  const kpis: { key: "all" | CredentialGroup; label: string; count: number; accent?: string }[] = [
+    { key: "all", label: t("All credentials"), count: totalCount },
+    {
+      key: "available",
+      label: t(GROUP_META.available.labelKey),
+      count: groupCounts.available,
+      accent: GROUP_META.available.accentClass,
+    },
+    {
+      key: "pending",
+      label: t(GROUP_META.pending.labelKey),
+      count: groupCounts.pending,
+      accent: GROUP_META.pending.accentClass,
+    },
+    {
+      key: "dead",
+      label: t(GROUP_META.dead.labelKey),
+      count: groupCounts.dead,
+      accent: GROUP_META.dead.accentClass,
+    },
   ];
 
+  const categoryTabs = React.useMemo(() => {
+    const base = [...CATEGORY_TABS];
+    if ((globalMeta.categoryCounts.other ?? 0) > 0) {
+      base.push({ key: "other", labelKey: "Other" });
+    }
+    return base;
+  }, [globalMeta.categoryCounts.other]);
+
+  // Flat view pagination metadata
+  const flatData = flatSnap.value;
+  const flatItems = flatData?.items ?? [];
+  const flatTotal = flatData?.total ?? flatItems.length;
+  const flatPageCount = Math.max(1, Math.ceil(flatTotal / FLAT_PAGE_SIZE));
+  const flatRangeStart = flatTotal === 0 ? 0 : flatOffset + 1;
+  const flatRangeEnd = flatTotal === 0 ? 0 : Math.min(flatOffset + flatItems.length, flatTotal);
+
   return (
-    <div className="grid gap-5">
+    <div className="grid gap-4">
       <PageHeader
         title={t("Credentials")}
-        description={t("Plaintext credentials collected and verified automatically, never masked, retained permanently.")}
+        description={t(
+          "Plaintext credentials collected and verified automatically, never masked, retained permanently.",
+        )}
         actions={
           <>
             <Button type="button" size="sm" onClick={() => setAddOpen(true)}>
@@ -349,47 +486,84 @@ export default function CredentialsPage() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void snap.refresh(true)}
-              disabled={snap.refreshing}
+              onClick={() => void refreshActive()}
+              disabled={refreshingAll || (viewMode === "flat" && flatSnap.refreshing)}
             >
-              <RefreshCwIcon className={cn(snap.refreshing && "animate-spin")} />
+              <RefreshCwIcon
+                className={cn((refreshingAll || (viewMode === "flat" && flatSnap.refreshing)) && "animate-spin")}
+              />
               {t("Refresh")}
             </Button>
           </>
         }
       />
 
-      {snap.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{snap.error.message}</AlertDescription>
-        </Alert>
-      )}
-
       {/* Top 4 KPI cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         {kpis.map((kpi) => {
-          const active = statusFilter === kpi.key;
+          let active = false;
+          if (viewMode === "flat") {
+            active = flatGroup === kpi.key;
+          } else if (kpi.key === "all") {
+            active = !hasActiveFilter;
+          } else {
+            active = groupOpen[kpi.key];
+          }
           return (
             <button
               key={kpi.key}
               type="button"
-              onClick={() => {
-                setStatusFilter(kpi.key);
-                setClassFilter("all");
-                setPage(0);
-              }}
+              onClick={() => handleKpiClick(kpi.key)}
               className={cn(
-                "flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-all",
+                "flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-left transition-all",
                 active
-                  ? "border-primary bg-primary/5 ring-1 ring-primary/30"
+                  ? "border-primary/50 bg-primary/5 ring-primary/20 ring-1"
                   : "hover:border-muted-foreground/30 hover:bg-muted/30",
               )}
             >
-              <div>
-                <p className="text-muted-foreground text-xs">{kpi.label}</p>
-                <p className={cn("mt-0.5 text-2xl font-semibold tabular-nums", kpi.accent)}>{kpi.count}</p>
+              <div className="min-w-0">
+                <p className="text-muted-foreground truncate text-xs">{kpi.label}</p>
+                <p className={cn("mt-0.5 text-xl font-semibold tabular-nums", kpi.accent)}>{kpi.count}</p>
               </div>
-              {kpi.key === "all" && <ShieldCheckIcon className="text-emerald-600/70 size-5 dark:text-emerald-400/70" />}
+              {kpi.key === "all" && (
+                <ShieldCheckIcon className="size-4 shrink-0 text-emerald-600/70 dark:text-emerald-400/70" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Category tabs */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {categoryTabs.map((tab) => {
+          const active = category === tab.key;
+          const count = tab.key === "all" ? totalCount : (globalMeta.categoryCounts[tab.key] ?? undefined);
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => {
+                setCategory(tab.key);
+                setFlatPage(0);
+              }}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+              )}
+            >
+              <span>{t(tab.labelKey)}</span>
+              {count !== undefined && (
+                <span
+                  className={cn(
+                    "font-mono text-[11px] tabular-nums",
+                    active ? "text-primary-foreground/80" : "text-muted-foreground",
+                  )}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -397,280 +571,281 @@ export default function CredentialsPage() {
 
       {/* Filter toolbar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border p-0.5">
-          {STATUS_FILTERS.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => {
-                setStatusFilter(s);
-                setClassFilter("all");
-                setPage(0);
-              }}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                statusFilter === s
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {s === "all" ? t("All") : statusLabel(s)}
-            </button>
-          ))}
-        </div>
         <div className="relative min-w-56 flex-1">
           <SearchIcon className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
           <Input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={t("Search plaintext secret, provider, gateway, or source path…")}
+            placeholder={t("Search plaintext secret, client_email, provider, or source path…")}
             className="h-9 pl-8 text-xs"
           />
         </div>
-      </div>
 
-      {/* Fine-grained status class chips */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-muted-foreground mr-1 text-xs">{t("细分状态")}:</span>
-        <button
-          type="button"
-          onClick={() => {
-            setClassFilter("all");
-            setPage(0);
-          }}
-          className={cn(
-            "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-            classFilter === "all" ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {t("全部细分")}
-        </button>
-        {CLASS_CHIP_ORDER.map((k) => {
-          const meta = CLASS_META[k];
-          const n = classCounts[k] ?? 0;
-          return (
-            <button
-              key={k}
-              type="button"
-              onClick={() => {
-                setClassFilter(classFilter === k ? "all" : k);
-                setPage(0);
-              }}
-              className={cn(
-                "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all",
-                classToneStyle(meta.tone),
-                classFilter === k ? "ring-ring ring-2" : "opacity-80 hover:opacity-100",
-              )}
-            >
-              {t(meta.label)} ({n})
-            </button>
-          );
-        })}
-      </div>
-
-      {/* List */}
-      {!data && snap.refreshing ? (
-        <div className="grid gap-3">
-          {[1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-32 w-full rounded-xl" />
-          ))}
-        </div>
-      ) : items.length === 0 && !hasActiveFilter ? (
-        <Empty className="border py-14">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <KeyRoundIcon />
-            </EmptyMedia>
-            <EmptyTitle>{t("No credentials yet")}</EmptyTitle>
-            <EmptyDescription>
-              {t(
-                "Credentials are automatically collected here from sandbox files, run outputs, and CLAIM records, always displayed in plaintext.",
-              )}
-            </EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : items.length === 0 ? (
-        <Empty className="border py-12">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <SearchIcon />
-            </EmptyMedia>
-            <EmptyTitle>{t("No matching credentials")}</EmptyTitle>
-            <EmptyDescription>{t("Try clearing the status filter or search query.")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <div className="grid gap-3">
-          {items.map((cred) => {
-            const isProbing = probingId === cred.id;
-            const safeSourceHref = httpHref(cred.source_url);
+        {/* HTTP status quick pills */}
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border p-0.5">
+          <span className="text-muted-foreground px-1.5 text-[11px]">{t("HTTP status")}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setHttpStatus(null);
+              setFlatPage(0);
+            }}
+            className={cn(
+              "rounded-md px-2 py-1 text-xs font-medium transition-colors",
+              httpStatus === null
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {t("All")}
+          </button>
+          {HTTP_STATUS_CHIPS.map((code) => {
+            const active = httpStatus === code;
             return (
-              <Card key={cred.id} size="sm" className="shadow-none">
-                <CardContent className="grid gap-3 px-4 py-3.5">
-                  {/* Row 1: status + provider/kind tags + actions */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant="outline" className={cn("text-[11px] font-medium", credBadge(cred).cls)}>
-                        {credBadge(cred).text}
-                      </Badge>
-                      {cred.provider && (
-                        <Badge variant="secondary" className="font-mono text-[11px]">
-                          {cred.provider}
-                        </Badge>
-                      )}
-                      {cred.kind && (
-                        <Badge variant="outline" className="font-mono text-[11px]">
-                          {cred.kind}
-                        </Badge>
-                      )}
-                      {cred.model_callable && (
-                        <Badge
-                          variant="outline"
-                          className="border-blue-500/30 bg-blue-500/10 text-[11px] text-blue-700 dark:text-blue-300"
-                        >
-                          <SparklesIcon className="mr-1 size-3" />
-                          {t("Model callable")}
-                        </Badge>
-                      )}
-                      {cred.spend_known && typeof cred.spend_usd === "number" && (
-                        <Badge variant="outline" className="font-mono text-[11px]">
-                          ${cred.spend_usd.toFixed(2)}
-                        </Badge>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={isProbing}
-                        onClick={() => void handleProbe(cred)}
-                      >
-                        {isProbing ? (
-                          <Loader2Icon className="size-3.5 animate-spin" />
-                        ) : (
-                          <ActivityIcon className="size-3.5" />
-                        )}
-                        {isProbing ? t("Probing…") : t("Probe")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={() => setDeleteTarget(cred)}
-                      >
-                        <Trash2Icon className="size-3.5" />
-                        {t("Delete")}
-                      </Button>
-                    </div>
-                  </div>
-
-                  {/* Row 2: Full plaintext secret + copy */}
-                  <div className="grid gap-2">
-                    <div className="flex items-start gap-2">
-                      <code className="bg-muted/50 block min-w-0 flex-1 rounded px-2 py-1.5 font-mono text-sm break-all whitespace-pre-wrap select-all">
-                        {cred.secret}
-                      </code>
-                      <CopyButton text={cred.secret} size="sm" />
-                    </div>
-
-                    {cred.base_url && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="text-muted-foreground shrink-0">{t("Gateway")}:</span>
-                        <code
-                          className="bg-muted/40 min-w-0 flex-1 truncate rounded px-1.5 py-0.5 font-mono"
-                          title={cred.base_url}
-                        >
-                          {cred.base_url}
-                        </code>
-                        <CopyButton text={cred.base_url} size="xs" variant="ghost" />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Row 3: Metadata + probe detail */}
-                  <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                    <Badge variant="outline" className="text-[10px] font-normal">
-                      {sourceKindLabel(cred.source_kind)}
-                    </Badge>
-                    {cred.source_path && (
-                      <span className="max-w-xs truncate font-mono" title={cred.source_path}>
-                        {cred.source_path}
-                      </span>
-                    )}
-                    {cred.source_url &&
-                      (safeSourceHref ? (
-                        <a
-                          href={safeSourceHref}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-primary inline-flex max-w-xs items-center gap-1 truncate font-mono hover:underline"
-                          title={cred.source_url}
-                        >
-                          <span className="truncate">{cred.source_url}</span>
-                          <ExternalLinkIcon className="size-3 shrink-0" />
-                        </a>
-                      ) : (
-                        <span className="max-w-xs truncate font-mono" title={cred.source_url}>
-                          {cred.source_url}
-                        </span>
-                      ))}
-                    {cred.run_id && (
-                      <Link
-                        href={`/runs/detail?id=${encodeURIComponent(cred.run_id)}`}
-                        className="text-primary inline-flex items-center gap-1 font-mono hover:underline"
-                      >
-                        {t("Run")} {cred.run_id.slice(0, 8)}
-                        <ExternalLinkIcon className="size-3" />
-                      </Link>
-                    )}
-                    {cred.last_checked_at && (
-                      <span>
-                        {t("Checked {time}", { time: formatRelativeTime(cred.last_checked_at) })}
-                      </span>
-                    )}
-                  </div>
-
-                  {cred.status_detail && (
-                    <p className="text-muted-foreground border-t pt-2 font-mono text-xs break-all whitespace-pre-wrap">
-                      {cred.status_detail}
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
+              <button
+                key={code}
+                type="button"
+                onClick={() => {
+                  setHttpStatus(active ? null : code);
+                  setFlatPage(0);
+                }}
+                className={cn(
+                  "rounded-md px-2 py-1 font-mono text-xs font-medium tabular-nums transition-colors",
+                  active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {code}
+              </button>
             );
           })}
-          {filteredTotal > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-              <p className="text-muted-foreground text-xs tabular-nums">
-                {t("Showing {from}–{to} of {total}", { from: rangeStart, to: rangeEnd, total: filteredTotal })}
-              </p>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 0 || snap.refreshing}
-                  onClick={() => setPage((p) => Math.max(0, p - 1))}
-                >
-                  {t("Previous")}
-                </Button>
-                <span className="text-muted-foreground font-mono text-xs tabular-nums">
-                  {page + 1} / {pageCount}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={page + 1 >= pageCount || snap.refreshing}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  {t("Next")}
-                </Button>
-              </div>
+        </div>
+
+        {/* Fine-grained status class toggle */}
+        <Button
+          type="button"
+          variant={showClassBar || statusClass !== "all" ? "secondary" : "outline"}
+          size="sm"
+          className="h-9 text-xs"
+          onClick={() => setShowClassBar((v) => !v)}
+        >
+          <FilterIcon className="size-3.5" />
+          {t("Status class")}
+          {statusClass !== "all" && STATUS_CLASS_META[statusClass] && (
+            <Badge
+              variant="outline"
+              className={cn("h-4 px-1.5 text-[10px]", classToneStyle(STATUS_CLASS_META[statusClass].tone))}
+            >
+              {t(STATUS_CLASS_META[statusClass].shortKey)}
+            </Badge>
+          )}
+        </Button>
+
+        {hasActiveFilter && (
+          <Button type="button" variant="ghost" size="sm" className="h-9 text-xs" onClick={clearAllFilters}>
+            <XIcon className="size-3.5" />
+            {t("Clear filters")}
+          </Button>
+        )}
+
+        {/* Right: view mode toggle + expand/collapse all */}
+        <div className="flex items-center gap-1.5 sm:ml-auto">
+          <div className="flex items-center rounded-lg border p-0.5">
+            <button
+              type="button"
+              onClick={() => changeViewMode("grouped")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                viewMode === "grouped"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <LayoutGridIcon className="size-3.5" />
+              {t("Grouped view")}
+            </button>
+            <button
+              type="button"
+              onClick={() => changeViewMode("flat")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                viewMode === "flat"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <ListIcon className="size-3.5" />
+              {t("Flat list")}
+            </button>
+          </div>
+
+          {viewMode === "grouped" && (
+            <Button type="button" variant="outline" size="sm" className="h-9 text-xs" onClick={handleToggleAllGroups}>
+              {allExpanded ? <ChevronsDownUpIcon className="size-3.5" /> : <ChevronsUpDownIcon className="size-3.5" />}
+              {allExpanded ? t("Collapse all") : t("Expand all")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Collapsible fine-grained 16 status_class chips */}
+      {showClassBar && (
+        <div className="bg-muted/20 flex flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusClass("all");
+              setFlatPage(0);
+            }}
+            className={cn(
+              "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+              statusClass === "all"
+                ? "border-primary bg-primary/10 text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {t("All status classes")}
+          </button>
+          {STATUS_CLASS_ORDER.map((k) => {
+            const meta = STATUS_CLASS_META[k];
+            const n = globalMeta.classCounts[k] ?? 0;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => handleSelectStatusClass(k)}
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all",
+                  classToneStyle(meta.tone),
+                  statusClass === k ? "ring-ring ring-2" : "opacity-85 hover:opacity-100",
+                )}
+              >
+                {t(meta.labelKey)} ({n})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Content: Grouped View (default) */}
+      {viewMode === "grouped" ? (
+        <div className="grid gap-3">
+          {GROUP_ORDER.map((group) => (
+            <CredentialGroupSection
+              key={group}
+              group={group}
+              expanded={groupOpen[group]}
+              onToggleExpand={() => toggleGroup(group)}
+              category={category}
+              httpStatus={httpStatus}
+              statusClass={statusClass}
+              query={query}
+              hasActiveFilter={hasActiveFilter}
+              globalGroupCount={groupCounts[group]}
+              classCounts={globalMeta.classCounts}
+              expandedIds={expandedIds}
+              onToggleItem={toggleItem}
+              probingId={probingId}
+              onProbe={(c) => void handleProbe(c)}
+              onDelete={requestDelete}
+              onMeta={handleMeta}
+              registerRefresh={registerGroupRefresh}
+            />
+          ))}
+        </div>
+      ) : (
+        /* Content: Flat List View */
+        <div className="grid gap-2">
+          {flatSnap.error && (
+            <Alert variant="destructive">
+              <AlertDescription>{flatSnap.error.message}</AlertDescription>
+            </Alert>
+          )}
+
+          {!flatData && flatSnap.refreshing && (
+            <div className="grid gap-1.5">
+              {[1, 2, 3, 4, 5].map((i) => (
+                <Skeleton key={i} className="h-14 w-full rounded-lg" />
+              ))}
             </div>
+          )}
+          {!(!flatData && flatSnap.refreshing) && flatItems.length === 0 && !hasActiveFilter && flatGroup === "all" && (
+            <Empty className="border py-14">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <KeyRoundIcon />
+                </EmptyMedia>
+                <EmptyTitle>{t("No credentials yet")}</EmptyTitle>
+                <EmptyDescription>
+                  {t(
+                    "Credentials are automatically collected here from sandbox files, run outputs, and CLAIM records, always displayed in plaintext.",
+                  )}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+          {!(!flatData && flatSnap.refreshing) &&
+            flatItems.length === 0 &&
+            (hasActiveFilter || flatGroup !== "all") && (
+              <Empty className="border py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <SearchIcon />
+                  </EmptyMedia>
+                  <EmptyTitle>{t("No matching credentials")}</EmptyTitle>
+                  <EmptyDescription>{t("Try clearing the status filter or search query.")}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
+          {!(!flatData && flatSnap.refreshing) && flatItems.length > 0 && (
+            <>
+              <div className="grid gap-1.5">
+                {flatItems.map((cred) => (
+                  <CredentialRow
+                    key={cred.id}
+                    cred={cred}
+                    expanded={expandedIds.has(cred.id)}
+                    probing={probingId === cred.id}
+                    onToggle={() => toggleItem(cred.id)}
+                    onProbe={(c) => void handleProbe(c)}
+                    onDelete={(c) => requestDelete(c)}
+                  />
+                ))}
+              </div>
+              {flatTotal > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <p className="text-muted-foreground text-xs tabular-nums">
+                    {t("Showing {from}–{to} of {total}", {
+                      from: flatRangeStart,
+                      to: flatRangeEnd,
+                      total: flatTotal,
+                    })}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={flatPage <= 0 || flatSnap.refreshing}
+                      onClick={() => setFlatPage((p) => Math.max(0, p - 1))}
+                    >
+                      {t("Previous")}
+                    </Button>
+                    <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                      {flatPage + 1} / {flatPageCount}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={flatPage + 1 >= flatPageCount || flatSnap.refreshing}
+                      onClick={() => setFlatPage((p) => p + 1)}
+                    >
+                      {t("Next")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

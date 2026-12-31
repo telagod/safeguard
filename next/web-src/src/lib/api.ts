@@ -253,6 +253,9 @@ export const api = {
       `/credentials${qs({
         status: query.status && query.status !== "all" ? query.status : undefined,
         status_class: query.statusClass && query.statusClass !== "all" ? query.statusClass : undefined,
+        group: query.group && query.group !== "all" ? query.group : undefined,
+        category: query.category && query.category !== "all" ? query.category : undefined,
+        http_status: query.httpStatus && query.httpStatus > 0 ? query.httpStatus : undefined,
         q: query.q || undefined,
         limit: query.limit,
         offset: query.offset,
