@@ -975,3 +975,87 @@ func (s *Store) ListItemsByNumbers(ctx context.Context, nums []int64) ([]*Item, 
 	}
 	return out, rows.Err()
 }
+
+// ProfilePerfRecent aggregates v2_llm_usage for the recent window (e.g. last 6h
+// or 1h) so auto model selection and health-aware chain ordering react to
+// outage spikes instead of averaging over 14 days.
+func (s *Store) ProfilePerfRecent(ctx context.Context, purposePrefix string, window time.Duration) ([]ProfilePerf, error) {
+	if window <= 0 {
+		window = 6 * time.Hour
+	}
+	rows, err := s.pool.Query(ctx, `SELECT profile_id,
+            COUNT(*) AS calls,
+            COUNT(*) FILTER (WHERE status = 'ok') AS ok_calls,
+            COALESCE(AVG(latency_ms) FILTER (WHERE status = 'ok'), 0) AS avg_latency
+        FROM v2_llm_usage
+        WHERE profile_id > 0 AND purpose LIKE $1 AND created_at >= now() - $2::interval
+        GROUP BY profile_id`, purposePrefix+"%", fmt.Sprintf("%d seconds", int(window.Seconds())))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ProfilePerf{}
+	for rows.Next() {
+		var p ProfilePerf
+		if err := rows.Scan(&p.ProfileID, &p.Calls, &p.OKCalls, &p.AvgLatency); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ListFailedWakeupsSince returns permanently-failed wakeups for an agent since ts
+// so the bot can surface lost lifecycle/message events instead of silently losing them.
+func (s *Store) ListFailedWakeupsSince(ctx context.Context, agent string, since time.Time) ([]Wakeup, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, agent, kind, dedupe_key, payload, status, run_at, claimed_at, created_at, done_at, attempts
+        FROM v2_wakeups WHERE agent=$1 AND status='failed' AND created_at >= $2 ORDER BY id DESC LIMIT 20`, agent, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Wakeup{}
+	for rows.Next() {
+		var w Wakeup
+		if err := rows.Scan(&w.ID, &w.Agent, &w.Kind, &w.DedupeKey, &w.Payload, &w.Status, &w.RunAt, &w.ClaimedAt, &w.CreatedAt, &w.DoneAt, &w.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// LastEventTimesByRuns returns the most recent v2_events timestamp per run for
+// the given run ids (drives the "stagnant" hint on list cards and bot context).
+func (s *Store) LastEventTimesByRuns(ctx context.Context, ids []string) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT run_id, max(created_at) FROM v2_events WHERE run_id = ANY($1) AND kind IN ('loot','verify','hypothesis','hypothesis_new','hypothesis_closed','hypothesis_done','deep_cycle','claim') GROUP BY run_id`, ids)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var ts time.Time
+		if rows.Scan(&id, &ts) == nil {
+			out[id] = ts
+		}
+	}
+	return out, rows.Err()
+}
+
+// RequeueStaleWakeupsExcept releases stale claimed wakeups except those belonging
+// to agents currently executing in-process turns (so long turns are not re-run).
+func (s *Store) RequeueStaleWakeupsExcept(ctx context.Context, maxAge time.Duration, excludeAgents []string) (int64, error) {
+	if len(excludeAgents) > 0 {
+		tag, err := s.pool.Exec(ctx, `UPDATE v2_wakeups SET status='pending', claimed_at=NULL WHERE status='claimed' AND claimed_at < now() - ($1::bigint * interval '1 second') AND NOT (agent = ANY($2))`, int64(maxAge.Seconds()), excludeAgents)
+		if err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	}
+	return s.RequeueStaleWakeups(ctx, maxAge)
+}

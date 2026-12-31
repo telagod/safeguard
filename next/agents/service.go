@@ -53,10 +53,12 @@ type Config struct {
 
 // Service hosts all Bot runtimes, chats and wakeups.
 type Service struct {
-	cfg  Config
-	st   *store.Store
-	mgr  *manager.Manager
-	ctrl RunController
+	activeTurnsMu sync.Mutex
+	activeTurns   map[string]int
+	cfg           Config
+	st            *store.Store
+	mgr           *manager.Manager
+	ctrl          RunController
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -206,8 +208,12 @@ func (s *Service) Start(ctx context.Context) error {
 		w := &store.Wakeup{
 			Agent: "bot:" + botID, Kind: ev.Kind, DedupeKey: dedupe, Payload: payload,
 		}
-		if created, err := s.st.EnqueueWakeup(context.Background(), w); err == nil && created {
-			s.Runtime(botID).notifySignal()
+		// run_started is informational noise for the launching Bot (it just called launch_run):
+		// record it in the activity feed below, but skip enqueuing an LLM wakeup.
+		if ev.Kind != "run_started" {
+			if created, err := s.st.EnqueueWakeup(context.Background(), w); err == nil && created {
+				s.Runtime(botID).notifySignal()
+			}
 		}
 		// Observable activity feed: every lifecycle transition lands in v2_activities + SSE.
 		kind := "run_event"
@@ -353,9 +359,20 @@ func (s *Service) recoveryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if n, _ := s.st.RequeueStaleWakeups(ctx, 2*time.Minute); n > 0 {
+			// Stale-claim timeout must exceed the max bot turn duration: with
+			// bot_turn_timeout_sec=1800 a 2m timeout requeued wakeups from bots
+			// still executing their turn, causing duplicate processing.
+			// Also exclude agents currently executing an in-process turn.
+			stTimeout := time.Duration(s.mgr.Settings().Current(ctx).Agents.BotTurnTimeoutSec)*time.Second + 5*time.Minute
+			if stTimeout < 10*time.Minute {
+				stTimeout = 10 * time.Minute
+			}
+			excluded := s.activeTurnAgents()
+			if n, _ := s.st.RequeueStaleWakeupsExcept(ctx, stTimeout, excluded); n > 0 {
 				s.wakeAllActiveBots()
 			}
+			// Also clear orphaned 'thinking' flags for bots not running an in-process turn.
+			s.sweepStaleThinkingStates(ctx)
 			// Heartbeat for bots that own non-terminal goal items (15 min cadence, deduped).
 			s.enqueueBotHeartbeats(ctx)
 			// Continuous goal driver: ensure every in_progress goal has an active run behind it.
@@ -519,12 +536,16 @@ func (s *Service) wakeBotIfEnabled(botID string) {
 // history when the bot itself has too few calls. Returns 0 when no profile has
 // enough evidence (caller then falls back to the static default chain).
 func (s *Service) autoSelectProfile(ctx context.Context, b *store.Bot) int64 {
-	// 1) bot-specific history first (purpose "bot:<id>"), then platform bot history.
-	perf, err := s.st.ProfilePerfSince(ctx, "bot:"+b.ID, 14)
+	// Use a recent 6h window (not 14 days) so current gateway outages (e.g. 502 storms
+	// on the default profile) immediately push bots toward healthy profiles.
+	perf, err := s.st.ProfilePerfRecent(ctx, "bot:"+b.ID, 6*time.Hour)
 	if err != nil || len(perf) == 0 {
-		perf, err = s.st.ProfilePerfSince(ctx, "bot:", 14)
+		perf, err = s.st.ProfilePerfRecent(ctx, "bot:", 6*time.Hour)
 		if err != nil || len(perf) == 0 {
-			return 0
+			perf, err = s.st.ProfilePerfSince(ctx, "bot:", 14)
+			if err != nil || len(perf) == 0 {
+				return 0
+			}
 		}
 	}
 	// Build the set of profiles that are usable right now (enabled + not excluded).
@@ -547,6 +568,9 @@ func (s *Service) autoSelectProfile(ctx context.Context, b *store.Bot) int64 {
 		}
 		if p.Calls < 3 {
 			continue // too little evidence to prefer over the configured default
+		}
+		if s.mgr.Health() != nil && s.mgr.Health().IsOpen(p.ProfileID) {
+			continue // breaker currently open: never select as head
 		}
 		okRate := float64(p.OKCalls) / float64(p.Calls)
 		latencyPenalty := p.AvgLatency / 60000.0 // one minute average ⇒ -1
@@ -596,10 +620,18 @@ func (s *Service) autoSelectChain(ctx context.Context, bestID int64) []int64 {
 		}
 	}
 	chain := make([]int64, 0, len(usable)+1)
-	chain = append(chain, bestID)
+	if bestID > 0 {
+		chain = append(chain, bestID)
+	}
+	openIDs := []int64{}
 	for _, c := range usable {
+		if s.mgr.Health() != nil && s.mgr.Health().IsOpen(c.ID) {
+			openIDs = append(openIDs, c.ID)
+			continue
+		}
 		chain = append(chain, c.ID)
 	}
+	chain = append(chain, openIDs...)
 	return chain
 }
 
@@ -626,10 +658,14 @@ func (s *Service) buildAgentProvider(ctx context.Context, b *store.Bot) (llm.Pro
 	// (chainIDs), NOT a single-profile pin — a pinned profile would lose all
 	// fallback members under the default bind_fallback=false.
 	var chainIDs []int64
-	if pinned == 0 && st.Agents.AutoModelSelect && st.LLMPool.Enabled {
-		if best := s.autoSelectProfile(ctx, b); best > 0 {
-			chainIDs = s.autoSelectChain(ctx, best)
+	if pinned == 0 && st.LLMPool.Enabled {
+		// Even when auto_model_select is off or no winner yet, pass a pool chain (with
+		// non-open profiles first) so Bots never run single-profile when the pool is on.
+		best := int64(0)
+		if st.Agents.AutoModelSelect {
+			best = s.autoSelectProfile(ctx, b)
 		}
+		chainIDs = s.autoSelectChain(ctx, best)
 	}
 	purpose := "bot:" + b.ID
 	prov := llmcfg.BuildForRun(s.mgr.Guard(), llmcfg.ResolverAdapter{M: s.mgr.Models()}, s.mgr.UsageSink(), s.mgr.Health(),
@@ -817,4 +853,51 @@ func shrinkOversizedBotSession(path string) bool {
 		}
 	}
 	return changed
+}
+
+// MarkTurnStart / MarkTurnEnd track in-process executing bot turns.
+func (s *Service) MarkTurnStart(botID string) {
+	s.activeTurnsMu.Lock()
+	if s.activeTurns == nil {
+		s.activeTurns = map[string]int{}
+	}
+	s.activeTurns[botID]++
+	s.activeTurnsMu.Unlock()
+}
+
+func (s *Service) MarkTurnEnd(botID string) {
+	s.activeTurnsMu.Lock()
+	if n := s.activeTurns[botID]; n <= 1 {
+		delete(s.activeTurns, botID)
+	} else {
+		s.activeTurns[botID] = n - 1
+	}
+	s.activeTurnsMu.Unlock()
+}
+
+func (s *Service) activeTurnAgents() []string {
+	s.activeTurnsMu.Lock()
+	defer s.activeTurnsMu.Unlock()
+	out := make([]string, 0, len(s.activeTurns))
+	for id, n := range s.activeTurns {
+		if n > 0 {
+			out = append(out, "bot:"+id)
+		}
+	}
+	return out
+}
+
+// sweepStaleThinkingStates resets v2_bots.state='thinking' for bots with no in-process turn.
+func (s *Service) sweepStaleThinkingStates(ctx context.Context) {
+	bots, err := s.st.ListBots(ctx)
+	if err != nil {
+		return
+	}
+	s.activeTurnsMu.Lock()
+	for _, b := range bots {
+		if b.State == "thinking" && s.activeTurns[b.ID] == 0 {
+			_ = s.st.SetBotState(ctx, b.ID, "idle")
+		}
+	}
+	s.activeTurnsMu.Unlock()
 }

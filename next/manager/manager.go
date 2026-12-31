@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -592,19 +594,36 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 			return existing, nil
 		}
 	}
-	// Hard dedup: never create a duplicate run for the same normalized target when one is already queued or running.
-	// Bots often race and create twins then call stop_run on each other; return the existing active run instead.
-	targetKey := strings.ToLower(strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(r.Target, "https://"), "http://"), "/"))
-	for _, stq := range []string{store.RunStatusQueued, store.RunStatusRunning} {
-		if activeRuns, lerr := m.store.ListRunsByStatus(ctx, stq, 100); lerr == nil {
-			for _, ar := range activeRuns {
-				if ar.ID == r.ID {
-					continue
-				}
-				arKey := strings.ToLower(strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(ar.Target, "https://"), "http://"), "/"))
-				if arKey != "" && arKey == targetKey && len(targetKey) > 0 {
-					fmt.Fprintf(os.Stderr, "[safeguard-next] dedup: reuse existing %s run %s instead of creating new run for %s\n", stq, ar.ID, r.Target)
-					return ar, nil
+	// Cross-run intelligence sharing: when launching another run under the same
+	// goal Item, append concise findings/dead-ends from sibling runs so the new
+	// worker does not rediscover dead ends N times. Capped small (<=1200 chars).
+	if r.ItemID != "" && r.Origin != "verification" {
+		if sib := m.siblingRunIntel(ctx, r.ItemID, r.ID); sib != "" {
+			r.Objective = r.Objective + "\n\n" + sib
+		}
+	}
+	// Hard dedup: never create a duplicate run for the same host:port target when one
+	// is already queued or running (path/query differences like /geoserver/wfs vs /
+	// on the same service are covered by the existing run; Bots should steer it via
+	// send_run_message instead of spawning twins). Interactive verification workers
+	// (origin='verification') are exempt so parallel experiments stay isolated.
+	if r.Origin != "verification" {
+		targetKey := canonicalHostTarget(r.Target)
+		if targetKey != "" {
+			for _, stq := range []string{store.RunStatusRunning, store.RunStatusQueued} {
+				if activeRuns, lerr := m.store.ListRunsByStatus(ctx, stq, 100); lerr == nil {
+					for _, ar := range activeRuns {
+						if ar.ID == r.ID || ar.Origin == "verification" {
+							continue
+						}
+						arKey := canonicalHostTarget(ar.Target)
+						if arKey == targetKey {
+							// Prefer reusing the run owned by the same Bot (or an Item-linked run);
+							// otherwise merge scope and return the existing run so Bot's next steer hits it.
+							fmt.Fprintf(os.Stderr, "[safeguard-next] dedup: reuse existing %s run %s (host %s) instead of creating new run for %s\n", stq, ar.ID, targetKey, r.Target)
+							return ar, nil
+						}
+					}
 				}
 			}
 		}
@@ -745,12 +764,23 @@ func (m *Manager) scheduleOnce() {
 	if !paused && !unlimitedConcurrent && running >= maxC {
 		reason = fmt.Sprintf("并发已满（%d/%d）", running, maxC)
 	}
+	// Hard pressure / host-pressure hysteresis / LLM cooling block EVERYTHING.
+	// The AIMD soft target cap only throttles ordinary background runs: interactive
+	// verification runs (origin='verification') and runs queued > 10 minutes bypass
+	// it so infinite DeepLoop runs never starve new work forever.
+	hardPaused := paused && !strings.HasPrefix(reason, "CPU 自适应稳态并发控制")
 	m.mu.Lock()
 	m.paused = paused || (!unlimitedConcurrent && running >= maxC)
 	m.pausedReason = reason
 	m.mu.Unlock()
-	if paused {
+	if hardPaused {
 		return
+	}
+	if paused {
+		// Soft AIMD pause: still admit verification runs and starvation-aged queued runs.
+		m.mu.Lock()
+		m.pausedReason = reason + "（优先沙箱验证与饥饿排队任务可放行）"
+		m.mu.Unlock()
 	}
 	// Admission loop with target-host lease and per-Bot concurrency quota.
 	// Target lease prevents two bots from hitting the same host concurrently
@@ -769,6 +799,9 @@ func (m *Manager) scheduleOnce() {
 				lockedHosts[h] = true
 			}
 		}
+	}
+	if paused && (!unlimitedConcurrent && running >= maxC) {
+		return
 	}
 	// Preload bot active (running-only) counts ONCE per pass so queued candidates
 	// never count themselves and we avoid per-candidate DB round trips.
@@ -802,10 +835,22 @@ func (m *Manager) scheduleOnce() {
 			if vi != vj {
 				return vi
 			}
+			// Fairness across bots: prefer bots with fewer currently running runs,
+			// then FIFO by created_at (prevents one prolific Bot hogging all slots).
+			bi, bj := botActiveCount[queued[i].BotID], botActiveCount[queued[j].BotID]
+			if bi != bj {
+				return bi < bj
+			}
 			return queued[i].CreatedAt.Before(queued[j].CreatedAt)
 		})
 		var chosen *store.Run
 		for _, cand := range queued {
+			if paused {
+				age := time.Since(cand.CreatedAt)
+				if cand.Origin != "verification" && age < 10*time.Minute {
+					continue // soft-pause throttles non-urgent candidates only
+				}
+			}
 			// Per-bot concurrent cap (only when bot_id is assigned and exists).
 			if cand.BotID != "" {
 				if !botKnown[cand.BotID] {
@@ -1214,13 +1259,27 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		delete(m.depthLive, runID)
 		m.depthMu.Unlock()
 		m.runMsgBatchesMu.Lock()
+		var leftover *runMsgBatch
 		if b, ok := m.runMsgBatches[runID]; ok {
 			if b.timer != nil {
 				b.timer.Stop()
 			}
+			leftover = b
 			delete(m.runMsgBatches, runID)
 		}
 		m.runMsgBatchesMu.Unlock()
+		// Flush any buffered run_to_bot messages before tearing down, otherwise
+		// the worker's last REPLY_TO_BOT (held by the 12s batching timer) is lost.
+		if leftover != nil {
+			leftover.mu.Lock()
+			items := append([]string(nil), leftover.pending...)
+			leftover.pending = nil
+			botID, chatID := leftover.botID, leftover.chatID
+			leftover.mu.Unlock()
+			if botID != "" {
+				m.flushMessagesToBot(runID, botID, chatID, items)
+			}
+		}
 		m.mu.Lock()
 		delete(m.active, runID)
 		m.mu.Unlock()
@@ -2178,4 +2237,62 @@ func (m *Manager) minSteadyConcurrent() int {
 		return 2
 	}
 	return 3
+}
+
+// canonicalHostTarget normalizes a target URL / host:port to host:port (lowercase)
+// for cross-URL duplicate detection (https default 443, http default 80 omitted).
+func canonicalHostTarget(raw string) string {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" {
+		return strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(s, "http://"), "https://"), "/")
+	}
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" || (port == "80" && u.Scheme == "http") || (port == "443" && u.Scheme == "https") {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// siblingRunIntel summarizes other runs under the same goal Item (their verified
+// summary line and last known stop state) for injection into a new run's objective.
+func (m *Manager) siblingRunIntel(ctx context.Context, itemID, selfID string) string {
+	if itemID == "" || m.store == nil {
+		return ""
+	}
+	runs, err := m.store.ListRunsByStatus(ctx, store.RunStatusRunning, 100)
+	if err != nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, r := range runs {
+		if r.ID == selfID || r.ItemID != itemID {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("- run %s (%s, 已跑 %d 轮, 目标 %s)：%s\n", r.ID, r.Status, r.Rounds, clipRunesBody(r.Target, 60), clipRunesBody(r.Summary, 200)))
+	}
+	if sb.Len() == 0 {
+		// Also consider recently completed runs for this item via ListRunsByItem-like query.
+		rows, qerr := m.store.Pool().Query(ctx, `SELECT id, status, coalesce(left(summary,200),''), coalesce(left(error,100),'') FROM v2_runs WHERE item_id=$1 AND id<>$2 AND status IN ('done','error','stopped') ORDER BY created_at DESC LIMIT 4`, itemID, selfID)
+		if qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, st, sum, errTxt string
+				if rows.Scan(&id, &st, &sum, &errTxt) == nil {
+					sb.WriteString(fmt.Sprintf("- 已结束兄弟 run %s (%s)：%s %s\n", id, st, sum, errTxt))
+				}
+			}
+		}
+	}
+	if sb.Len() == 0 {
+		return ""
+	}
+	return "【同一目标下已有/历史兄弟任务的线索 · 请勿重复踩坑】\n以下为并行或此前任务的简要情况，优先用 read/list 查看已有资产与凭据（list_assets），在其结论基础上继续深挖而不是从零重跑：\n" + clipRunesBody(sb.String(), 1200)
 }

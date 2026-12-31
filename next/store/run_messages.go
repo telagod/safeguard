@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -111,7 +112,12 @@ func (s *Store) ListPendingBotToRun(ctx context.Context, runID string, limit int
 	return scanRunMessages(rows)
 }
 
-func scanRunMessages(rows interface{ Next() bool; Scan(...any) error; Close(); Err() error }) ([]*RunMessage, error) {
+func scanRunMessages(rows interface {
+	Next() bool
+	Scan(...any) error
+	Close()
+	Err() error
+}) ([]*RunMessage, error) {
 	var out []*RunMessage
 	for rows.Next() {
 		var m RunMessage
@@ -152,4 +158,74 @@ func (s *Store) ListPendingBotToRunMulti(ctx context.Context, runIDs []string, p
 		out[m.RunID] = append(out[m.RunID], m)
 	}
 	return out, nil
+}
+
+// ClaimPendingBotToRunMulti atomically claims pending bot_to_run rows for the
+// given active runs (pending -> injecting) using SKIP LOCKED so the immediate
+// push after SendRunMessage and the 2s delivery loop never inject the same
+// instruction twice. Callers must either MarkBotMessagesDeliveredToWorker
+// (pushed) or RequeueBotMessages (channel full / run gone).
+func (s *Store) ClaimPendingBotToRunMulti(ctx context.Context, runIDs []string, perRunLimit int) (map[string][]*RunMessage, error) {
+	out := map[string][]*RunMessage{}
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	if perRunLimit <= 0 {
+		perRunLimit = 20
+	}
+	rows, err := s.pool.Query(ctx, `WITH picked AS (
+		SELECT id, run_id, row_number() OVER (PARTITION BY run_id ORDER BY id ASC) AS rn
+		FROM v2_run_messages WHERE run_id = ANY($1) AND direction='bot_to_run' AND status='pending'
+		FOR UPDATE SKIP LOCKED
+	)
+	UPDATE v2_run_messages m SET status='injecting'
+	FROM picked WHERE m.id = picked.id AND picked.rn <= $2
+	RETURNING m.id, m.run_id, m.direction, m.kind, m.body, m.meta, m.bot_id, m.status, m.created_at, m.delivered_at`, runIDs, perRunLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all, err := scanRunMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range all {
+		out[m.RunID] = append(out[m.RunID], m)
+	}
+	return out, nil
+}
+
+// RequeueBotMessages returns claimed-but-not-injected rows back to pending.
+func (s *Store) RequeueBotMessages(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE v2_run_messages SET status='pending' WHERE id = ANY($1) AND status='injecting'`, ids)
+	return err
+}
+
+// ReclaimStaleInjectingBotMessages returns rows stuck in 'injecting' (e.g.
+// process crash between claim and ack) to pending.
+func (s *Store) ReclaimStaleInjectingBotMessages(ctx context.Context, olderThan time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE v2_run_messages SET status='pending' WHERE direction='bot_to_run' AND status='injecting' AND created_at < now() - $1::interval`, fmt.Sprintf("%d seconds", int(olderThan.Seconds())))
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ListRecentRunMessages returns the most recent N messages (ordered oldest->newest
+// within the returned window), used by Bot read_run_messages on long-running runs.
+func (s *Store) ListRecentRunMessages(ctx context.Context, runID string, limit int) ([]*RunMessage, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 30
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, run_id, direction, kind, body, meta, bot_id, status, created_at, delivered_at FROM (
+		SELECT * FROM v2_run_messages WHERE run_id=$1 ORDER BY id DESC LIMIT $2
+	) sub ORDER BY id ASC`, runID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRunMessages(rows)
 }

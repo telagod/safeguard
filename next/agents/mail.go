@@ -84,10 +84,12 @@ func (rt *BotRuntime) sendBotMailInternal(ctx context.Context, from *store.Bot, 
 	}
 
 	// Determine hops: increment from last related mail between these two bots.
+	// Hop counting also applies to item-less mail: otherwise reply_bot(requires_action=true)
+	// with empty item_id bypasses maxMailHops and two bots can ping-pong wakeups forever.
 	hops := 1
 	mails, _ := rt.svc.st.ListBotMail(ctx, from.ID, 30)
 	for _, m := range mails {
-		if m.ToBot == ob.ID && m.ItemID == itemID && (itemID != "") {
+		if m.ToBot == ob.ID && m.ItemID == itemID {
 			hops = m.Hops + 1
 			break
 		}
@@ -172,6 +174,9 @@ func (rt *BotRuntime) handleHandoff(ctx context.Context, from *store.Bot, args j
 	ob, err := rt.svc.st.GetBot(ctx, toBotRef)
 	if err != nil {
 		return errJSON("target bot not found: " + toBotRef)
+	}
+	if ob.ID == from.ID {
+		return errJSON("cannot hand off to yourself; continue working on the item directly")
 	}
 	itemRef := argString(args, "item_id")
 	taskSummary := strings.TrimSpace(argString(args, "task_summary"))

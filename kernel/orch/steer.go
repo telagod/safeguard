@@ -16,6 +16,12 @@ func (o *Orch) Steer(text string) bool {
 	}
 	select {
 	case o.steerCh <- text:
+		// Edge-wake backoff sleepers so a Bot instruction (esp. wrap_up) is not
+		// ignored for 10 minutes while the worker sleeps.
+		select {
+		case o.steerWake <- struct{}{}:
+		default:
+		}
 		return true
 	default:
 		return false
@@ -48,4 +54,24 @@ func (o *Orch) SteerFromBot(text string) bool {
 	}
 	wrapped := "【负责 Bot 发来的消息 · 请优先执行，并在执行后用 `REPLY_TO_BOT: <执行结果与下一步建议>` 汇报给 Bot】\n" + text
 	return o.Steer(wrapped)
+}
+
+// RequestWrapUp marks an explicit instruction from the supervising Bot/operator to
+// finish after the current segment and exit cleanly (works even inside DeepLoop).
+func (o *Orch) RequestWrapUp(note string) {
+	o.wrapUpMu.Lock()
+	o.wrapUpReq = true
+	o.wrapUpMu.Unlock()
+	if strings.TrimSpace(note) != "" {
+		o.SteerFromBot("【最终收尾指令】请尽快收敛当前手头工作（不要开启新战线），确认 PoC 与 CLAIM 已落盘后写一份完整结论并用 REPLY_TO_BOT 汇报。补充：" + note)
+	} else {
+		o.SteerFromBot("【最终收尾指令】请尽快收敛当前手头工作（不要开启新战线），确认 PoC 与 CLAIM 已落盘后写一份完整结论并用 REPLY_TO_BOT 汇报。")
+	}
+}
+
+// WrapUpRequested reports whether wrap-up has been requested by Bot/operator.
+func (o *Orch) WrapUpRequested() bool {
+	o.wrapUpMu.Lock()
+	defer o.wrapUpMu.Unlock()
+	return o.wrapUpReq
 }

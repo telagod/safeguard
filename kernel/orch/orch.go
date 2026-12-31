@@ -180,13 +180,17 @@ type Orch struct {
 	forksInfo         []forkRecord
 	repliedSeqMu      sync.Mutex
 	lastBotMsgSeq     int64
+	lastBotMsgSessKey string // session identity the cursor belongs to (fresh segments restart at Seq 1)
 	lastCommand       string
 	repeatCount       int
 
 	forkMu       sync.Mutex
 	forksSem     chan struct{}
-	forkNotes    chan string // completed fork summaries injected at round boundary
-	steerCh      chan string // operator/supervisor steering notes injected at PreStep
+	forkNotes    chan string   // completed fork summaries injected at round boundary
+	steerCh      chan string   // operator/supervisor steering notes injected at PreStep
+	steerWake    chan struct{} // edge trigger so DeepLoop backoff sleeps wake immediately on new steer
+	wrapUpMu     sync.Mutex
+	wrapUpReq    bool
 	forkSeq      int
 	forkCancels  []context.CancelFunc
 	shuttingDown bool
@@ -250,6 +254,7 @@ func New(cfg Config, brief Brief) (*Orch, error) {
 
 		forkNotes: make(chan string, 32),
 		steerCh:   make(chan string, 32),
+		steerWake: make(chan struct{}, 8),
 	}
 	if cfg.DisableForks {
 		o.forksSem = nil

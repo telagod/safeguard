@@ -522,6 +522,8 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		CurrentHypothesis  string `json:"current_hypothesis,omitempty"`
 		IsCVEFocused       bool   `json:"is_cve_focused"`
 		QueueBlockedReason string `json:"queue_blocked_reason,omitempty"`
+		LastProgressAt     string `json:"last_progress_at,omitempty"`
+		Stagnant           bool   `json:"stagnant"`
 	}
 	// One grouped query for verified-loot counts (this endpoint is polled by the
 	// home, runs and system pages; a per-run ListLoot loop was N+1 round-trips).
@@ -530,6 +532,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, run.ID)
 	}
 	verified, _ := s.Store.CountVerifiedLootByRun(r.Context(), ids)
+	lastProg, _ := s.Store.LastEventTimesByRuns(r.Context(), ids)
 	// Batch-load Item numbers/titles for all referenced item_ids (avoids N+1 and 32-char hex display).
 	itemNums, itemTitles := s.lookupItemMeta(r.Context(), list)
 	depths := map[string]manager.RunCardDepth{}
@@ -551,10 +554,19 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		run.ItemNumber = itemNums[run.ItemID]
 		run.ItemTitle = itemTitles[run.ItemID]
 		run.Title = cardTitleForRun(run, bc)
+		lastStr := ""
+		stagnant := false
+		if t, ok := lastProg[run.ID]; ok {
+			lastStr = t.UTC().Format(time.RFC3339)
+			stagnant = run.Status == store.RunStatusRunning && time.Since(t) > 30*time.Minute
+		} else if run.Status == store.RunStatusRunning {
+			stagnant = true
+		}
 		cards = append(cards, runCard{
 			Run: run, VerifiedCount: verified[run.ID],
 			HypTotal: d.HypTotal, HypVerified: d.HypVerified, HypActive: d.HypActive, HypOpen: d.HypOpen, HypRefuted: d.HypRefuted,
 			ExpansionCycle: d.ExpansionCycle, CurrentHypothesis: d.CurrentHyp, IsCVEFocused: d.IsCVEFocused, QueueBlockedReason: d.QueueBlocked,
+			LastProgressAt: lastStr, Stagnant: stagnant,
 		})
 	}
 	writeJSON(w, 200, map[string]any{"items": cards})

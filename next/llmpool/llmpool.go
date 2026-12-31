@@ -284,7 +284,27 @@ func (p *chainProvider) order(req llm.Request) []*Member {
 		})
 		return all
 	}
-	return rotateGroups(open, p.rr.Add(1)-1)
+	// Soft-degrade members that are failing right now but whose breaker hasn't
+	// tripped yet (e.g. 1-2 consecutive 502s): keep them in the chain but after
+	// healthy members so callers do not hit a known-bad profile first every time.
+	rotated := rotateGroups(open, p.rr.Add(1)-1)
+	if len(rotated) > 1 {
+		healthy := make([]*Member, 0, len(rotated))
+		degraded := make([]*Member, 0, len(rotated))
+		now := time.Now()
+		for _, m := range rotated {
+			st := p.health.Get(m.ID)
+			if st.Fails > 0 && !st.LastAt.IsZero() && now.Sub(st.LastAt) < 5*time.Minute {
+				degraded = append(degraded, m)
+			} else {
+				healthy = append(healthy, m)
+			}
+		}
+		if len(degraded) > 0 && len(healthy) > 0 {
+			return append(healthy, degraded...)
+		}
+	}
+	return rotated
 }
 
 func rotateGroups(in []*Member, n uint64) []*Member {

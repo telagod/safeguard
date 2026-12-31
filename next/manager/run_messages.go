@@ -32,6 +32,16 @@ func (m *Manager) SendRunMessage(ctx context.Context, runID, botID, message, mod
 	if err != nil {
 		return nil, err
 	}
+	if mode == "wrap_up" {
+		m.mu.Lock()
+		ar := m.active[runID]
+		m.mu.Unlock()
+		if ar != nil {
+			if o := ar.orch.Load(); o != nil {
+				o.RequestWrapUp(message)
+			}
+		}
+	}
 	m.deliverPendingMessagesToRun(runID)
 	m.emitEvent(runID, &store.Event{Kind: "bot_message", Text: "📨 Bot 发来调度消息：" + clipRunesBody(message, 400), Data: map[string]any{"msg_id": rm.ID, "mode": mode}})
 	return rm, nil
@@ -41,11 +51,13 @@ func (m *Manager) SendRunMessage(ctx context.Context, runID, botID, message, mod
 func (m *Manager) deliverPendingMessagesToRun(runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pending, err := m.store.ListPendingBotToRun(ctx, runID, 20)
-	if err != nil || len(pending) == 0 {
+	grouped, err := m.store.ClaimPendingBotToRunMulti(ctx, []string{runID}, 20)
+	if err != nil {
 		return
 	}
-	m.deliverPendingListToRun(runID, pending)
+	if pending := grouped[runID]; len(pending) > 0 {
+		m.deliverPendingListToRun(runID, pending)
+	}
 }
 
 func (m *Manager) deliverPendingListToRun(runID string, pending []*store.RunMessage) {
@@ -61,16 +73,19 @@ func (m *Manager) deliverPendingListToRun(runID string, pending []*store.RunMess
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var okIDs []int64
+	var okIDs, leftIDs []int64
 	for _, pm := range pending {
 		if o.SteerFromBot(pm.Body) {
 			okIDs = append(okIDs, pm.ID)
 		} else {
-			break // steer channel full, retry next delivery cycle
+			leftIDs = append(leftIDs, pm.ID)
 		}
 	}
 	if len(okIDs) > 0 {
 		_ = m.store.MarkBotMessagesDeliveredToWorker(ctx, okIDs)
+	}
+	if len(leftIDs) > 0 {
+		_ = m.store.RequeueBotMessages(ctx, leftIDs)
 	}
 }
 
@@ -93,9 +108,9 @@ func (m *Manager) messageDeliveryLoop(ctx context.Context) {
 			if len(ids) == 0 {
 				continue
 			}
-			// ONE batched SELECT for all active runs instead of N per-run queries.
+			// ONE batched atomic claim for all active runs instead of N per-run queries.
 			qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			grouped, err := m.store.ListPendingBotToRunMulti(qctx, ids, 20)
+			grouped, err := m.store.ClaimPendingBotToRunMulti(qctx, ids, 20)
 			cancel()
 			if err != nil {
 				continue
@@ -130,10 +145,13 @@ func (m *Manager) forwardMessageToBot(runID, botID, originChatID, kind, body str
 	for k, v := range extra {
 		meta[k] = v
 	}
+	if strings.TrimSpace(botID) == "" {
+		return // operator-owned run without a bot: nothing to deliver to, do not insert an orphan row
+	}
 	rm, err := m.store.InsertRunMessage(context.Background(), &store.RunMessage{
 		RunID: runID, Direction: "run_to_bot", Kind: kind, Body: clipRunesBody(body, 1800), BotID: botID, Meta: meta,
 	})
-	if err != nil || botID == "" {
+	if err != nil {
 		return
 	}
 	_ = rm
@@ -154,34 +172,45 @@ func (m *Manager) forwardMessageToBot(runID, botID, originChatID, kind, body str
 	if len(b.pending) > 30 {
 		b.pending = b.pending[len(b.pending)-30:]
 	}
-	if b.timer != nil {
-		b.timer.Stop()
+	// Anchor the batching window to the first buffered message: a steady stream
+	// of worker events must not keep resetting the timer and starve the Bot.
+	if b.timer == nil {
+		b.timer = time.AfterFunc(12*time.Second, func() {
+			b.mu.Lock()
+			items := append([]string(nil), b.pending...)
+			b.pending = nil
+			b.timer = nil
+			b.mu.Unlock()
+			m.flushMessagesToBot(b.runID, b.botID, b.chatID, items)
+		})
 	}
-	b.timer = time.AfterFunc(12*time.Second, func() {
-		b.mu.Lock()
-		items := append([]string(nil), b.pending...)
-		b.pending = nil
-		b.mu.Unlock()
-		m.flushMessagesToBot(b.runID, b.botID, b.chatID, items)
-	})
 	b.mu.Unlock()
 	m.runMsgBatchesMu.Unlock()
 }
 
 func (m *Manager) flushMessagesToBot(runID, botID, originChatID string, items []string) {
-	if len(items) == 0 || botID == "" {
+	if botID == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Atomically claim unread run_to_bot rows for this run so each message is reported once.
-	unread, _ := m.store.TakeUnreadRunToBot(ctx, runID, 30)
+	unread, uerr := m.store.TakeUnreadRunToBot(ctx, runID, 30)
+	if uerr != nil {
+		return // claim failed: leave rows unread for the next cycle instead of double-reporting
+	}
 	var detailLines []string
 	for _, u := range unread {
 		detailLines = append(detailLines, "• ["+u.Kind+"] "+u.Body)
 	}
 	if len(detailLines) == 0 {
+		if len(items) == 0 {
+			return
+		}
 		detailLines = items
+	}
+	if len(items) == 0 && len(unread) == 0 {
+		return
 	}
 	r, err := m.store.GetRun(ctx, runID)
 	if err != nil {

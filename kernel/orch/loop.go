@@ -129,10 +129,20 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 					break
 				}
 				o.expansionCycle++
+				if o.WrapUpRequested() {
+					stopReason = "bot_wrap_up"
+					break
+				}
 				if bo := o.deepCycleBackoff(ctx); bo > 0 {
-					o.emitData("deep_cycle", res.Rounds, fmt.Sprintf("深度循环无新战果退避休眠 %s（已连续 %d 个周期无新增战果；任务保持无限运行，休眠后自动复查新线索）", bo.Round(time.Minute), o.deepIdleCycles), map[string]any{"backoff_sec": int(bo.Seconds())})
-					if o.sleepCtx(ctx, bo) {
+					o.emitData("deep_cycle", res.Rounds, fmt.Sprintf("深度循环无新战果短退避 %s（已连续 %d 个周期无新增战果；新指令会立即唤醒）", bo.Round(time.Second), o.deepIdleCycles), map[string]any{"backoff_sec": int(bo.Seconds())})
+					// Wakeable sleep: exit immediately when new steer arrives so Bot steering
+					// and wrap_up are never delayed by a multi-minute sleep.
+					if o.sleepInterruptibleBySteer(ctx, bo) {
 						stopReason = o.stopReasonForCtx(ctx)
+						break
+					}
+					if o.WrapUpRequested() {
+						stopReason = "bot_wrap_up"
 						break
 					}
 				}
@@ -177,6 +187,10 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 		o.hypTrackMu.Lock()
 		o.activeHypID = ""
 		o.hypTrackMu.Unlock()
+		if o.WrapUpRequested() {
+			stopReason = "bot_wrap_up"
+			break
+		}
 		switch seg.Kind {
 		case "timeout", "cancelled":
 			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypOpen })
@@ -1305,6 +1319,22 @@ func (o *Orch) hasEvaluatedCredentialLocked(key string) bool {
 	return false
 }
 
+func (o *Orch) sleepInterruptibleBySteer(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return true
+		case <-o.steerWake:
+			// New instruction pending: let PreStep deliver it on next work item instead of sleeping further.
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
 func (o *Orch) sleepCtx(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -1495,13 +1525,22 @@ func (o *Orch) deepCycleBackoff(ctx context.Context) time.Duration {
 		return 0
 	}
 	o.deepIdleCycles++
+	// On 2nd and 4th idle cycles, proactively notify the supervising Bot that the
+	// current deep strategy is plateauing and suggest redirect/wrap_up (non-blocking).
+	if o.deepIdleCycles == 2 || o.deepIdleCycles == 4 || o.deepIdleCycles == 8 {
+		o.emitData("run_message", int(o.roundsUsedSnapshot()),
+			fmt.Sprintf("深度循环已连续 %d 轮没有新增已验证战果（当前已验证关键点 %d 个）。建议负责 Bot 审阅当前战线与死路，决定：1) send_run_message 指定全新的具体子方向/CVE/资产；2) 目标已达成则 mode=wrap_up 收尾归档；3) 继续由 worker 自拓新维度。", o.deepIdleCycles, cur),
+			map[string]any{"msg_kind": "stagnation", "idle_cycles": o.deepIdleCycles})
+	}
+	// Short backoff only (cap 10m) — holding a concurrency slot asleep for 60m starves
+	// the queue (we saw a run queued for 19h) while ignoring steer messages during sleep.
 	switch {
 	case o.deepIdleCycles >= 6:
-		return 60 * time.Minute
+		return 10 * time.Minute
 	case o.deepIdleCycles >= 4:
-		return 30 * time.Minute
+		return 6 * time.Minute
 	case o.deepIdleCycles >= 2:
-		return 15 * time.Minute
+		return 3 * time.Minute
 	default:
 		return 0
 	}
@@ -1539,11 +1578,13 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 - 已试过的死路与受阻线索（避免原样重复 payload，但要换机制/编码/协议/新端点）：
 %s
 
+本周期指定主攻维度（防止与上一轮重复）：%s
+
 行动要求（最多 %d 轮工具调用，必须充分利用工具）：
 1. 读取 NOTES.md、facts.log 与 ../skills-ro/ 里相关 Skill 指南，用 bash 真实执行探测脚本。
 2. 挖掘新的攻击维度（CVE 主线优先）：先检查是否已识别组件的精确版本但未匹配的 CVE（运行 ./.orch-bin/orch-cve search "<产品>" --version <版本> 与 orch-cve poc <CVE-ID> 拉取 PoC 复测）；再挖掘隐藏接口/参数、子域或相关 IP 资产（./.orch-bin/orch-platform list_assets、./.orch-bin/orch-intel web_search / shodan）、JS bundle 源码审计、认证绕过变体、SSRF/反序列化/RCE 链条组合等。不要把时间浪费在反复盲搜公开仓库泄露 Key 上。
 3. 每发现值得验证的新方向立即输出一行 HYPOTHESIS: {"title":"...","target":"具体 host:port 或 URL","kind":"...","location":"...","note":"线索与测法"}（至少尝试提出 2-5 个具体可执行的新战线假设）。
-4. 如果发现确认的可利用战果，直接写 PoC 脚本并输出 CLAIM。最后一行输出 INIT_DONE。`, cycle, firstNonEmptyStr(clipRunesStr(known.String(), 3000), "（暂无）"), firstNonEmptyStr(clipRunesStr(deadText.String(), 3500), "（暂无）"), maxRounds)
+4. 如果发现确认的可利用战果，直接写 PoC 脚本并输出 CLAIM。最后一行输出 INIT_DONE。`, cycle, firstNonEmptyStr(clipRunesStr(known.String(), 3000), "（暂无）"), firstNonEmptyStr(clipRunesStr(deadText.String(), 3500), "（暂无）"), deepCycleStrategyFocus(cycle), maxRounds)
 
 	processedSeq := int64(0)
 	for r := 0; r < maxRounds; r++ {
@@ -1619,8 +1660,20 @@ func (o *Orch) flushNewBotMessages(sess *session.Session) {
 		return
 	}
 	events := sess.Events()
+	// The event Seq is session-local (each fresh segment restarts at 1), so track
+	// the cursor per session identity, not per Orch: otherwise after the first
+	// segment advances the cursor, every later segment's Seq is <= cursor and all
+	// its REPLY_TO_BOT / ASK_BOT lines are silently dropped.
+	sessKey := sess.ID()
+	if sessKey == "" {
+		sessKey = fmt.Sprintf("%p", sess)
+	}
 	o.repliedSeqMu.Lock()
 	defer o.repliedSeqMu.Unlock()
+	if o.lastBotMsgSessKey != sessKey {
+		o.lastBotMsgSessKey = sessKey
+		o.lastBotMsgSeq = 0
+	}
 	maxSeen := o.lastBotMsgSeq
 	var emitList []botMsgParsed
 	for _, ev := range events {
@@ -1660,3 +1713,17 @@ func minInt(a, b int) int {
 // RoundCount and TokenCount expose real-time model-step progress for UI display.
 func (o *Orch) RoundCount() int   { return int(o.roundsUsedSnapshot()) }
 func (o *Orch) TokenCount() int64 { return o.totalTokensUsed() }
+
+// deepCycleStrategyFocus rotates primary attack dimensions across deep cycles so
+// the loop does not keep rediscovering the same generic CVE/key-hunting angles.
+func deepCycleStrategyFocus(cycle int) string {
+	foci := []string{
+		"组件精确版本审计 + 未匹配 CVE 利用链（用 orch-cve search --version 严格比对已识别版本区间，拉 PoC 本地改造验证）",
+		"攻击面扩张：从已发现 IP/域名/证书/仓库反查关联子域与相邻端口（list_assets、证书透明日志、JS bundle 端点抽取）",
+		"认证与边界绕过：JWT/OAuth/OIDC 配置缺陷、反向代理 Host/路径归一化差异、SSRF 到内部元数据/内部 API（非内网禁止段）、会话固定",
+		"已确认战果链式放大：把已有凭据/会话/文件读取能力组合到下一跳（读取配置文件中的二级凭据、横向鉴权复用、提权到控制面）",
+		"源码与供应链审计：拉取目标开源组件对应版本源码做静态审计，定位未公开 PoC 的逻辑/反序列化/注入点",
+		"隐藏接口与参数污染：从 robots/sitemap/swagger/graphql/OpenAPI/前端 sourcemap 找未鉴权调试/管理接口与参数级绕过",
+	}
+	return foci[cycle%len(foci)]
+}

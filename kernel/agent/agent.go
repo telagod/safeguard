@@ -138,7 +138,12 @@ type Options struct {
 	// ToolContextEnricher attaches per-agent state to every tool call's context.
 	// ScopeCleaner is closed when the agent closes.
 	ToolContextEnricher ToolContextEnricher
-	ScopeCleaner        func() error
+	// KeepSessionOpen makes Close() flush but NOT close the underlying Session
+	// file. Required when the Session handle is pooled/reused across turns (e.g.
+	// the Bot session cache): closing it leaves the writer nil so later appends
+	// only live in memory and are lost on restart.
+	KeepSessionOpen bool
+	ScopeCleaner    func() error
 }
 
 // subscriber is one event listener (one active Prompt iterator). Events are
@@ -511,6 +516,9 @@ func (a *Agent) Close() error {
 	}
 	if a.opts.ScopeCleaner != nil {
 		_ = a.opts.ScopeCleaner()
+	}
+	if a.opts.KeepSessionOpen {
+		return a.sess.Sync()
 	}
 	return a.sess.Close()
 }
