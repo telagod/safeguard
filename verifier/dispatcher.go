@@ -230,7 +230,7 @@ func (d *Dispatcher) verifySingle(ctx context.Context, cand CandidateContext, fo
 		vKey = selectedYAML.ID
 	}
 
-	cacheKey := cacheDigest(vKey, cand.Secret, cand.Secondary, cand.BaseURL, cand.TargetHost, cand.TargetPort)
+	cacheKey := cacheDigest(vKey, cand.Secret, cand.Secondary, cand.BaseURL, cand.TargetHost, cand.TargetPort) + "\x00" + strings.ToLower(cand.Provider) + "\x00" + strings.ToLower(cand.SecretKind)
 	if force == "" {
 		if cached, ok := d.getCache(cacheKey); ok {
 			return cached
@@ -315,6 +315,11 @@ func (d *Dispatcher) getCache(key string) (Outcome, bool) {
 }
 
 func (d *Dispatcher) putCache(key string, out Outcome) {
+	// Never cache transient network/proxy failures or inconclusive results:
+	// caching "unreachable" hid recoverable credentials for 10 minutes.
+	if out.Liveness != LivenessLive && out.Liveness != LivenessRevoked {
+		return
+	}
 	now := time.Now()
 	d.cacheMu.Lock()
 	defer d.cacheMu.Unlock()
