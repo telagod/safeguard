@@ -48,12 +48,15 @@ func (m *Manager) runPlatformBroker(ctx context.Context, r *store.Run, workDir s
 	// Keep broker alive for the whole run; inotify-driven, bounded 16-way concurrency
 	// so one 100s hanging HTTP request never stalls other bridge ops.
 	watchBridgeDir(ctx, reqDir, resDir, 16, func(name string) {
-		reqPath := filepath.Join(reqDir, name)
-		raw, rerr := os.ReadFile(reqPath)
+		claimed, ok := claimBridgeRequest(reqDir, name)
+		if !ok {
+			return
+		}
+		defer os.Remove(claimed)
+		raw, rerr := os.ReadFile(claimed)
 		if rerr != nil {
 			return
 		}
-		_ = os.Remove(reqPath) // claim (loser of race fails ReadFile next tick)
 		var req bridgeRequest
 		_ = json.Unmarshal(raw, &req)
 		id := strings.TrimSuffix(name, ".json")

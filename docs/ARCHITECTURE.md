@@ -115,7 +115,7 @@ Two standalone subsystems live alongside the legacy panel and share only `sandbo
 | --- | --- | --- |
 | `kernel/` | Self-contained 2-tool LLM harness (`llm`, `agent`, `session`, `tool`, `tools`, `sandbox`, `preset`, `runner`). `minimal` preset = `bash` + `str_replace_editor`, no approvals. | `cmd/safeguard-minimal` |
 | `kernel/orch` | Long-horizon host orchestrator on top of the kernel: hypothesis ledger, hot handoff, rolling verbatim compactor, independent verifier (script replay + baseline differential), sandbox helper scripts, read-only fork scouts, journal recovery, plain-language reports. Authoritative doc: `docs/orchestration-design.md`. | `cmd/safeguard-auto` (requires `safeguard-runner`) |
-| `next/` | Multi-run web platform: PostgreSQL (4 `v2_` tables only), AES-GCM model keys, host workspace preparation, REST/SSE server, embedded SPA, curated skills. | `cmd/safeguard-next` + `Dockerfile.next` / `docker-compose.next.yml` |
+| `next/` | Multi-run web platform: PostgreSQL (4 `v2_` tables only), AES-GCM model keys, host workspace preparation, REST/SSE server, embedded SPA, curated skills. | `cmd/safeguard-next` + `Dockerfile.next` / `Dockerfile.next.prebuilt` / `docker-compose.next.yml` (includes `platform-egress` proxy sandbox, `kernel/session` harness, AIMD pressure scheduler, L0–L3 storage guard). Production resource/perf/ops handbook: `docs/performance-and-resource-hardening.md` |
 
 Trust boundaries for the new subsystems: sandbox isolation + frozen scope from `safeguard-runner` (no approval gates); `command may have already run` is preserved on protocol-3 policy fence errors (commands are never resent); credential auto-discovery only records redacted leads unless a `CredentialVerifier` is explicitly configured; reports (`report.md`, `open_leads.md`) are written 0600.
 
@@ -129,4 +129,5 @@ Trust boundaries for the new subsystems: sandbox isolation + frozen scope from `
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
 - `docs/orchestration-design.md` for the new autonomous orchestration architecture (`kernel/orch`, `next/`, `cmd/safeguard-auto`).
+- `docs/performance-and-resource-hardening.md` for model `max_tokens`/retry/cache semantics, session & bridge performance, AIMD CPU scheduling, L0–L3 storage policy, container quotas, and the 80-second `deploy-red142.sh` pipeline.
 - `scripts/verify.sh` to reproduce the CI checks locally.

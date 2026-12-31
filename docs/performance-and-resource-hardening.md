@@ -1,0 +1,311 @@
+# safeguard-next 性能、资源与模型调用深度治理手册
+
+本文档记录 2026-12-31 在 `feat/infra-rewrite` 分支上完成并部署到生产（red142，7 vCPU / 8GB RAM / 144GB 磁盘）的三轮性能、磁盘、并发与模型调用链治理。
+涵盖**根因分析、修复机制、不可破坏的安全/合规不变量、配置参数、快速部署流水线与回滚方式**，供后续开发与线上排障参考。
+
+相关核心提交（按时间顺序）：
+
+| 阶段 | 代表提交 | 主题 |
+| --- | --- | --- |
+| 凭据细分与强制代理沙箱 | `f3e8eb6b` / `52dd5406` | `platform-egress` 代理沙箱统一出口；`status_class` + `http_status` 细分；取消 300 条上限；`AQ.`/`AIza` 严格归为 AI Studio |
+| 磁盘与 CPU 基线治理 | `4c700b7b` / `7e5c9de4` / `58e057cc` | 修复 `session.load` O(N²) bug；Bot 会话缓存池；AIMD 稳态并发窗口；存储守护 L3/归档/会话压缩修复 |
+| Batch 1+2 模型与运行时深度优化 | `e12fffa6` | `max_tokens` 省略、重试收敛与 `Retry-After`、Provider 连接池复用、Anthropic 缓存断点、inotify 并发桥接、DeepLoop 退避休眠、超时免毁容器、审计批量入库与轮转修复 |
+| 构建缓存与快速部署 | `8a80dd8a` / `30ee990e` | Dockerfile BuildKit Go 缓存挂载、容器日志轮转与内存限额、`Dockerfile.next.prebuilt` + `scripts/deploy-red142.sh` |
+
+---
+
+## 1. 线上基线对比（治理前 → 治理后）
+
+| 指标 | 治理前 | 治理后实测 |
+| --- | --- | --- |
+| 根分区磁盘占用 | 70%（可用 44GB），Docker 构建缓存/孤儿快照积压约 30GB | 47%–48%（可用 76GB），runner 自动保养防止再堆积 |
+| 系统负载（load avg 1m） | 峰值 74，长期 18–35 | 常态 4–10 |
+| 主进程 `safeguard-next` CPU | 约 300%（3 核跑满） | 约 17%–40%（冷启动恢复期约 100%，数分钟内回落） |
+| Worker 单容器资源配额 | 2 vCPU、2GB 内存（另加 ~832MB tmpfs），22 并发理论预算超 44GB RAM / 44 vCPU | 默认 1 vCPU、1GB 内存，容器日志 `5m × 2` 轮转 |
+| 单条战线模型卡死时的最坏请求放大 | 5 次/渠道 × 16 次外层 ≈ 80 倍全上下文 POST，且每次重试向 session 追加重复 user 消息 | 单一层级重试：内层 1 次、外层最多 6 次并遵守 `Retry-After`；原地重跑不追加重复消息 |
+| `max_tokens=0`（用户留空）实际行为 | 仍强制发送 `8192`，长脚本/PoC 被截断触发续写 | OpenAI 兼容渠道**彻底省略字段**；Anthropic 兜底 `64000` |
+| 单次代码增量部署耗时 | 5–10 分钟（含前端在 BuildKit 内冷构建 5–6 分钟） | `scripts/deploy-red142.sh` 全流程 **约 80 秒**（本地 6s 前端 + 远端 Go 缓存增量编译） |
+
+---
+
+## 2. 模型请求参数与缓存策略
+
+### 2.1 `max_tokens` 语义（主人规则：一般不设置，模型原生至少 64k/128k/300k+）
+
+代码链路：`models.Config.MaxTokens` → `manager` 写入 `orch.Config.ModelMaxTokens` → `orch.modelMaxTokens()` → `llm.Request.MaxTokens` → `ProviderConfig.MaxTokens` / `sdk_*`。
+
+- **OpenAI / OpenAI-Compatible（含 DeepSeek、OpenRouter 兼容网关等）**：
+  - `req.MaxTokens == 0` 且 `cfg.MaxTokens == 0` 时，**不写入 `params.MaxTokens`，也不写入 `params.MaxCompletionTokens`**（见 `kernel/llm/sdk_openai.go` 与回归测试 `TestOpenAIBuildParamsOmitsMaxTokensWhenZero`）。
+  - 显式配置 `MaxTokens > 0` 时严格按用户设置发送。
+- **Anthropic Messages API**：协议强制要求 `max_tokens` 字段必填。未配置时兜底为 `64000`（避免低值截断长输出）；用户显式配置优先。
+- **维护约束**：不要在 `kernel/orch/orch.go`、`loop.go` 或 `next/agents/runtime.go` 重新引入 8192 硬编码默认值。Bot 运行时 `MaxTokens: 0` 同样走上述省略逻辑（仅用于控制 compaction budget 的估算逻辑与 max_tokens 解耦）。
+
+### 2.2 重试单一所有者原则与 `Retry-After`
+
+历史上三层重试叠加导致 429/5xx 时请求量放大 80 倍并打挂网关。现行规则：
+
+1. **Provider 内层 `llm.WithRetry`**（`next/llmcfg/llmcfg.go` `retryConfig`）：
+   - 默认 `MaxRetries = 1`，退避 800ms–15s；用户在 profile 的 `connect` 重试规则中显式配置时仍以用户值为准。
+   - 只在尚未发出任何流式文本/工具事件时重试，保证不重复吐字。
+2. **LLM 连接池 `llmpool`**：负责按 `Rank`/`Priority` 在多个渠道间故障切换（`bind_fallback=true` 时绑定渠道也可回退到池）。池耗尽时返回 `fmt.Errorf("%w: %w", ErrExhausted, lastErr)` **双 unwrap**，保留原始 `*llm.Error` 的 `StatusCode` / `RetryAfter` / `IsContextExceeded` 语义；若最终错误为上下文超限，包装 `poolExhaustedContextErr` 使 `llm.IsContextExceeded(err)` 返回 `true`，交给上层 compaction 而不是盲重试。
+3. **Orch 外层战线重试**（`kernel/orch/loop.go`）：
+   - 仅对 `isRecoverableModelError` 判定的可恢复错误（429、5xx、传输层 EOF/timeout/reset 等）重试，上限 **6 次**（init pass 4 次）；401/403/400（非上下文超限）不重试。
+   - 退避取 `max(modelRetryBackoff(attempt), llm.RetryAfterFor(err))`。`kernel/llm/sdk_openai.go` 从响应头解析 `Retry-After` 填入 `Error.RetryAfter`；`retry.go` 内部退避同样尊重 `Retry-After`（封顶 2 分钟）。
+   - **关键**：重试前设置 `emptyRetry = true`，使下一轮调用 `ag.Prompt("")`。`kernel/agent/agent.go` 在 `text == ""` 时不会向 inbox/session 追加新 user 消息，而是基于已有上下文原地重跑驱动循环——既避免重复追加 hypothesisPrompt 撑爆上下文，也保护前缀 prompt cache。
+   - 严禁在传输层重试分支写 `sess.AppendUserMessage(...)` 伪造系统提示。
+
+### 2.3 Prompt Cache 亲和与 `chainProvider` 缓存
+
+- **连接池与 Provider 复用**：`chainProvider`（`next/llmcfg/llmcfg.go`）以前每次 `Stream` 都 `resolveMembers` → `BuildProvider` → 新建 `http.Transport`（空连接池），并新建 `llmpool`（轮询计数器 `rr` 归零）。现通过 `chainProvCache`（按成员 ID/Model/Priority 签名 + 15 秒时间桶作 key）缓存 `members` 与 `pool`：
+  - profile 编辑最多 15 秒内生效，同时同一 `chainProvider` 跨请求复用底层 `http.Client` 连接池。
+  - LLM 默认出口代理 Transport 由 `proxyhttp.CachedTransportForProxy(proxyURL)` 按代理地址全局复用，配置 `MaxIdleConns=256`、`MaxIdleConnsPerHost=64`、`ForceAttemptHTTP2=true`，`DialContext` 仍严格限制只能拨向代理地址（杜绝绕过沙箱直连目标）。
+- **会话头稳定化**：`SessionHeaderMode=custom` 时值为 `"safeguard-profile-" + c.ID`（原来是 `UnixNano()` 每步变一次，导致网关 sticky session 永远失效）；`SessionHeaderMode=auto` 时发送 `X-Session-Id: safeguard-profile-<id>`。
+- **`prompt_cache_key_mode`**：当设置为 `session` 或 `auto` 且格式为 OpenAI 兼容时，`ProviderConfig.PromptCacheKey = "safeguard-sess-<id>"` → `openai.ChatCompletionNewParams.PromptCacheKey`。
+- **Anthropic `cache_control` 断点**：`kernel/llm/sdk_anthropic.go` 在 3 处设置 `anthropic.NewCacheControlEphemeralParam()`（协议上限 4 处）：System 最后一个 block、Tools 最后一个 `ToolUnionParam`、最后一条 Message 的最后一个 `ContentBlockParamUnion`。
+
+---
+
+## 3. 上下文加载与会话文件压实
+
+### 3.1 `session.load` O(N²) 根因修复
+
+`kernel/session/session.go` 原先在 `for i, ln := range splitLines(raw)` 循环内执行 `len(splitLines(raw))`——每一行都重新遍历并分配整个 15MB 文件的切片数组，导致单次 Open 接近数十亿次操作（主进程 300% CPU 的主因）。
+
+- 现改为打开时只 `splitLines(raw)` 一次并预分配容量；非末行终止判断用 `raw[committedBytes+len(ln)] == '\n'` O(1) 检查。
+- 回归测试 `TestSessionLoadLinearOnLargeLog`：8000 行日志 Open 必须 < 3s（实测 ~0.13s）。
+
+### 3.2 Bot 会话缓存池与 LRU（`next/agents/session_cache.go`）
+
+- `botSessionCache` 以路径缓存 `*session.Session` 句柄（内部 `s.mu` 互斥保护并发 Append），避免每轮对话重放十几 MB JSONL。
+- **LRU 上限 64 个**：超限时关闭最久未使用句柄并移出 map，避免历史群聊的 `events` 原始切片（含全量工具输出 JSON）无限占用 RSS 与文件描述符。
+- **写安全约束**：任何重写 `.jsonl` 磁盘文件的操作（如启动后台 `shrinkFile`、超过 8MB 触发的 `session.CompactLogFile`）都必须持有缓存锁、先 `Close` 并删除池中旧句柄再原子 `os.Rename`——否则旧句柄会写进已 unlink 的旧 inode 导致日志丢失。
+- `CompactLogFile`（`kernel/session/compact_file.go`）按完整用户消息边界折叠早期历史，保留尾部 `keepSurface` 条 surface 消息，不会切断 assistant tool_call 与 tool/result 配对。
+
+---
+
+## 4. 沙箱桥接与宿主 HTTP 工具
+
+### 4.1 inotify 事件驱动 + 有界并发（`next/manager/bridge_watch.go`）
+
+取代原先每个运行任务各跑 3 个 `250ms / 300ms / 400ms` 固定 `os.ReadDir` 空轮询（22 个任务每秒约 216 次空目录系统调用）：
+
+- `watchBridgeDir(ctx, reqDir, resDir, concurrency, handle)`：
+  - 用标准库 `syscall.InotifyInit1` / `InotifyAddWatch`（mask：`IN_CLOSE_WRITE | IN_MOVED_TO`，无新增第三方依赖）监听请求文件落盘事件，非阻塞读事件流通知 dispatch；inotify 不可用时回退 1s 轮询。
+  - 保留 **3s 安全兜底 ticker**，防止极端情况下丢事件导致请求滞留。
+  - 每个 bridge 使用固定容量信号量限制并发（平台桥 16、CVE 桥 6、Intel 桥 6），慢 HTTP 请求不再阻塞整任务的其它 bridge 操作；队列满时文件留在磁盘等下一事件/兜底 tick 拾取，不丢请求。
+  - 每 30s 清理 `resDir` 中超过 **5 分钟**未被客户端取走的孤儿 `.json` 响应文件，防 inode 与磁盘泄漏。
+- **领取竞争安全（原子认领，绝不重复执行）**：每个处理 goroutine 第一件事是调用 `claimBridgeRequest`——通过同目录 `os.Rename(reqDir/<id>.json, reqDir/.<id>.json.processing)` 原子改名认领（`watchBridgeDir` 派发器只匹配 `.json` 后缀，`.processing` 天然不可见）。**只有 Rename 成功的唯一胜者**才读取文件并执行请求（杜绝并发 goroutine 同时 `ReadFile` 成功后把同一个沙箱 HTTP/Intel 请求执行两遍的问题），完成后 `defer os.Remove(claimed)` 删除临时文件。若进程异常退出遗留 `.processing` 文件，后台每 30s sweep 会把超过 **2 分钟**未完成的 `.processing` 恢复原名 `.json` 重新排队（不打扰正在执行的请求）。所有响应写入采用 `.tmp` → `Rename` 原子替换，权限 `0666`（沙箱 uid 10001 可读）。并发唯一性由回归测试 `TestClaimBridgeRequestNeverDeliversTwice` 保护（20 个并发 goroutine 抢同一文件断言仅 1 人成功）。
+- **Python 客户端行为**：3 个 helper（`orch-platform`、`orch-cve`、`orch-intel`）读到响应后**立即 `os.remove(res_path)`**；平台桥客户端轮询间隔从固定 200ms 改为 **15ms 起、×1.4 退避到 120ms 封顶**，降低单次工具调用延迟。
+
+### 4.2 平台 HTTP 客户端共享 Transport
+
+`next/platformtools/tools.go` `ExecuteHTTPRequest`：
+
+- 不再每次 `proxyhttp.NewTransport(true)`（Clone 出来的是空连接池，导致每次重新 TCP+CONNECT 握手并遗留 60s 空闲连接）。改用 `proxyhttp.SharedInsecureTransport()`（进程级单例、允许目标自签名证书、但所有流量仍强制经 `platform-egress` 代理沙箱出口）。
+- 超时通过请求级 `context.WithTimeout` 控制（不修改共享 `http.Client.Timeout`）；读完前 256KB 正文后多 drain 4KB 并 `Close`，让连接归还 keep-alive 池。
+- `ScopeCheck`、`checkHostSafe`、重定向上限 5 次以及强制国内合规拒绝规则均保持不变。
+
+### 4.3 外部情报与 CVE 缓存
+
+- `next/intel`：`WebSearch`、`ShodanSearch`、`ShodanHost`、`FofaSearch` 外层包装 15 分钟 TTL 缓存 + **singleflight**（同 key 并发请求合并为一次上游调用），Key 包含查询词与条数（不含 API Key 明文），失败或空结果不缓存；条目超 2048 时顺带清理过期项。
+- `next/cve`：
+  - `Search` 先用本地 KEV/EDB/CVSS 算优先级排序并**截断到 `limit`**，再做 EPSS 网络富化（避免为一个 limit=12 的查询拉几百个 CVE 的 EPSS）。`epss:last` 缓存读写用 `epssCacheMu` 串行化，但网络请求在锁外执行；`need` 为空时不重复 UPSERT Postgres 缓存行。
+  - `FetchPoC` 的 nuclei YAML 与 Exploit-DB PoC 内容缓存 7 天（对应 commit/EDB ID 内容不可变）。
+
+---
+
+## 5. 账本同步、沙箱生命周期与审计
+
+### 5.1 账本同步免容器 exec
+
+`syncLedgerToSandbox` 原先把账本 base64 切成 4KB 环境变量，再 `backend.Exec(python3 -c ...)` 写 `<sandbox>/.orch_ledger.json`（每战线一次 `docker exec` + Python 解释器冷启动）。
+
+- 现通过 `orch.Config.HostSyncLedger` 回调由 `manager` 注入：在宿主机直接将 JSON 写入 `<WorkspaceRoot>/<runID>/<leaf>/work/.orch_ledger.json`（临时文件 `.tmp` + `os.Rename` 原子替换，`0644`）。
+- 路径严格校验：`filepath.Clean` 后拒绝 `..` 或绝对路径越界，且必须落在当前 run 的 `WorkspaceRoot/<runID>` 前缀内；不满足条件时回退到原有沙箱 exec 路径。
+
+### 5.2 命令超时不再销毁整台 Worker 容器
+
+- `sandbox/docker.go` 原先遇到命令超时（`exit 124` 且耗时达标）或上下文取消时直接 `removeExecWorker` 删除容器，导致同任务并行执行的其他命令一起失败、后续执行冷启动重建容器。
+- 现优先调用已有的 `killWorkerByProcScan`（在容器内以 uid=10001 身份执行 `safeguard-exec-wrap --kill-uid`），按 UID 清除包括 `setsid`/双 fork 在内的所有残留进程；**只有扫描失败时才回退销毁容器**。这样既能清除沙箱内逃逸进程，又保留挂载与容器实例。
+
+### 5.3 Egress 审计 Tailer（`next/audit/audit.go`）
+
+- **文件轮转恢复**：跟踪 `fileIno`。当文件 inode 变化或 `st.Size() < off`（10MB 日志轮转为 `.1` 并重建空文件）时，先从旧偏移量把 `.1` 的剩余完整行读完，再从 offset 0 读取新 `egress.jsonl`。数据库唯一约束 `(run_id, ts, host, port, decision, resolved_ip)` 保证跨界重复行 `ON CONFLICT DO NOTHING` 去重，不会重复触发 `onEvent`（避免 `v2_events` 再次膨胀）。
+- **批量入库与偏移安全**：每次积攒最多 200 行批量调 `Store.InsertEgressEventsBatch`（`unnest` 多行 `INSERT ... RETURNING`，单次往返）。数据库写入失败时**不推进 offset**，下轮 1.5s 重试，不再静默丢审计数据。
+- **生命周期清理**：`loop` 退出时（ctx 取消或 `Stop`），在 `defer` 中删除 `t.tails[runID]`（仅当 map 中仍指向本实例）和 `t.offsets[runID]`。`Manager.execute` 结束 `defer` 中也调用 `m.audit.Stop(runID)`，确保任务结束后无残留 goroutine 和内存条目。
+
+---
+
+## 6. DeepLoop 无限自治的防空转收敛
+
+普通非验证任务的设定为 `MaxRounds=-1`、`MaxHypothesisAttempts=-1`、`DeepLoop=true`（无限轮次不退出）。为避免账本打空后无限重打已知死线索，新增以下约束（`kernel/orch/loop.go`）：
+
+1. **死线索重开上限与分数保留**：`reopenExhaustedForDeepCycle` 不再把负的 `PriorityScore` 清零；每个耗尽假设在 run 生命周期内最多被重开 **2 次**（`o.deepReopenCounts` 记录）。
+2. **连续零战果深度周期退避休眠**：进入新深度周期前调用 `deepCycleBackoff(ctx)`，对比全账本去重后的已验证战果键总数 `totalVerifiedKeyCount()`：
+   - 有新增战果 → 空闲计数清零，立即全速推进。
+   - 连续零新增战果第 2–3 个周期 → 休眠 **15 分钟**；第 4–5 个周期 → 休眠 **30 分钟**；第 6 个周期起 → 每次休眠 **60 分钟**。
+   - 休眠通过 `sleepCtx` 执行（可被停止/取消立即唤醒），休眠前发出 `deep_cycle` 事件说明退避原因。**任务依然保持运行状态，不会自动 `done` 或 `error`**。
+
+---
+
+## 7. 存储守护与磁盘治理（L0–L3）
+
+文件：`next/manager/storage_guard.go`；周期检查：每 2 分钟一次。
+
+### 7.1 存储分级与绝对不可触碰项
+
+- **L0（永不清理）**：凭据（`v2_credentials` 密文 + 明文 API 展示）、漏洞战果与 PoC 原文（`v2_loot.poc_content`）、数据库中的关键证据。
+- **L1（永不删除，只做压缩归档）**：
+  - 文件维度：`.secrets/`、`NOTES.md` / `notes*.md`、`report.md`、`open_leads.md`、`ledger.json`、会话 `.jsonl` 与压缩归档 `sessions.tar.gz`。
+  - `archiveL1ReportsToPG` 将报告/笔记/账本快照写入 `v2_settings`（`l1_doc:` 前缀）。现在 `NOTES.md` 也做内容与既有归档比对，未变化跳过写库（消除多 MB blob 反复 UPSERT 造成的死元组和 WAL）。
+- **L2（默认保留）**：PoC 脚本、`.py/.sh/.go/.js/.json/.txt` 等文本代码（>512KB 非文本仍按 L3 规则判断）。
+
+### 7.2 L3 清理规则与阈值
+
+- **默认软阈值 62%、硬阈值 72%**（原 75%/85% 导致 70% 时永不清理；线上 `platform_settings.retention` 已写入 62/72）。配置校验范围 `50..95`。
+- **清理模式**（每 2 分钟自动巡检触发）：
+  - `usedPct >= hard` → `hard`（额外清理孤儿任务目录 `cleanOrphanTaskDirs`）；
+  - `usedPct >= soft` → `compress`；
+  - `usedPct >= soft - 10`（即默认 ≥52%） → `light`（轻量增量：非运行任务 L3 清理 + 4h 旧压缩包清理 + 缓存哈希去重）；
+  - 更低时 → 每 10 个 tick（约 20 分钟）跑一次 `light`。
+- **非运行任务（不在 `m.active` 且非 queued/running）**：`cleanL3LargeFiles` 在所有模式下清理其 `L3` 文件（`.apk/.ipa/.zip/.tar/.tgz` 等下载包、`.git` 对象目录、>1MB 大文件等），写 `.cleaned.json` 标记来源与大小；`cleanL3LargeFiles` 对 `liveRuns` 目录直接 `filepath.SkipDir` 不深入扫描。
+- **运行中任务的旧原始下载压缩包**（`cleanStaleArchivesInLiveRuns`，在 `light`/`compress`/`hard` 均执行）：
+  - 只删 **>64MB、超过 4 小时未修改、mtime 满足截止线**且 `classifyRunFile` 为 `L3 + kind=download` 的原始下载压缩包（不删 `other_large` 二进制或源码文件）。
+  - 源码目录、脚本、笔记、PoC、凭据完全不动，并写 `.cleaned.json` 标记。
+- **跨任务去重（`dedupLargeFiles`）**：
+  - 只处理非运行任务的 ≥8MB 文件；用 `size` 分桶后做首尾各 1MB 采样哈希，且以 `path|size|mtime` 缓存哈希值避免每轮重读大文件。
+  - 直接硬链接到同任务组另一现存文件 inode（`tmpLink` + `Rename` 原子替换）。**严禁再建独立 `blob-pool` 永久硬链接目录**——否则删原文件时 inode 引用计数不归零，磁盘根本释放不出来。
+- **会话压缩（`compressOldSessionDirs` / `mergeAndPackSessions`）**：
+  - 只对非运行任务目录操作；按**单文件**空闲时间筛选（满足 `minAgeDays` 或同目录多文件且空闲 ≥4h），不再因目录里有一个新文件就放弃整目录。
+  - 打包前先把已有 `sessions.tar.gz` 的成员读入内存合并，写临时文件后**重新解压逐字节比对每个成员内容**，全部一致才 `os.Rename` 替换并删除源 `.jsonl`——分批打包不会覆盖丢失旧会话。
+
+### 7.3 数据库日志清理
+
+`cleanLowValueDBLogs`（只在非 `light` 模式或每 5 个 tick）：
+
+- `v2_http_records`、`v2_egress_events` 按索引列（`ts` / `created_at`）每次 `LIMIT 10000` 分批 DELETE（最多 10 批/轮），避免全表扫与大事务锁表。保留天数取 `min(3 天, HTTPKeepDays)`，磁盘超过软阈值时缩至 **1 天**。
+- `v2_egress_events(created_at)` 与 `v2_events(created_at)` 均已建索引。
+- `StorageStats` 接口加 **2 分钟缓存**（`computeStorageStats` 全量遍历几十 GB 目录开销大），缓存命中时直接返回；`RunStorageGuard` 执行完主动失效缓存。
+
+---
+
+## 8. CPU 调度：AIMD 自适应稳态并发窗口
+
+文件：`next/manager/manager.go` `scheduleOnce`（每 3s tick 或收到 `schedSignal` 触发）。
+
+### 8.1 设计思想
+
+传统「超过阈值就暂停、低于阈值就瞬间放开所有槽位」会造成负载锯齿振荡。现采用 **AIMD（加性增、乘性/步长减）+ 滞回恢复**：
+
+- **只控制新任务出队（admission）**，**绝不杀死正在运行的任务**——已有沙箱跑完自然腾出位置。
+- 维护稳态目标窗口 `dynTargetRuns`（初始值 `defaultSteadyConcurrent()`：≤4 核→4，≤8 核→8，≤16 核→12，更高→16；且不超过硬上限 `max_concurrent_runs`）：
+  - `pressure_aware` 模式下：
+    - CPU ≥ `pressure_cpu_high`（默认 85）连续 ≥3 次采样（strikes）：窗口 `-2`（最低不小于 `minSteadyConcurrent()`，通常 3）；内存 ≥ `pressure_mem_high`（默认 85%）或磁盘 ≥ `pressure_disk_high`：窗口乘 `0.75` 并立即进入压力暂停。
+    - 连续 3s tick 检查且 CPU 低于 `cpuHigh - 15`（即 <70%）、内存低于 `memHigh - 10`：每 **30 秒最多加 1**（`lastGrowTime` 限速，`schedSignal` 频繁唤醒也不会加速猛涨），最高不超过硬上限。
+  - **滞回恢复**：因主机压力暂停后，即使 `pressureStrikes` 归零，也必须连续满足 `recoverTicks`（CPU < `cpuHigh - 8`）达 6 次（约 18s）才解除压力暂停。
+  - **窗口闸门**：`running >= dynTargetRuns` 时设置暂停原因 `CPU 自适应稳态并发控制（运行 X / 稳态目标 Y…）`（`m.paused=true` 但属于正常配额节流而非硬故障）。`SchedulerState` 与 `scheduleOnce` 共用一致状态，不再出现 API 显示与实际调度不一致的闪烁。
+- 当所有渠道冷却或到达硬上限 `maxC` 时原有保护逻辑继续生效。排队候选排序上 `Origin == "verification"` 的 Bot 交互验证任务始终优先插队。
+
+### 8.2 单沙箱 CPU 配额
+
+- `DefaultWorkerCPUs` 从 `2.0` 改为 `1.0`（`MinWorkerCPUs` 0.5、`MaxWorkerCPUs` 32 不变）。
+- `docker-compose.next.yml` 支持 `SAFEGUARD_WORKER_CPUS`（默认 1.0）、`SAFEGUARD_PROXY_CPUS`（默认 0.5）、`SAFEGUARD_WORKER_MEMORY_MB`（默认 1024 MiB）环境变量覆盖。
+- **注意**：参数只影响新创建的容器。旧版以 2 vCPU 启动的存量 Worker 会沿用旧 `NanoCpus` 直到容器销毁重建或任务自然结束。
+
+---
+
+## 9. 构建缓存、容器资源配额与日志轮转
+
+### 9.1 Docker 镜像构建缓存
+
+- 所有 Go Dockerfile（`Dockerfile.next`、`Dockerfile.next.prebuilt`、`Dockerfile.runner`、`Dockerfile.egress-proxy`、`Dockerfile.egress-router`、`Dockerfile.worker`）统一加入：
+  ```dockerfile
+  COPY go.mod go.sum ./
+  RUN --mount=type=cache,destination=/go/pkg/mod go mod download
+  # ... 拷贝源码 ...
+  RUN --mount=type=cache,destination=/go/pkg/mod --mount=type=cache,destination=/root/.cache/go-build CGO_ENABLED=0 ... go build ...
+  ```
+  改一行业务 Go 代码不再重新下载依赖，也不再冷编译 `anthropic-sdk-go` 等大型第三方库。
+- `.dockerignore` 修复了第 26 行 `wordlists/seclistsnext/web-src/node_modules` 粘连错误（拆成 `wordlists/seclists` 与 `next/web-src/node_modules` 两行），并显式加 `!next/web/dist` 豁免（因为预构建 Dockerfile 需要从上下文直接 `COPY next/web/dist/`；标准 `Dockerfile.next` 内嵌的 `web` 阶段走 `COPY --from=web` 不受影响）。
+- `Dockerfile.next` 的 Go build 阶段改为**精确拷贝各 Go 包目录**（而非 `COPY next/ ./next/`），避免把 `next/web-src` 扫进 Go 编译缓存 key，并单独保留 `COPY next/web/web.go ./next/web/web.go`（`go:embed` 入口）与 `COPY next/skills/`。
+
+### 9.2 Runner 自动 Docker 保养（`sandbox/docker_maintenance.go`）
+
+runner 是唯一挂载 `docker.sock` 的容器，启动 `db.StartDockerMaintenance(context.Background())`：
+
+- 启动 5 分钟后首次执行，此后每 **20 分钟**一次：
+  - `POST /v1.44/build/prune?keep-storage=4294967296`（4GB LRU 缓存上限，超出部分自动回收）；
+  - `POST /v1.44/images/prune`（`filters={"dangling":["true"]}`，只清悬空镜像层）。
+- **绝不触碰**运行中容器的镜像、tagged 业务镜像、数据卷或任务目录。Docker API 版本固定用 `v1.44`（red142 Engine API 1.52 拒绝低于 1.44 的客户端版本）。
+
+### 9.3 日志与内存上限
+
+- `docker-compose.next.yml` 所有服务挂 `logging: *default-logging`（`json-file`，`max-size: "10m"`，`max-file: "3"`），并设置 `mem_limit`：`postgres-next` 1536m、`safeguard-next` 1536m、`safeguard-next-runner` 768m、`platform-egress` 384m。
+- `sandbox/docker.go` 给每个任务新创建的 Worker 和 Egress 代理容器 `HostConfig.LogConfig` 写入 `max-size: "5m", max-file: "2"`，防止子容器 stdout 日志无限增长。
+
+---
+
+## 10. 快速部署流水线（`scripts/deploy-red142.sh`）
+
+### 10.1 为什么需要它
+
+在负载较高的 7 核生产机上用 `Dockerfile.next` 从头在 BuildKit 内跑 Next.js（Turbopack + React Compiler + tsc 多 worker）需要 4–6 分钟，并与 22 个沙箱争抢 CPU，经常导致跳板 SSH 超时断开、构建客户端被 kill。
+
+### 10.2 工作原理
+
+文件：`scripts/deploy-red142.sh` + `Dockerfile.next.prebuilt`。
+
+1. **本地预构建前端**：在开发工作站执行 `cd next/web-src && npm run build:static`（有 `.next/cache` 热缓存约 **6 秒**），产物输出到 `next/web/dist`（约 4.2MB）。
+2. **快速静态检查**：默认先跑 `go test ./kernel/session/ ./kernel/llm/ ./next/llmcfg/`，不过则中止（设 `SKIP_LOCAL_TESTS=1` 可跳过）。
+3. **干净源码打包传输**：
+   - 把本地目标 `git_ref` 通过 `git archive` 解压到临时目录（**绝不会把本地未提交的脏文件部署上去**），再覆盖入本地刚构建的 `next/web/dist`。
+   - 通过 SSH 跳板（默认 `root@100.82.172.12` 转发到 `red142`）传 `tar.gz` 到 `/opt/safeguard-next/repo` 解压。
+   - **重要设计决策**：**远端绝不执行 `git reset --hard`**！远端 `.git` 目录历史停在旧 commit 且没有拉取 GitHub 最新 commit 的鉴权/网络保证，执行 `reset` 会把刚覆盖的新源码回退成旧版本。干净 tar 解压后的文件本身就是权威源码；脚本仅对 `.git` 做 `chown 0:0` 避免 git `dubious ownership` 告警。
+4. **远端增量构建与重启**：
+   - 写一个 `/tmp/compose.prebuilt.yml` override 将 `safeguard-next` 的 build dockerfile 指向 `Dockerfile.next.prebuilt`（跳过 Node 构建阶段，直接 `COPY next/web/dist/` 进 Go 编译层）。
+   - 通过 `nohup docker compose ... up -d --build --no-deps ...` **脱离 SSH 会话后台执行**，日志写入 `/tmp/deploy-red142-<commit>.log`。
+5. **轮询等待与健康检查**：每 3 秒检查 `rc=` 完成标记，成功后轮询 `http://127.0.0.1:18787/api/health` 直到 `"ok":true`，失败自动打印构建尾部 50 行日志并返回非零退出码。
+
+### 10.3 常用命令
+
+```bash
+cd /home/telagod/project/safeguard
+
+# 标准部署：当前 HEAD，更新 runner + 主服务（默认不重启 Postgres / platform-egress）
+bash scripts/deploy-red142.sh
+
+# 部署指定分支或 commit，仅更新主服务
+bash scripts/deploy-red142.sh origin/feat/infra-rewrite safeguard-next
+
+# 需要连同 Postgres 或平台代理配置一起重建时（会短暂中断数据库连接，慎用于高负载时段）
+bash scripts/deploy-red142.sh HEAD postgres-next platform-egress safeguard-next-runner safeguard-next
+```
+
+首次完整走 CI 流程（不在本地预构建前端、直接远端全量自包含构建）仍可使用 `Dockerfile.next`（`docker compose ... up -d --build safeguard-next`）。
+
+### 10.4 运维 SSH 注意事项
+
+直连 `ssh red142` 偶发卡 banner，稳定方式走跳板：
+```bash
+ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -W %h:%p root@100.82.172.12' red142
+```
+脚本已内置该 `ProxyCommand`。远端手动长构建务必用 `(nohup ... > log 2>&1 < /dev/null &)` 脱离会话，不要依赖 SSH 前台连接。
+
+---
+
+## 11. 凭据库与强制代理出口（前序治理回顾）
+
+- **强制出口代理**：所有宿主侧外部 HTTP（凭据判活、Bot 搜索/Shodan/FOFA、CVE 情报、`orch-platform` HTTP 桥接、`llmcfg` 模型默认请求）统一走 `platform-egress` 沙箱代理。`proxyhttp` 的自定义 `DialContext` 只允许拨向代理地址；`platform-egress` 开启 `SAFEGUARD_REQUIRE_upstream=1`（无上游代理池可用时 fail-closed 返回 503，绝不直连宿主机网络），并加载 352 条国内合规封禁规则（`.cn`/政府/国内云与金融品牌等优先于 AllowPublicEgress 拒绝）。
+- **Google Key 分类**：`AQ.` 与 `AIza`（含 `AIzaSy`）**一律为 Google AI Studio**（`provider=aistudio`, `kind=gemini`），只打 `generativelanguage.googleapis.com/v1beta`，绝不自动降级/回退到 Vertex（绑定 GCP 项目号不改变其 AI Studio 属性）。AI Studio `/models` 返回 HTTP 400 `location is not supported` 或 429 均判为 `LivenessLimited`（Key 有效但出口区域受限/限流）而非失效；临时 `unreachable`/`unverified` 不进 10 分钟判活缓存。
+- **细分状态与分页**：`v2_credentials` 新增 `status_class`（12 类：`live_callable` / `live` / `rate_limited` / `quota_limited` / `billing_depleted` / `permission_403` / `region_blocked` / `revoked` / `network_error` / `proxy_blocked` / `server_error` / `unverified`）与 `http_status` 列；保留原 `status` 粗分类兼容。前端展示「细分状态 + HTTP 码」彩色徽标与带计数的筛选胶囊；列表 API `limit` 默认 20000（上限 50000），已取消原 300 条截断。
+
+---
+
+## 12. 已知遗留优化候选（未在本轮实施，供后续排期）
+
+以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
+
+1. **`platform-egress` 动态重载合规规则文件**：当前 `deny-rules.json` 更新后需重启 `platform-egress`（或 `Push` 时顺带 SIGHUP/重载信号）才能热生效。注意重启顺序：须先确保策略目录文件已生成，避免启动时 `deny_rules=0`。
+2. **`v2_http_records` 正文全文检索**：默认 `QueryHTTPRecords` 已改为对 `url`/`host`/`left(resp_body, 8192)` 做 `ILIKE`，超大正文的深度全文检索建议走专门导出分析或 pg_trgm GIN 索引（需评估 1.3GB 表建索引的磁盘与写入开销）。
+3. **Bot 会话 `s.events` 内存瘦身**：LRU 已限制缓存会话数 ≤64，但单个长会话在压实（`ReplaceSurface` / `CompactLogFile`）后，内存 `s.events`/`bySeq` 仍保留已被折叠的原始事件直至重新 Open。后续可在压实后重新 Open 句柄释放旧 event 切片。
+4. **旧版本测试环境依赖**：本地非 root 用户（uid 1000）直接跑全量 `go test ./sandbox/` 时，`TestTaskDirectoriesRequireTrustedParents` 与 `TestDockerFailedStartRetainsContainerUntilConfirmed` 会因 `trustedOwner` 要求目录属主与运行身份严格匹配而失败（在未改动的基线提交上同样复现，CI root 环境下通过）。本地验证 sandbox 非特权相关单测时可跳过这两个属主检查用例。

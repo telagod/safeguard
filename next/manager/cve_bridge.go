@@ -61,12 +61,15 @@ func (m *Manager) runCVEBroker(ctx context.Context, leafWork string) {
 		_ = os.Chmod(d, 0o1777)
 	}
 	watchBridgeDir(ctx, reqDir, resDir, 6, func(name string) {
-		reqPath := filepath.Join(reqDir, name)
-		raw, rerr := os.ReadFile(reqPath)
+		claimed, ok := claimBridgeRequest(reqDir, name)
+		if !ok {
+			return
+		}
+		defer os.Remove(claimed)
+		raw, rerr := os.ReadFile(claimed)
 		if rerr != nil {
 			return
 		}
-		_ = os.Remove(reqPath) // claim
 		var req struct {
 			ID  string `json:"id"`
 			Cmd string `json:"cmd"`

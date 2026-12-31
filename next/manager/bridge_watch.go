@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -43,6 +44,7 @@ func watchBridgeDir(ctx context.Context, reqDir, resDir string, concurrency int,
 	}
 	defer func() { _ = recover() }()
 	defer sweepLoop(ctx, resDir)
+	requeueOrphanedProcessing(reqDir)
 
 	fd, err := syscallInotifyInit()
 	if err != nil {
@@ -112,6 +114,7 @@ func watchBridgeDir(ctx context.Context, reqDir, resDir string, concurrency int,
 			dispatch()
 		case <-sweepTicker.C:
 			sweepOldFiles(resDir)
+			requeueOrphanedProcessing(reqDir)
 		}
 	}
 }
@@ -159,4 +162,44 @@ func syscallInotifyInit() (int, error) {
 
 func closeInotifyFD(fd int) {
 	_ = syscallClose(fd)
+}
+
+// claimBridgeRequest atomically claims a request file via os.Rename so two
+// concurrent dispatcher goroutines (or a fallback tick overlapping an in-flight
+// handler) can NEVER execute the same sandbox bridge request twice.
+// Returns (claimedTempPath, true) only to the single winner.
+func claimBridgeRequest(reqDir, name string) (string, bool) {
+	src := filepath.Join(reqDir, name)
+	dst := filepath.Join(reqDir, "."+name+".processing")
+	if err := os.Rename(src, dst); err != nil {
+		return "", false
+	}
+	return dst, true
+}
+
+// requeueOrphanedProcessing restores .processing request files older than 2 minutes
+// back to .json if their handler goroutine died with run context cancellation
+// (without ever re-queuing ones currently being processed).
+func requeueOrphanedProcessing(reqDir string) {
+	entries, err := os.ReadDir(reqDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-2 * time.Minute)
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() || len(n) < 17 || n[len(n)-11:] != ".processing" {
+			continue
+		}
+		p := filepath.Join(reqDir, n)
+		st, serr := e.Info()
+		if serr != nil || !st.ModTime().Before(cutoff) {
+			continue
+		}
+		orig := n[1 : len(n)-11] // strip leading '.' and trailing '.processing'
+		if !strings.HasSuffix(orig, ".json") {
+			continue
+		}
+		_ = os.Rename(p, filepath.Join(reqDir, orig))
+	}
 }
