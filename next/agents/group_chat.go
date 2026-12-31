@@ -247,6 +247,7 @@ func (s *Service) runGroupRound(chatID string, speakerIDs []string, operatorText
 		return
 	}
 	for i, bid := range speakerIDs {
+		s.Runtime(bid).preemptBackgroundTurn()
 		b, err := s.st.GetBot(context.Background(), bid)
 		if err != nil || !b.Enabled {
 			continue
@@ -401,6 +402,7 @@ func (rt *BotRuntime) runRichChatTurnAsync(botID, chatID, turnID, text string, m
 	h.turnMu.Lock()
 	defer h.turnMu.Unlock()
 
+	rt.preemptBackgroundTurn()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 

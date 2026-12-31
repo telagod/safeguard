@@ -382,6 +382,7 @@ func (m *Manager) Start(ctx context.Context) {
 	m.monitor.Start(ctx)
 	m.StartCredVaultJanitor(ctx)
 	m.StartStorageGuard(ctx)
+	m.startHypothesisRegistryCollector(ctx)
 	go m.messageDeliveryLoop(ctx)
 	m.egress.StartPusher(ctx)
 	go m.retentionLoop(ctx)
@@ -600,6 +601,15 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*store.Run, error
 	if r.ItemID != "" && r.Origin != "verification" {
 		if sib := m.siblingRunIntel(ctx, r.ItemID, r.ID); sib != "" {
 			r.Objective = r.Objective + "\n\n" + sib
+		}
+	}
+	// Cross-run shared hypothesis / dead-end registry: applies to ANY run on the
+	// same target host[:port] (across different Items and previously finished runs).
+	if r.Origin != "verification" {
+		if hk := registryTargetKey(r.Target); hk != "" {
+			if reg := m.sharedHypothesisBrief(ctx, []string{hk}, r.ID); reg != "" {
+				r.Objective = r.Objective + "\n\n" + reg
+			}
 		}
 	}
 	// Hard dedup: never create a duplicate run for the same host:port target when one

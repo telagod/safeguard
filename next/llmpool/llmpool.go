@@ -348,6 +348,12 @@ func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[l
 			if retries < 0 {
 				retries = 0
 			}
+			// Safety ceiling on per-member retry_same pre-commit attempts: a large
+			// configured retry count on a failing 429/5xx channel must never trap the
+			// request retrying the dead channel for minutes instead of failing over.
+			if retries > 2 {
+				retries = 2
+			}
 			// Each member serves with its own configured model: gaining via
 			// failover must not resend the caller's model name (e.g. the default
 			// profile's) to a provider that hosts a differently named model.
@@ -373,6 +379,13 @@ func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[l
 							case "failover":
 								failed = err
 							case "reject":
+								// Never let a reject rule block failover for channel-level
+								// outages (408/429/5xx); only request-shape 4xx errors reject.
+								code := statusOf(err)
+								if code == 408 || code == 429 || code >= 500 {
+									failed = err
+									break
+								}
 								yield(ev, err)
 								return
 							}
@@ -398,6 +411,9 @@ func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[l
 						if d > 4*time.Second {
 							d = 4 * time.Second
 						}
+					}
+					if d > 3*time.Second {
+						d = 3 * time.Second
 					}
 					if sleepContext(ctx, d) {
 						yield(llm.StreamEvent{}, ctx.Err())
@@ -434,7 +450,14 @@ func (p *chainProvider) recordFailure(ctx context.Context, m *Member, err error,
 	}
 	if d := decide(rules, err); d.found {
 		if d.action == "reject" {
-			return
+			// A user "reject" rule for 4xx request-level errors (400/422/413) is a
+			// request problem, not profile health; however 408/429/5xx and transport
+			// errors always indicate profile unavailability and MUST still trip
+			// breaker health so other members are preferred on the next call.
+			code := statusOf(err)
+			if code != 408 && code != 429 && code < 500 {
+				return
+			}
 		}
 		if isContentRefusal(err) && !d.hard {
 			// A content/safety refusal is the model's own policy, not an outage:

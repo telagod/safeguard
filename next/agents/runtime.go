@@ -59,6 +59,9 @@ type BotRuntime struct {
 	loopOnce      sync.Once
 	batchSeq      atomic.Int64
 	stMu          sync.RWMutex
+	bgCancel      context.CancelFunc // non-nil while a background wakeup turn is running
+	bgPreempted   bool
+	pendingIDs    []int64 // claimed wakeup IDs of the currently executing background turn
 	lastSummary   string
 	lastError     string
 	lastTurnAt    time.Time
@@ -83,6 +86,41 @@ func (rt *BotRuntime) notifySignal() {
 }
 
 func (rt *BotRuntime) agentKey() string { return "bot:" + rt.botID }
+
+// preemptBackgroundTurn cancels an in-flight background wakeup turn (never an
+// operator/group chat turn) so an operator message does not queue behind a long
+// wakeup LLM turn or tool loop. The claimed wakeups are returned to pending by
+// drainOnce without consuming their attempts. Returns true if a preemption was
+// signalled.
+func (rt *BotRuntime) preemptBackgroundTurn() bool {
+	rt.stMu.Lock()
+	defer rt.stMu.Unlock()
+	if rt.bgCancel != nil {
+		rt.bgPreempted = true
+		rt.bgCancel()
+		return true
+	}
+	return false
+}
+
+func (rt *BotRuntime) setBackgroundTurn(cancel context.CancelFunc, pendingIDs []int64) {
+	rt.stMu.Lock()
+	rt.bgCancel = cancel
+	rt.bgPreempted = false
+	rt.pendingIDs = append([]int64(nil), pendingIDs...)
+	rt.stMu.Unlock()
+}
+
+func (rt *BotRuntime) takeBackgroundOutcome() (preempted bool, ids []int64) {
+	rt.stMu.Lock()
+	defer rt.stMu.Unlock()
+	preempted = rt.bgPreempted
+	ids = append([]int64(nil), rt.pendingIDs...)
+	rt.bgCancel = nil
+	rt.bgPreempted = false
+	rt.pendingIDs = nil
+	return preempted, ids
+}
 
 func (rt *BotRuntime) loop(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
@@ -314,6 +352,7 @@ func (rt *BotRuntime) runChatTurnAsync(botID, chatID, turnID, text string) {
 	h.turnMu.Lock()
 	defer h.turnMu.Unlock()
 
+	rt.preemptBackgroundTurn()
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 
@@ -455,7 +494,23 @@ func (rt *BotRuntime) drainOnce(ctx context.Context) {
 	if isGroupTarget {
 		dyn += "\n\n【当前汇报渠道】你正在群聊中处理本群派给你的任务或事项，你的本次回复会直接发到该群聊供主人和同群 Bot 查看；简明汇报关键进展/结论即可，无需重复派单。"
 	}
-	text, _, terr := rt.executeTurn(ctx, b, reportChatID, sessPath, prompt, dyn, "bot:"+b.ID, turnID, true)
+	turnCtx, turnCancel := context.WithCancel(ctx)
+	rt.setBackgroundTurn(turnCancel, pendingIDs)
+	text, _, terr := rt.executeTurn(turnCtx, b, reportChatID, sessPath, prompt, dyn, "bot:"+b.ID, turnID, true)
+	turnCancel()
+	preempted, preIDs := rt.takeBackgroundOutcome()
+	if preempted {
+		// Preempted by an operator chat message: close any dangling tool calls,
+		// return claimed wakeups to pending WITHOUT consuming retry attempts,
+		// and clear any partial streaming bubble on the UI.
+		if sess, serr := rt.svc.sessCache.get(sessPath); serr == nil {
+			closeInterruptedToolPairs(sess, "本条后台唤醒处理已被主人消息抢占而中断。")
+		}
+		_, _ = rt.svc.st.RequeueWakeupIDs(context.Background(), preIDs)
+		rt.svc.publishChatEvent(reportChatID, map[string]any{"type": "chat_error", "turn_id": turnID, "bot_id": b.ID, "silent": true, "error": "preempted"})
+		_ = rt.svc.st.SetBotRuntimeState(context.Background(), b.ID, "idle", "", "", false)
+		return
+	}
 	if terr != nil {
 		// Transient model/gateway errors (502/504/timeout) must NOT permanently lose
 		// deduplicated wakeups like run_finished:<run_id> — requeue with backoff and
@@ -1973,4 +2028,43 @@ func estimateSessionTokens(sess *session.Session) int {
 		}
 	}
 	return total
+}
+
+// closeInterruptedToolPairs appends synthetic error tool results for any
+// unanswered tool_use blocks on the session surface. Canceling a turn mid-tool
+// loop would otherwise leave orphan tool_calls that make the next model call fail
+// with "tool_calls must be followed by tool results".
+func closeInterruptedToolPairs(sess *session.Session, note string) int {
+	if sess == nil {
+		return 0
+	}
+	msgs := sess.DeriveMessages()
+	answered := map[string]bool{}
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type == llm.BlockToolResult {
+				answered[b.ToolCallID] = true
+			}
+		}
+	}
+	var missing []string
+	for _, m := range msgs {
+		if m.Role != llm.RoleAssistant {
+			continue
+		}
+		for _, tc := range m.ToolCalls() {
+			if !answered[tc.ID] {
+				missing = append(missing, tc.ID)
+			}
+		}
+	}
+	for _, id := range missing {
+		_, _ = sess.AppendToolResult(session.ToolResultPayload(llm.Block{
+			Type: llm.BlockToolResult, ToolCallID: id, Content: note, IsError: true,
+		}), 0, 0)
+	}
+	if len(missing) > 0 {
+		_ = sess.Sync()
+	}
+	return len(missing)
 }

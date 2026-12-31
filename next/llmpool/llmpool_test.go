@@ -241,3 +241,57 @@ func TestEstimateTokensRespectsWindow(t *testing.T) {
 	}
 	_ = errors.New
 }
+
+func TestRetrySameRuleStillFailsOverQuicklyOnPersistent429(t *testing.T) {
+	h := NewRegistry(nil, nil)
+	var p1Calls, p2Calls int32
+	p1 := &fakeProvider{fn: func(n int32) error { p1Calls++; return &llm.Error{StatusCode: 429, Message: "HTTP 429: quota"} }}
+	p2 := &fakeProvider{fn: func(n int32) error { p2Calls++; return nil }}
+	m1 := &Member{ID: 1, Prov: p1, Retries: 20}
+	m2 := &Member{ID: 2, Prov: p2, Retries: 20}
+	p := New([]*Member{m1, m2}, h, []Rule{{Status: "429", Action: "retry_same"}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var gotErr error
+	events := 0
+	for ev, err := range p.Stream(ctx, testReq()) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if ev.Kind == llm.EventTextDelta {
+			events++
+		}
+	}
+	if gotErr != nil || events == 0 {
+		t.Fatalf("expected fallback member success, got events=%d err=%v", events, gotErr)
+	}
+	// retries capped at 2 -> at most 3 attempts on failing member (plus small backoff).
+	if p1Calls > 3 {
+		t.Fatalf("retry_same held onto failing member for %d calls, want <= 3", p1Calls)
+	}
+	if p2Calls != 1 {
+		t.Fatalf("expected healthy fallback member called once, got %d", p2Calls)
+	}
+}
+
+func TestRejectRuleOn5xxDoesNotBlockFailoverOrTripAccounting(t *testing.T) {
+	h := NewRegistry(nil, nil)
+	p1 := &fakeProvider{fn: func(n int32) error { return &llm.Error{StatusCode: 503, Message: "HTTP 503: unavailable"} }}
+	p2 := &fakeProvider{fn: func(n int32) error { return nil }}
+	p := New([]*Member{{ID: 11, Prov: p1}, {ID: 12, Prov: p2}}, h, []Rule{{Status: "5xx", Action: "reject"}})
+
+	var gotErr error
+	for _, err := range p.Stream(context.Background(), testReq()) {
+		if err != nil {
+			gotErr = err
+		}
+	}
+	if gotErr != nil {
+		t.Fatalf("5xx reject rule must not block failover to healthy member: %v", gotErr)
+	}
+	if st := h.Get(11); st.Fails == 0 {
+		t.Fatalf("5xx outage must still record health failure even with reject rule: %+v", st)
+	}
+}

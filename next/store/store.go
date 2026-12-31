@@ -685,6 +685,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateGroupChats(ctx); err != nil {
 		return fmt.Errorf("v2 group chats migrate: %w", err)
 	}
+	if err := s.migrateHypothesisRegistry(ctx); err != nil {
+		return fmt.Errorf("v2 hypothesis registry migrate: %w", err)
+	}
 	return nil
 }
 
