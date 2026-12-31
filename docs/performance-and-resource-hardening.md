@@ -310,7 +310,7 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
   - **合规拦截显式分类**：`ProbeValue` 命中合规封禁时改走 `SetCredentialClassAndStatus(..., ClassProxyBlocked, ...)`。
   - **一次性本地回填**：`credvault.RunTaxonomyBackfillIfNeeded` 以 `v2_settings.credential_taxonomy_version` 做版本闸门，启动 20s 后后台执行、纯本地重算（不做任何网络判活，不触碰外呼出口规则），线上实测 4369 行 8.5s 完成；误标 `model_callable` 从 1873 清零到 4（仅真实模型可调 key）。
   - **API**：`GET /api/credentials` 新增 `group`、`category`、`http_status` 筛选参数，响应新增 `group_counts` 与 `category_counts`（10s 缓存），`q` 同时匹配 `identity_hint`。
-  - **前端折叠显示**：`/credentials` 改为「大类 Tab（模型 Key/云与 IAM/OAuth/开发者平台/应用平台）+ HTTP 状态码胶囊 + 三大分组折叠块（可用与受限、待判活默认展开；失效与不可判活默认收起且不请求列表，仅显示 `group_counts\) + 单行紧凑折叠卡（状态徽标 + provider + 身份摘要 + 单行明文 secret + 一键复制 + 判活 + 展开）+ 就地展开完整明文/JSON 格式化切换/判活详情/来源/关联 Run；支持分组视图与平铺列表切换（localStorage 记忆）和全部展开/收起」。
+  - **前端折叠显示**：`/credentials` 改为「大类 Tab（模型 Key/云与 IAM/OAuth/开发者平台/应用平台）+ HTTP 状态码胶囊 + 三大分组折叠块（可用与受限、待判活默认展开；失效与不可判活默认收起且不请求列表，仅显示 `group_counts`） + 单行紧凑折叠卡（状态徽标 + provider + 身份摘要 + 单行明文 secret + 一键复制 + 判活 + 展开）+ 就地展开完整明文/JSON 格式化切换/判活详情/来源/关联 Run；支持分组视图与平铺列表切换（localStorage 记忆）和全部展开/收起」。
   - **线上回填后分布**：available 293（`live` 240、`live_callable` 4、`permission_403` 41、`rate_limited` 4、`quota_limited` 4、`billing_depleted` 2）、pending 47、dead 4029（`revoked` 2010、`unsupported_verifier` 1383、`oauth_revoked` 430、`malformed_secret` 171、`incomplete_pair` 33）。
   - **测试**：`next/store/credential_status_test.go` 覆盖 20 条分类用例、16 类分组全覆盖不重不漏、身份摘要不泄露私钥、类别映射与分组计数。
 
