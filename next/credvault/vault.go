@@ -381,16 +381,30 @@ func (s *Service) harvestOneWorkDir(ctx context.Context, runID, work string) {
 }
 
 func (s *Service) probeBatch(ctx context.Context) {
-	cands, err := s.st.ListCredentialsNeedingProbe(ctx, 30, 3)
+	// Probe unverified/error credentials in parallel batches (all HTTP probes go
+	// through the platform egress proxy sandbox, never the host IP).
+	cands, err := s.st.ListCredentialsNeedingProbe(ctx, 15, 24)
 	if err != nil {
 		return
 	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
 	for _, c := range cands {
-		if full, err := s.st.GetCredential(ctx, c.ID, s.decrypt); err == nil && full != nil {
-			c.Secret = full.Secret
+		if ctx.Err() != nil {
+			break
 		}
-		_, _ = s.ProbeValue(ctx, c)
+		c := c
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			pctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+			defer cancel()
+			_, _ = s.ProbeValue(pctx, c)
+		}()
 	}
+	wg.Wait()
 }
 
 func guessProvider(secret, contextText string) string {

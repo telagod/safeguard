@@ -219,8 +219,8 @@ func (s *Store) ListCredentialsNeedingProbe(ctx context.Context, minAgeMinutes i
 	if minAgeMinutes < 0 {
 		minAgeMinutes = 0
 	}
-	if limit <= 0 || limit > 50 {
-		limit = 10
+	if limit <= 0 || limit > 100 {
+		limit = 20
 	}
 	rows, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM v2_credentials
         WHERE status IN ('unverified', 'error') AND (last_checked_at IS NULL OR last_checked_at < now() - make_interval(mins => $1))
