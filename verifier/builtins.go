@@ -894,6 +894,9 @@ func verifyGeminiKey(ctx context.Context, cand CandidateContext, clientFn HTTPCl
 		// Auth passed; only this egress region is blocked from calling the Gemini API.
 		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLimited, "P2", "Google AI Studio key accepted but this egress region is not supported (HTTP 400 FAILED_PRECONDITION)", "GET "+u, st, excerpt, nil, map[string]any{"quota_note": "region blocked (egress location unsupported)"})
 	}
+	if st == 429 {
+		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLimited, "P2", "Google AI Studio key rate-limited on /models (HTTP 429)", "GET "+u, st, excerpt, nil, map[string]any{"quota_note": "429 rate-limited (key not rejected)"})
+	}
 	if st == 400 || st == 401 || st == 403 {
 
 		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessRevoked, "P3", fmt.Sprintf("Google AI Studio key invalid/Maps-only/rejected (HTTP %d)", st), "GET "+u, st, excerpt, nil, map[string]any{"quota_note": fmt.Sprintf("HTTP %d revoked", st)})
