@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -67,15 +68,15 @@ export function ChangePasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={submit}>
+      <DialogContent size="md">
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
           <DialogHeader>
             <DialogTitle>{t("Change password")}</DialogTitle>
             <DialogDescription>
               {t("Enter the current password to verify, then choose a new password of at least 8 characters.")}
             </DialogDescription>
           </DialogHeader>
-          <div className="flex flex-col gap-3 py-4">
+          <DialogBody className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="cp-old">{t("Current password")}</Label>
               <Input
@@ -109,7 +110,7 @@ export function ChangePasswordDialog({
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
-          </div>
+          </DialogBody>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
               {t("Cancel")}

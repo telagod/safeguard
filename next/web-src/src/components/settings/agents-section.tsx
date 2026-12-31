@@ -391,8 +391,8 @@ export function AgentsSection({
             </div>
 
             {/* Soul overrides + non-overridable safety floor */}
-            <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_280px]">
-              <div className="grid gap-1.5">
+            <div className="grid min-w-0 gap-3 lg:grid-cols-3">
+              <div className="grid min-w-0 gap-1.5 lg:col-span-2">
                 <Label htmlFor="agents-soul-overrides">{t("Additional preferences (soul overrides)")}</Label>
                 <Textarea
                   id="agents-soul-overrides"

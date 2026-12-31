@@ -33,6 +33,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -746,14 +747,14 @@ export function NetworkSection({
 
       {/* Bulk import dialog */}
       <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>{t("Bulk import proxy nodes")}</DialogTitle>
             <DialogDescription>
               {t("Enter one proxy per line as either label | url or a bare proxy URL.")}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-2 py-2">
+          <DialogBody className="grid gap-2">
             <Label htmlFor="bulk-proxies">{t("Proxy list")}</Label>
             <Textarea
               id="bulk-proxies"
@@ -764,7 +765,7 @@ export function NetworkSection({
               onChange={(e) => setBulkText(e.target.value)}
               className="font-mono text-xs"
             />
-          </div>
+          </DialogBody>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={bulkImporting} onClick={() => setBulkOpen(false)}>
               {t("Cancel")}
@@ -779,15 +780,15 @@ export function NetworkSection({
 
       {/* Edit node dialog */}
       <Dialog open={editingNode !== null} onOpenChange={(o) => !o && setEditingNode(null)}>
-        <DialogContent className="sm:max-w-md">
-          <form onSubmit={(e) => void handleSaveEdit(e)}>
+        <DialogContent size="md">
+          <form onSubmit={(e) => void handleSaveEdit(e)} className="flex min-h-0 flex-1 flex-col">
             <DialogHeader>
               <DialogTitle>{t("Edit proxy node")}</DialogTitle>
               <DialogDescription>
                 {t("Update the display label or provide a new address. Leave address blank to keep it unchanged.")}
               </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-3 py-4">
+            <DialogBody className="grid gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor="edit-proxy-label">{t("Label")}</Label>
                 <Input
@@ -808,7 +809,7 @@ export function NetworkSection({
                   className="font-mono text-xs"
                 />
               </div>
-            </div>
+            </DialogBody>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={savingEdit} onClick={() => setEditingNode(null)}>
                 {t("Cancel")}

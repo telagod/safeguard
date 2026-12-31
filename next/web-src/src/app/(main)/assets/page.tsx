@@ -2,22 +2,20 @@
 
 import * as React from "react";
 
-import Link from "next/link";
-
-import { DownloadIcon, ExternalLinkIcon, PlusIcon, RefreshCwIcon, SearchIcon, ServerIcon, Trash2Icon } from "lucide-react";
+import { DownloadIcon, ExternalLinkIcon, PlusIcon, SearchIcon, ServerIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { DataToolbar } from "@/components/data/data-toolbar";
+import { ListError } from "@/components/data/list-state";
+import { type ColumnDef, ResponsiveDataTable } from "@/components/data/responsive-data-table";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { KeyValueGrid, KeyValueItem } from "@/components/ui/form-grid";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
@@ -68,8 +66,78 @@ export default function AssetsPage() {
     a.click();
   }
 
+  const columns = React.useMemo<ColumnDef<AssetItem>[]>(
+    () => [
+      {
+        key: "value",
+        header: "资产标识",
+        mobile: "primary",
+        headerClassName: "pl-4",
+        className: "pl-4 font-mono text-xs break-all",
+        render: (a) => (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge variant="secondary" className="shrink-0 text-[10px]">
+              {TYPE_LABELS[a.type] || a.type}
+            </Badge>
+            <span className="min-w-0 font-mono text-xs font-medium break-all">
+              {a.domain || a.ip || a.url || a.app_name}
+              {(a.port ?? 0) > 0 && !a.url ? `:${a.port}` : ""}
+              {a.url && a.domain && (a.port ?? 0) > 0 ? `:${a.port}` : ""}
+            </span>
+          </div>
+        ),
+      },
+      {
+        key: "score",
+        header: "价值分",
+        mobile: "secondary",
+        render: (a) => (
+          <span
+            className={cn(
+              "font-mono text-xs font-semibold tabular-nums",
+              a.triage_score >= 80 ? "text-red-500" : a.triage_score >= 60 ? "text-amber-500" : "text-muted-foreground",
+            )}
+          >
+            {a.triage_score}
+          </span>
+        ),
+      },
+      {
+        key: "title",
+        header: "标题 / 服务",
+        mobile: "secondary",
+        className: "max-w-56 truncate text-xs",
+        render: (a) => a.page_title || a.service_name || "—",
+      },
+      {
+        key: "tech",
+        header: "指纹 / 标签",
+        mobile: "meta",
+        className: "text-muted-foreground max-w-44 truncate text-[11px]",
+        render: (a) => (a.technologies ?? []).slice(0, 3).join(", ") || "—",
+      },
+      {
+        key: "status_code",
+        header: "状态",
+        mobile: "meta",
+        render: (a) => (
+          <span className="font-mono text-xs tabular-nums">{(a.status_code ?? 0) > 0 ? a.status_code : "—"}</span>
+        ),
+      },
+      {
+        key: "last_seen",
+        header: "最后发现",
+        mobile: "meta",
+        headerClassName: "pr-4 text-right",
+        className: "text-muted-foreground pr-4 text-right text-xs whitespace-nowrap",
+        render: (a) => formatRelativeTime(a.last_seen),
+      },
+    ],
+    [],
+  );
+
   return (
-    <div className="grid gap-5">
+    <div className="grid min-w-0 gap-4 [&>*]:min-w-0">
       <PageHeader
         title="资产库"
         description="干净的新资产台账：由任务 Agent 与 Bot 自动沉淀、HTTP 流量自动提取，也可以手动批量导入。"
@@ -83,15 +151,11 @@ export default function AssetsPage() {
               <PlusIcon />
               手动添加资产
             </Button>
-            <Button type="button" variant="outline" size="sm" onClick={() => void snap.refresh(true)}>
-              <RefreshCwIcon className={cn(snap.refreshing && "animate-spin")} />
-              {t("Refresh")}
-            </Button>
           </>
         }
       />
 
-      <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-6">
         {TYPES.map((tKey) => (
           <button
             key={tKey}
@@ -108,135 +172,91 @@ export default function AssetsPage() {
         ))}
       </div>
 
-      <div className="relative max-w-md">
-        <SearchIcon className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-        <Input value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="搜索域名、IP、URL、标题…" className="h-9 pl-8 text-xs" />
-      </div>
+      <DataToolbar
+        search={
+          <div className="relative">
+            <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+            <Input
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
+              placeholder="搜索域名、IP、URL、标题…"
+              className="h-9 pl-8 text-xs"
+            />
+          </div>
+        }
+        onRefresh={() => void snap.refresh(true)}
+        refreshing={snap.refreshing}
+      />
 
-      <Card className="shadow-none">
+      {snap.error && <ListError error={snap.error} onRetry={() => void snap.refresh(true)} />}
+
+      <Card className="min-w-0 overflow-hidden shadow-none max-lg:border-0 max-lg:bg-transparent">
         <CardContent className="p-0">
-          {!snap.value && snap.refreshing ? (
-            <div className="space-y-2 p-4">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : items.length === 0 ? (
-            <Empty className="py-14">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <ServerIcon />
-                </EmptyMedia>
-                <EmptyTitle>还没有资产</EmptyTitle>
-                <EmptyDescription>在「作战态势」里给总管 Bot 一个目标开始侦察，发现的域名、IP、服务会自动汇总到这里。</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/30 hover:bg-muted/30">
-                    <TableHead className="pl-4">类型 / 价值分</TableHead>
-                    <TableHead>资产标识</TableHead>
-                    <TableHead>标题 / 服务</TableHead>
-                    <TableHead>指纹 / 标签</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className="pr-4 text-right">最后发现</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((a) => (
-                    <TableRow
-                      key={a.id}
-                      className="cursor-pointer"
-                      onClick={() => {
-                        setSelected(a);
-                        setNoteText(a.notes || "");
-                      }}
-                    >
-                      <TableCell className="pl-4">
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant="secondary" className="text-[10px]">
-                            {TYPE_LABELS[a.type] || a.type}
-                          </Badge>
-                          <span
-                            className={cn(
-                              "font-mono text-xs font-semibold",
-                              a.triage_score >= 80 ? "text-red-500" : a.triage_score >= 60 ? "text-amber-500" : "text-muted-foreground",
-                            )}
-                          >
-                            {a.triage_score}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        <span>{a.domain || a.ip || a.url || a.app_name}</span>
-                        {(a.port ?? 0) > 0 && !a.url && <span className="text-muted-foreground">:{a.port}</span>}
-                        {a.url && a.domain && <span className="text-muted-foreground ml-1">:{a.port}</span>}
-                      </TableCell>
-                      <TableCell className="max-w-56 truncate text-xs">{a.page_title || a.service_name || "—"}</TableCell>
-                      <TableCell className="text-muted-foreground max-w-40 truncate text-[11px]">
-                        {(a.technologies ?? []).slice(0, 3).join(", ") || "—"}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{(a.status_code ?? 0) > 0 ? a.status_code : "—"}</TableCell>
-                      <TableCell className="text-muted-foreground pr-4 text-right text-xs">{formatRelativeTime(a.last_seen)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+          <ResponsiveDataTable
+            columns={columns}
+            rows={items}
+            getRowKey={(a) => String(a.id)}
+            onRowClick={(a) => {
+              setSelected(a);
+              setNoteText(a.notes || "");
+            }}
+            loading={!snap.value && snap.refreshing}
+            minTableWidth="min-w-[740px]"
+            empty={{
+              icon: <ServerIcon />,
+              title: "还没有资产",
+              description: "在「作战态势」里给总管 Bot 一个目标开始侦察，发现的域名、IP、服务会自动汇总到这里。",
+            }}
+          />
         </CardContent>
       </Card>
 
       {/* Asset detail dialog */}
       <Dialog open={selected !== null} onOpenChange={(o) => !o && setSelected(null)}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent size="lg">
           <DialogHeader>
-            <DialogTitle className="font-mono text-sm">{selected?.domain || selected?.ip || selected?.url}</DialogTitle>
+            <DialogTitle className="font-mono text-sm break-all">
+              {selected?.domain || selected?.ip || selected?.url}
+            </DialogTitle>
           </DialogHeader>
-          {selected && (
-            <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-2 rounded-md border p-3">
-                <div>
-                  <span className="text-muted-foreground">类型：</span>
-                  {TYPE_LABELS[selected.type] || selected.type}
+          <DialogBody>
+            {selected && (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-lg border p-3">
+                  <KeyValueGrid cols={2}>
+                    <KeyValueItem label="类型" value={TYPE_LABELS[selected.type] || selected.type} />
+                    <KeyValueItem label="价值分" value={selected.triage_score} mono />
+                    {selected.ip && <KeyValueItem label="IP" value={selected.ip} mono />}
+                    {(selected.port ?? 0) > 0 && <KeyValueItem label="端口" value={selected.port} mono />}
+                  </KeyValueGrid>
+                  {selected.triage_reason && (
+                    <p className="text-muted-foreground mt-2 border-t pt-2">{selected.triage_reason}</p>
+                  )}
                 </div>
-                <div>
-                  <span className="text-muted-foreground">价值分：</span>
-                  {selected.triage_score}
+                {selected.url && (
+                  <a
+                    href={selected.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary inline-flex max-w-full items-center gap-1 font-mono text-xs break-all hover:underline"
+                  >
+                    <span className="min-w-0 break-all">{selected.url}</span>
+                    <ExternalLinkIcon className="size-3 shrink-0" />
+                  </a>
+                )}
+                <div className="grid gap-1.5">
+                  <Label className="text-xs">备注（Bot 可通过 list_assets 读到）</Label>
+                  <Textarea rows={3} value={noteText} onChange={(e) => setNoteText(e.target.value)} className="text-xs" />
                 </div>
-                {selected.ip && (
-                  <div>
-                    <span className="text-muted-foreground">IP：</span>
-                    <span className="font-mono">{selected.ip}</span>
-                  </div>
-                )}
-                {(selected.port ?? 0) > 0 && (
-                  <div>
-                    <span className="text-muted-foreground">端口：</span>
-                    <span className="font-mono">{selected.port}</span>
-                  </div>
-                )}
-                {selected.triage_reason && <div className="col-span-2 text-muted-foreground">{selected.triage_reason}</div>}
               </div>
-              {selected.url && (
-                <a href={selected.url} target="_blank" rel="noreferrer" className="text-primary inline-flex items-center gap-1 font-mono text-xs hover:underline">
-                  {selected.url}
-                  <ExternalLinkIcon className="size-3" />
-                </a>
-              )}
-              <div className="grid gap-1.5">
-                <Label className="text-xs">备注（Bot 可通过 list_assets 读到）</Label>
-                <Textarea rows={3} value={noteText} onChange={(e) => setNoteText(e.target.value)} className="text-xs" />
-              </div>
-            </div>
-          )}
-          <DialogFooter className="justify-between sm:justify-between">
+            )}
+          </DialogBody>
+          <DialogFooter className="sm:items-center sm:justify-between">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              className="text-destructive"
+              className="text-destructive justify-start"
               onClick={() => {
                 if (!selected) return;
                 void api.deleteAsset(selected.id).then(() => {
@@ -249,9 +269,9 @@ export default function AssetsPage() {
               <Trash2Icon className="size-3.5" />
               删除
             </Button>
-            <div className="flex gap-2">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row">
               <Button type="button" variant="outline" size="sm" onClick={() => setSelected(null)}>
-                关闭
+                {t("Close")}
               </Button>
               <Button
                 type="button"
@@ -279,23 +299,25 @@ export default function AssetsPage() {
 
       {/* Manual add */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>手动添加资产</DialogTitle>
           </DialogHeader>
-          <div className="space-y-2 text-xs">
-            <p className="text-muted-foreground">每行一个目标（域名、URL 或 IP:端口），自动识别类型并入库。</p>
-            <Textarea
-              rows={6}
-              value={rawAdd}
-              onChange={(e) => setRawAdd(e.target.value)}
-              placeholder={"example.com\nhttps://admin.example.com/login\n203.0.113.10:8080"}
-              className="font-mono text-xs"
-            />
-          </div>
+          <DialogBody>
+            <div className="space-y-2 text-xs">
+              <p className="text-muted-foreground">每行一个目标（域名、URL 或 IP:端口），自动识别类型并入库。</p>
+              <Textarea
+                rows={6}
+                value={rawAdd}
+                onChange={(e) => setRawAdd(e.target.value)}
+                placeholder={"example.com\nhttps://admin.example.com/login\n203.0.113.10:8080"}
+                className="font-mono text-xs"
+              />
+            </div>
+          </DialogBody>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
-              取消
+              {t("Cancel")}
             </Button>
             <Button
               type="button"
@@ -305,7 +327,9 @@ export default function AssetsPage() {
                   .map((l) => l.trim())
                   .filter(Boolean);
                 const inputs = lines.map((l) =>
-                  l.startsWith("http") ? { type: "service", url: l } : { domain: l, type: l.includes(".") ? "root_domain" : "ip" },
+                  l.startsWith("http")
+                    ? { type: "service", url: l }
+                    : { domain: l, type: l.includes(".") ? "root_domain" : "ip" },
                 );
                 void api.createAssets(inputs).then(() => {
                   toast.success(`已导入 ${lines.length} 个资产`);

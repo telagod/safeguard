@@ -425,7 +425,7 @@ export function ProfileSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="flex h-dvh max-h-dvh flex-col gap-0 overflow-hidden p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+      <SheetContent size="xl" className="h-dvh max-h-dvh">
         <SheetHeader className="shrink-0 border-b px-5 py-4">
           <SheetTitle>{isEditing ? t("Edit profile") : t("New profile")}</SheetTitle>
           <SheetDescription>

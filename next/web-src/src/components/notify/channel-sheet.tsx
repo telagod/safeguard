@@ -20,7 +20,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
@@ -227,7 +227,7 @@ export function ChannelSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+      <SheetContent side="right" size="lg">
         <SheetHeader>
           <SheetTitle>{isEditing ? t("Edit notification channel") : t("Add notification channel")}</SheetTitle>
           <SheetDescription>
@@ -235,7 +235,8 @@ export function ChannelSheet({
           </SheetDescription>
         </SheetHeader>
 
-        <form id="notify-channel-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4 px-4 pb-2">
+        <SheetBody>
+          <form id="notify-channel-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
           {error && (
             <Alert variant="destructive">
               <AlertCircleIcon />
@@ -524,9 +525,10 @@ export function ChannelSheet({
               </Select>
             </div>
           </div>
-        </form>
+          </form>
+        </SheetBody>
 
-        <SheetFooter className="border-t sm:flex-row sm:justify-end">
+        <SheetFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
           </Button>

@@ -177,8 +177,11 @@ export function SeverityPolicySection() {
               cvss_max: 0,
             };
             return (
-              <div key={key} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[130px_1fr]">
-                <div className="space-y-1.5">
+              <div
+                key={key}
+                className="grid min-w-0 gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(120px,150px)_minmax(0,1fr)]"
+              >
+                <div className="min-w-0 space-y-1.5">
                   <SeverityBadge severity={key} policy={draft} />
                   <Input
                     value={lv.label}
@@ -190,8 +193,8 @@ export function SeverityPolicySection() {
                     CVSS {lv.cvss_min.toFixed(1)}–{lv.cvss_max.toFixed(1)}
                   </p>
                 </div>
-                <div className="grid content-center gap-1">
-                  <Label className="text-xs text-muted-foreground">判定标准描述（会写进 Bot 提示词）</Label>
+                <div className="grid min-w-0 content-center gap-1">
+                  <Label className="text-muted-foreground text-xs">判定标准描述（会写进 Bot 提示词）</Label>
                   <Textarea
                     rows={2}
                     value={lv.criteria}
@@ -208,74 +211,89 @@ export function SeverityPolicySection() {
       {/* Categories table */}
       <Card className="shadow-none">
         <CardHeader>
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
               <CardTitle className="text-base">漏洞分类体系与默认等级</CardTitle>
               <CardDescription>配置分类别名（匹配 CLAIM 中的 vuln_class）与该类别的默认严重等级。</CardDescription>
             </div>
-            <Button type="button" variant="outline" size="sm" onClick={addCategory}>
+            <Button type="button" variant="outline" size="sm" onClick={addCategory} className="shrink-0">
               <PlusIcon />
               新增分类
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="space-y-2">
+        <CardContent className="space-y-2.5">
           {draft.categories.map((c, idx) => (
             <div
               key={`${c.key}-${idx}`}
-              className="grid items-center gap-2 rounded-lg border p-2.5 sm:grid-cols-[110px_120px_1fr_130px_44px_36px]"
+              className="grid min-w-0 gap-2.5 rounded-lg border p-3 lg:grid-cols-[minmax(96px,120px)_minmax(110px,130px)_minmax(0,1fr)_minmax(110px,130px)_auto_auto] lg:items-center lg:gap-2 lg:p-2.5"
             >
-              <Input
-                value={c.key}
-                onChange={(e) => updateCategory(idx, { key: e.target.value })}
-                className="h-8 font-mono text-xs"
-                placeholder="key"
-              />
-              <Input
-                value={c.label}
-                onChange={(e) => updateCategory(idx, { label: e.target.value })}
-                className="h-8 text-xs font-medium"
-                placeholder="中文名称"
-              />
-              <Input
-                value={c.vuln_classes.join(", ")}
-                onChange={(e) =>
-                  updateCategory(idx, {
-                    vuln_classes: e.target.value
-                      .split(",")
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
-                className="h-8 font-mono text-xs"
-                placeholder="匹配 vuln_class 别名，逗号分隔"
-              />
-              <Select value={c.default_severity} onValueChange={(v) => updateCategory(idx, { default_severity: v })}>
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {SEVERITY_KEYS.map((s) => (
-                    <SelectItem key={s} value={s} className="text-xs">
-                      {severityLabel(s, draft)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Switch
-                checked={c.enabled}
-                onCheckedChange={(v) => updateCategory(idx, { enabled: v })}
-                aria-label="启用分类"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => removeCategory(idx)}
-                aria-label="删除分类"
-              >
-                <Trash2Icon className="size-3.5 text-muted-foreground" />
-              </Button>
+              <div className="grid min-w-0 gap-1 sm:grid-cols-2 sm:gap-2 lg:contents">
+                <div className="grid min-w-0 gap-1 lg:contents">
+                  <span className="text-muted-foreground text-[11px] lg:hidden">Key</span>
+                  <Input
+                    value={c.key}
+                    onChange={(e) => updateCategory(idx, { key: e.target.value })}
+                    className="h-8 font-mono text-xs"
+                    placeholder="key"
+                  />
+                </div>
+                <div className="grid min-w-0 gap-1 lg:contents">
+                  <span className="text-muted-foreground text-[11px] lg:hidden">中文名称</span>
+                  <Input
+                    value={c.label}
+                    onChange={(e) => updateCategory(idx, { label: e.target.value })}
+                    className="h-8 text-xs font-medium"
+                    placeholder="中文名称"
+                  />
+                </div>
+              </div>
+              <div className="grid min-w-0 gap-1 lg:contents">
+                <span className="text-muted-foreground text-[11px] lg:hidden">vuln_class 别名（逗号分隔）</span>
+                <Input
+                  value={c.vuln_classes.join(", ")}
+                  onChange={(e) =>
+                    updateCategory(idx, {
+                      vuln_classes: e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  className="h-8 font-mono text-xs"
+                  placeholder="匹配 vuln_class 别名，逗号分隔"
+                />
+              </div>
+              <div className="flex min-w-0 items-center justify-between gap-2 lg:contents">
+                <Select value={c.default_severity} onValueChange={(v) => updateCategory(idx, { default_severity: v })}>
+                  <SelectTrigger className="h-8 min-w-0 flex-1 text-xs lg:flex-none">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SEVERITY_KEYS.map((s) => (
+                      <SelectItem key={s} value={s} className="text-xs">
+                        {severityLabel(s, draft)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div className="flex shrink-0 items-center gap-2 lg:contents">
+                  <Switch
+                    checked={c.enabled}
+                    onCheckedChange={(v) => updateCategory(idx, { enabled: v })}
+                    aria-label="启用分类"
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => removeCategory(idx)}
+                    aria-label="删除分类"
+                  >
+                    <Trash2Icon className="text-muted-foreground size-3.5" />
+                  </Button>
+                </div>
+              </div>
             </div>
           ))}
         </CardContent>

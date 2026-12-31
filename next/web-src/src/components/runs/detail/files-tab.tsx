@@ -437,7 +437,7 @@ export function FilesTab({ runId }: { runId: string }) {
 
       {/* File Content Viewer Sheet */}
       <Sheet open={Boolean(selectedFile)} onOpenChange={(open) => !open && setSelectedFile(null)}>
-        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
+        <SheetContent side="right" size="xl">
           <SheetHeader className="border-b pr-12">
             <SheetTitle className="truncate font-mono text-sm">{selectedFile?.name}</SheetTitle>
             <SheetDescription className="flex flex-wrap items-center gap-2 font-mono text-xs">

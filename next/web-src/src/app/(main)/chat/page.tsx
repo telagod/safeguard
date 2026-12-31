@@ -40,7 +40,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "@/hooks/use-query-state";
@@ -496,7 +496,7 @@ export default function ChatPage() {
             <PanelLeftIcon className="size-4" />
           </Button>
 
-          <div className="bg-muted/60 flex max-w-[68vw] items-center gap-2 rounded-lg px-2.5 py-1 sm:max-w-md">
+          <div className="bg-muted/60 flex min-w-0 max-w-[calc(100vw-11rem)] items-center gap-2 rounded-lg px-2.5 py-1 sm:max-w-md">
             {activeKind === "group" ? (
               <>
                 <UsersIcon className="text-primary size-4 shrink-0" />
@@ -682,7 +682,7 @@ export default function ChatPage() {
               <div
                 role="listbox"
                 aria-label={t("引用具体任务")}
-                className="bg-popover text-popover-foreground absolute right-3 bottom-full left-3 z-20 mb-2 overflow-hidden rounded-xl border shadow-lg sm:right-auto sm:left-1/2 sm:w-[430px] sm:-translate-x-1/2"
+                className="bg-popover text-popover-foreground absolute right-3 bottom-full left-3 z-20 mb-2 overflow-hidden rounded-xl border shadow-lg sm:right-auto sm:left-1/2 sm:w-full sm:max-w-[430px] sm:-translate-x-1/2"
               >
                 <div className="flex items-center gap-2 border-b px-3 py-2">
                   <SearchIcon className="text-muted-foreground size-3.5 shrink-0" />
@@ -763,7 +763,7 @@ export default function ChatPage() {
                     {attachedRuns.map((r) => (
                       <span
                         key={r.id}
-                        className="bg-background inline-flex max-w-56 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px]"
+                        className="bg-background inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] sm:max-w-56"
                       >
                         <RunStatusDot status={r.status} />
                         <span className="truncate font-medium">
@@ -786,7 +786,7 @@ export default function ChatPage() {
                     {attachments.map((a, i) => (
                       <span
                         key={a.url}
-                        className="bg-background inline-flex max-w-56 items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px]"
+                        className="bg-background inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] sm:max-w-56"
                       >
                         {a.is_image ? (
                           <span aria-hidden="true">🖼️</span>
@@ -937,11 +937,11 @@ export default function ChatPage() {
       </div>
 
       <Sheet open={membersSheetOpen} onOpenChange={setMembersSheetOpen}>
-        <SheetContent side="right" className="w-80 p-0">
-          <SheetHeader className="border-b">
+        <SheetContent side="right" size="sm">
+          <SheetHeader>
             <SheetTitle>{t("群成员")}</SheetTitle>
           </SheetHeader>
-          <div className="space-y-2 overflow-y-auto p-3">
+          <SheetBody className="space-y-2 p-3">
             <Button
               type="button"
               size="sm"
@@ -999,12 +999,12 @@ export default function ChatPage() {
                 )}
               </div>
             ))}
-          </div>
+          </SheetBody>
         </SheetContent>
       </Sheet>
 
       <Sheet open={mobileLeftOpen} onOpenChange={setMobileLeftOpen}>
-        <SheetContent side="left" className="w-76 p-0">
+        <SheetContent side="left" size="sm" className="w-[85vw] max-w-80">
           <SheetHeader className="sr-only">
             <SheetTitle>{t("对话与群聊")}</SheetTitle>
           </SheetHeader>
@@ -1204,7 +1204,7 @@ function ModelSelectDropdown({
           type="button"
           disabled={disabled}
           className={cn(
-            "text-muted-foreground hover:text-foreground hover:bg-muted flex max-w-44 items-center gap-1 rounded-md text-xs transition-colors",
+            "text-muted-foreground hover:text-foreground hover:bg-muted flex max-w-32 items-center gap-1 rounded-md text-xs transition-colors sm:max-w-44",
             compact ? "px-1.5 py-0.5" : "px-2 py-1",
           )}
           title={t("切换模型")}

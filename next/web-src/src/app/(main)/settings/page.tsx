@@ -29,6 +29,7 @@ import { TrafficSection } from "@/components/settings/traffic-section";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
@@ -166,10 +167,24 @@ export default function SettingsPage() {
         </Alert>
       )}
 
-      <div className="grid gap-6 md:grid-cols-[210px_minmax(0,1fr)]">
-        {/* Category nav: horizontal scroll on mobile, sticky vertical rail on desktop */}
+      <div className="grid min-w-0 gap-5 md:grid-cols-[minmax(190px,220px)_minmax(0,1fr)]">
+        {/* Category nav: compact selector + scrollable tabs on mobile, sticky vertical rail on desktop */}
         <nav aria-label={t("Settings sections")} className="min-w-0">
-          <div className="flex gap-1 overflow-x-auto pb-1 md:sticky md:top-16 md:flex-col md:overflow-visible md:pb-0">
+          <div className="mb-2 md:hidden">
+            <Select value={tab} onValueChange={(v) => setTab(v as SettingsTab)}>
+              <SelectTrigger className="w-full" aria-label={t("Settings sections")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {navItems.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="hidden gap-1 md:sticky md:top-16 md:flex md:flex-col">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -180,7 +195,7 @@ export default function SettingsPage() {
                   aria-current={active ? "page" : undefined}
                   onClick={() => setTab(item.id)}
                   className={cn(
-                    "focus-visible:outline-ring inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2 md:w-full",
+                    "focus-visible:outline-ring inline-flex w-full shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors focus-visible:outline-2",
                     active
                       ? "bg-secondary text-secondary-foreground"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",

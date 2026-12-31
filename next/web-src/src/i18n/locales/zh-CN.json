@@ -1551,5 +1551,11 @@
   "All status classes": "全部细分",
   "Clear filters": "清除筛选",
   "HTTP status": "HTTP",
-  "Search plaintext secret, client_email, provider, or source path…": "搜索明文密钥、client_email、厂商或来源路径…"
+  "Search plaintext secret, client_email, provider, or source path…": "搜索明文密钥、client_email、厂商或来源路径…",
+  "Back": "返回",
+  "Open run": "打开任务",
+  "Failed to load data.": "加载数据失败。",
+  "Retry": "重试",
+  "No records": "暂无记录",
+  "沙箱验证 worker": "沙箱验证 worker"
 }

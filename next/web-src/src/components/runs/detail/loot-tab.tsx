@@ -135,7 +135,7 @@ function LootItemCard({ item, onSaved }: { item: Loot; onSaved: () => void }) {
           </div>
         )}
 
-        <div className="grid gap-3 border-t pt-3 sm:grid-cols-[180px_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-3 border-t pt-3 sm:grid-cols-[minmax(150px,180px)_minmax(0,1fr)]">
           <div className="grid gap-1.5">
             <Label htmlFor={`loot-disp-${item.id}`} className="text-xs">
               {t("Disposition")}

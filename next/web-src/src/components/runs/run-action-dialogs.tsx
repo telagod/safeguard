@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -66,14 +67,15 @@ export function ExtendRunDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{t("Extend run duration")}</DialogTitle>
           <DialogDescription>
             {run ? t("Add extra seconds to the duration budget for {target}.", { target: run.target }) : ""}
           </DialogDescription>
         </DialogHeader>
-        <form id="extend-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+        <DialogBody>
+          <form id="extend-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
           <div className="grid gap-1.5">
             <Label htmlFor="extend-seconds">{t("Additional seconds")}</Label>
             <Input
@@ -104,7 +106,8 @@ export function ExtendRunDialog({
               </Button>
             ))}
           </div>
-        </form>
+          </form>
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
@@ -170,14 +173,15 @@ export function AddScopeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{t("Add scope")}</DialogTitle>
           <DialogDescription>
             {run ? t("Append allowed domains or CIDRs for {target}.", { target: run.target }) : ""}
           </DialogDescription>
         </DialogHeader>
-        <form id="add-scope-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+        <DialogBody>
+          <form id="add-scope-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
           <div className="grid gap-1.5">
             <Label htmlFor="scope-domains-input">{t("Domains to append")}</Label>
             <Textarea
@@ -208,7 +212,8 @@ export function AddScopeDialog({
             </Label>
             <Switch id="scope-allow-public" checked={allowPublic} disabled={saving} onCheckedChange={setAllowPublic} />
           </div>
-        </form>
+          </form>
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
@@ -286,14 +291,15 @@ export function DenyRulesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle>{t("Deny rules")}</DialogTitle>
           <DialogDescription>
             {t("Block the sandbox from connecting to matching domains, CIDRs, or IPs.")}
           </DialogDescription>
         </DialogHeader>
-        <form id="deny-rules-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+        <DialogBody>
+          <form id="deny-rules-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
           <div className="flex justify-end">
             <Button type="button" size="xs" variant="outline" disabled={saving} onClick={addRow}>
               <PlusIcon className="size-3" />
@@ -307,7 +313,7 @@ export function DenyRulesDialog({
           ) : (
             <div className="grid max-h-64 gap-2 overflow-y-auto">
               {rows.map((row, idx) => (
-                <div key={row.key} className="grid grid-cols-[104px_minmax(0,1fr)_auto] items-center gap-2">
+                <div key={row.key} className="grid grid-cols-[minmax(88px,104px)_minmax(0,1fr)_auto] items-center gap-2">
                   <Select
                     value={row.rule.kind}
                     disabled={saving}
@@ -344,7 +350,8 @@ export function DenyRulesDialog({
               ))}
             </div>
           )}
-        </form>
+          </form>
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
@@ -407,14 +414,15 @@ export function ModelChainDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{t("Model chain")}</DialogTitle>
           <DialogDescription>
             {t("Choose pinned LLM profiles for this run, or leave all unchecked to follow the global failover pool.")}
           </DialogDescription>
         </DialogHeader>
-        <form id="model-chain-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+        <DialogBody>
+          <form id="model-chain-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
           {profiles.length === 0 ? (
             <p className="text-muted-foreground rounded-lg border py-6 text-center text-xs">
               {t("No model channels configured")}
@@ -449,7 +457,8 @@ export function ModelChainDialog({
             </Label>
             <Switch id="model-chain-rotate" checked={rotate} disabled={saving} onCheckedChange={setRotate} />
           </div>
-        </form>
+          </form>
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
@@ -505,14 +514,15 @@ export function SteerRunDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle>{t("Send steering instruction")}</DialogTitle>
           <DialogDescription>
             {run ? t("Inject a live course-correction note into {target}.", { target: run.target }) : ""}
           </DialogDescription>
         </DialogHeader>
-        <form id="steer-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+        <DialogBody>
+          <form id="steer-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
           <div className="grid gap-1.5">
             <Label htmlFor="steer-run-text">{t("Instruction")}</Label>
             <Textarea
@@ -524,7 +534,8 @@ export function SteerRunDialog({
               onChange={(e) => setText(e.target.value)}
             />
           </div>
-        </form>
+          </form>
+        </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={sending} onClick={() => onOpenChange(false)}>
             {t("Cancel")}

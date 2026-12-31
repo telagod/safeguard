@@ -18,7 +18,7 @@ import { ItemApprovalActions } from "@/components/chat/approval-cards";
 import { botRoleBadgeClass, botRoleIcon } from "@/components/chat/bot-meta";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -98,11 +98,11 @@ export function ItemDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent size="lg">
         {item && (
           <>
             <DialogHeader>
-              <DialogTitle className="flex flex-wrap items-center gap-2 pr-6 text-sm">
+              <DialogTitle className="flex flex-wrap items-center gap-2 text-sm">
                 <Badge variant="outline" className="font-mono text-xs">
                   #{item.number}
                 </Badge>
@@ -110,7 +110,7 @@ export function ItemDetailDialog({
               </DialogTitle>
             </DialogHeader>
 
-            <div className="space-y-4 text-xs">
+            <DialogBody className="space-y-4 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant="secondary" className="font-mono text-[10px]">
                   {item.kind}
@@ -279,7 +279,7 @@ export function ItemDetailDialog({
                   </div>
                 )}
               </div>
-            </div>
+            </DialogBody>
           </>
         )}
       </DialogContent>

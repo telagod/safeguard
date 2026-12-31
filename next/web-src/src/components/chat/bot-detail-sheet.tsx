@@ -22,23 +22,14 @@ import { toast } from "sonner";
 import { botRoleBadgeClass, botRoleIcon, botRoleIconColorClass, botRoleLabel } from "@/components/chat/bot-meta";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { FormGrid } from "@/components/ui/form-grid";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -237,9 +228,9 @@ export function BotDetailSheet({
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" className="flex w-full flex-col p-0 sm:max-w-lg">
-          <SheetHeader className="border-b px-4 py-3">
-            <div className="flex items-center gap-2 pr-6">
+        <SheetContent side="right" size="lg">
+          <SheetHeader>
+            <div className="flex items-center gap-2">
               <div className="bg-muted flex size-8 shrink-0 items-center justify-center rounded-md border">
                 <RoleIcon className={cn("size-4", botRoleIconColorClass(bot?.role_template ?? "custom"))} />
               </div>
@@ -264,28 +255,28 @@ export function BotDetailSheet({
 
           {!bot ? null : (
             <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col">
-              <div className="border-b px-4 pt-2 pb-2">
-                <TabsList className="grid w-full grid-cols-4">
-                  <TabsTrigger value="settings" className="gap-1 text-xs">
+              <div className="shrink-0 overflow-x-auto border-b px-4 py-2">
+                <TabsList className="w-max min-w-full justify-start sm:grid sm:w-full sm:grid-cols-4">
+                  <TabsTrigger value="settings" className="gap-1 text-xs whitespace-nowrap">
                     <Settings2Icon className="size-3 shrink-0" />
-                    <span className="truncate">{t("Basic settings")}</span>
+                    <span>{t("Basic settings")}</span>
                   </TabsTrigger>
-                  <TabsTrigger value="memory" className="gap-1 text-xs">
+                  <TabsTrigger value="memory" className="gap-1 text-xs whitespace-nowrap">
                     <BrainIcon className="size-3 shrink-0" />
-                    <span className="truncate">{t("Bot memory")}</span>
+                    <span>{t("Bot memory")}</span>
                   </TabsTrigger>
-                  <TabsTrigger value="mails" className="gap-1 text-xs">
+                  <TabsTrigger value="mails" className="gap-1 text-xs whitespace-nowrap">
                     <MailIcon className="size-3 shrink-0" />
-                    <span className="truncate">{t("Collaboration mail")}</span>
+                    <span>{t("Collaboration mail")}</span>
                   </TabsTrigger>
-                  <TabsTrigger value="runs" className="gap-1 text-xs">
+                  <TabsTrigger value="runs" className="gap-1 text-xs whitespace-nowrap">
                     <PlayCircleIcon className="size-3 shrink-0" />
-                    <span className="truncate">{t("Related runs")}</span>
+                    <span>{t("Related runs")}</span>
                   </TabsTrigger>
                 </TabsList>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              <SheetBody className="py-3">
                 {loading && (
                   <div className="text-muted-foreground mb-3 flex items-center gap-1.5 text-xs">
                     <Loader2Icon className="size-3.5 animate-spin" />
@@ -313,7 +304,7 @@ export function BotDetailSheet({
                       />
                     </div>
 
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    <FormGrid cols={2}>
                       <div className="grid gap-1.5">
                         <Label htmlFor="bot-detail-model">{t("Model profile")}</Label>
                         <Select value={modelProfileId} disabled={saving} onValueChange={setModelProfileId}>
@@ -342,9 +333,9 @@ export function BotDetailSheet({
                           </SelectContent>
                         </Select>
                       </div>
-                    </div>
+                    </FormGrid>
 
-                    <div className="grid gap-3 sm:grid-cols-3">
+                    <FormGrid cols={3}>
                       <div className="grid gap-1.5">
                         <Label htmlFor="bot-detail-conc">{t("Max concurrent runs")}</Label>
                         <Input
@@ -357,7 +348,7 @@ export function BotDetailSheet({
                           onChange={(e) => setMaxConcurrentRuns(e.target.value)}
                         />
                       </div>
-                    </div>
+                    </FormGrid>
 
                     <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                       <div className="grid gap-0.5">
@@ -404,19 +395,58 @@ export function BotDetailSheet({
                   {!bot.is_chief && (
                     <>
                       <Separator />
-                      <div className="rounded-lg border border-red-500/30 bg-red-500/5 p-3">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="grid gap-0.5">
+                      <div className="space-y-3 rounded-lg border border-red-500/30 bg-red-500/5 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="grid min-w-0 gap-0.5">
                             <p className="text-xs font-semibold text-red-700 dark:text-red-400">{t("Danger zone")}</p>
                             <p className="text-muted-foreground text-[11px]">
                               {t("Deleting a Bot removes its configuration and memory. Active runs must finish first.")}
                             </p>
                           </div>
-                          <Button type="button" size="xs" variant="destructive" onClick={() => setDeleteOpen(true)}>
-                            <Trash2Icon className="size-3.5" />
-                            {t("Delete this Bot")}
-                          </Button>
+                          {!deleteOpen && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="destructive"
+                              className="shrink-0"
+                              onClick={() => setDeleteOpen(true)}
+                            >
+                              <Trash2Icon className="size-3.5" />
+                              {t("Delete this Bot")}
+                            </Button>
+                          )}
                         </div>
+                        {deleteOpen && (
+                          <div className="bg-background/80 space-y-2.5 rounded-md border border-red-500/30 p-3">
+                            <p className="text-xs font-medium text-red-700 dark:text-red-400">{t("Delete Bot?")}</p>
+                            <p className="text-muted-foreground text-[11px] leading-relaxed">
+                              {t("This will permanently remove Bot {title} (@{name}) and its memories.", {
+                                title: bot.title,
+                                name: bot.name,
+                              })}
+                            </p>
+                            <div className="flex flex-wrap justify-end gap-2">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={deleting}
+                                onClick={() => setDeleteOpen(false)}
+                              >
+                                {t("Cancel")}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="destructive"
+                                disabled={deleting}
+                                onClick={() => void handleDeleteBot()}
+                              >
+                                {deleting ? t("Deleting…") : t("Delete")}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </>
                   )}
@@ -559,40 +589,11 @@ export function BotDetailSheet({
                     ))
                   )}
                 </TabsContent>
-              </div>
+              </SheetBody>
             </Tabs>
           )}
         </SheetContent>
       </Sheet>
-
-      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Delete Bot?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {bot
-                ? t("This will permanently remove Bot {title} (@{name}) and its memories.", {
-                    title: bot.title,
-                    name: bot.name,
-                  })
-                : ""}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={(e) => {
-                e.preventDefault();
-                void handleDeleteBot();
-              }}
-            >
-              {deleting ? t("Deleting…") : t("Delete")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   );
 }

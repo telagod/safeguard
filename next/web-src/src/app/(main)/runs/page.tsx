@@ -9,7 +9,6 @@ import {
   GlobeIcon,
   PlayCircleIcon,
   PlusIcon,
-  RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
   SquareIcon,
@@ -17,12 +16,14 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DataToolbar } from "@/components/data/data-toolbar";
+import { ListError } from "@/components/data/list-state";
+import { type ColumnDef, ResponsiveDataTable } from "@/components/data/responsive-data-table";
 import { firstLinePreview } from "@/components/runs/brief-card";
 import { NewRunSheet } from "@/components/runs/new-run-sheet";
 import { AddScopeDialog, ExtendRunDialog } from "@/components/runs/run-action-dialogs";
 import { IconTip, PageHeader } from "@/components/shell/app-shell";
 import { StatusBadge } from "@/components/status-badge";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,10 +37,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
@@ -205,15 +203,18 @@ export default function RunsPage() {
     return map;
   }, [metaSnap.value?.bots]);
 
-  function runOriginLabel(run: RunCard): string {
-    if (run.origin === "verification") return t("沙箱验证 worker");
-    if (run.origin === "operator") return t("Owner created");
-    if (run.bot_id) {
-      const name = botNameById.get(run.bot_id);
-      if (name) return t("Bot: {name}", { name });
-    }
-    return t("Bot created");
-  }
+  const runOriginLabel = React.useCallback(
+    (run: RunCard): string => {
+      if (run.origin === "verification") return t("沙箱验证 worker");
+      if (run.origin === "operator") return t("Owner created");
+      if (run.bot_id) {
+        const name = botNameById.get(run.bot_id);
+        if (name) return t("Bot: {name}", { name });
+      }
+      return t("Bot created");
+    },
+    [botNameById],
+  );
 
   const allRuns = runsSnap.value?.items ?? [];
 
@@ -246,35 +247,44 @@ export default function RunsPage() {
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   }, [allRuns, statusFilter, query]);
 
-  function openDetail(runId: string) {
-    router.push(`/runs/detail?id=${encodeURIComponent(runId)}`);
-  }
+  const openDetail = React.useCallback(
+    (runId: string) => {
+      router.push(`/runs/detail?id=${encodeURIComponent(runId)}`);
+    },
+    [router],
+  );
 
-  async function handleStop(run: RunCard) {
-    setBusyId(run.id);
-    try {
-      await api.stopRun(run.id);
-      toast.success(t("Stopped run {target}", { target: run.target }));
-      await runsSnap.refresh(true);
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const handleStop = React.useCallback(
+    async (run: RunCard) => {
+      setBusyId(run.id);
+      try {
+        await api.stopRun(run.id);
+        toast.success(t("Stopped run {target}", { target: run.target }));
+        await runsSnap.refresh(true);
+      } catch (err) {
+        toast.error((err as Error).message);
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [runsSnap],
+  );
 
-  async function handleRerun(run: RunCard) {
-    setBusyId(run.id);
-    try {
-      const next = await api.rerun(run.id);
-      toast.success(t("Rerun queued for {target}", { target: next.target }));
-      await runsSnap.refresh(true);
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const handleRerun = React.useCallback(
+    async (run: RunCard) => {
+      setBusyId(run.id);
+      try {
+        const next = await api.rerun(run.id);
+        toast.success(t("Rerun queued for {target}", { target: next.target }));
+        await runsSnap.refresh(true);
+      } catch (err) {
+        toast.error((err as Error).message);
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [runsSnap],
+  );
 
   async function handleConfirmDelete() {
     if (!deletingRun) return;
@@ -292,100 +302,244 @@ export default function RunsPage() {
     }
   }
 
-  function renderActions(run: RunCard) {
-    const busy = busyId === run.id;
-    return (
-      <div className="flex items-center justify-end gap-1">
-        {(run.status === "queued" || run.status === "running") && (
-          <IconTip label={t("Stop")}>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              disabled={busy}
-              aria-label={t("Stop")}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleStop(run);
-              }}
-              className="text-muted-foreground hover:text-destructive"
-            >
-              <SquareIcon className="size-3.5" />
-            </Button>
-          </IconTip>
-        )}
-        {run.status === "running" && (
-          <>
-            <IconTip label={t("Extend")}>
+  const renderActions = React.useCallback(
+    (run: RunCard) => {
+      const busy = busyId === run.id;
+      return (
+        <div className="flex items-center justify-end gap-1">
+          {(run.status === "queued" || run.status === "running") && (
+            <IconTip label={t("Stop")}>
               <Button
                 type="button"
                 size="icon-xs"
                 variant="ghost"
                 disabled={busy}
-                aria-label={t("Extend")}
+                aria-label={t("Stop")}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setExtendingRun(run);
-                }}
-              >
-                <ClockIcon className="size-3.5" />
-              </Button>
-            </IconTip>
-            <IconTip label={t("Add scope")}>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                disabled={busy}
-                aria-label={t("Add scope")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setScopingRun(run);
-                }}
-              >
-                <GlobeIcon className="size-3.5" />
-              </Button>
-            </IconTip>
-          </>
-        )}
-        {isTerminal(run.status) && (
-          <>
-            <IconTip label={t("Rerun")}>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                disabled={busy}
-                aria-label={t("Rerun")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleRerun(run);
-                }}
-              >
-                <RotateCcwIcon className="size-3.5" />
-              </Button>
-            </IconTip>
-            <IconTip label={t("Delete")}>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                disabled={busy}
-                aria-label={t("Delete")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setDeletingRun(run);
+                  void handleStop(run);
                 }}
                 className="text-muted-foreground hover:text-destructive"
               >
-                <Trash2Icon className="size-3.5" />
+                <SquareIcon className="size-3.5" />
               </Button>
             </IconTip>
+          )}
+          {run.status === "running" && (
+            <>
+              <IconTip label={t("Extend")}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("Extend")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExtendingRun(run);
+                  }}
+                >
+                  <ClockIcon className="size-3.5" />
+                </Button>
+              </IconTip>
+              <IconTip label={t("Add scope")}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("Add scope")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setScopingRun(run);
+                  }}
+                >
+                  <GlobeIcon className="size-3.5" />
+                </Button>
+              </IconTip>
+            </>
+          )}
+          {isTerminal(run.status) && (
+            <>
+              <IconTip label={t("Rerun")}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("Rerun")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleRerun(run);
+                  }}
+                >
+                  <RotateCcwIcon className="size-3.5" />
+                </Button>
+              </IconTip>
+              <IconTip label={t("Delete")}>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={t("Delete")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeletingRun(run);
+                  }}
+                  className="text-muted-foreground hover:text-destructive"
+                >
+                  <Trash2Icon className="size-3.5" />
+                </Button>
+              </IconTip>
+            </>
+          )}
+        </div>
+      );
+    },
+    [busyId, handleRerun, handleStop],
+  );
+
+  const columns = React.useMemo<ColumnDef<RunCard>[]>(
+    () => [
+      {
+        key: "status",
+        header: t("Status"),
+        headerClassName: "w-36",
+        render: (run) => (
+          <div className="flex flex-col items-start gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              <StatusBadge
+                domain="task"
+                value={run.status}
+                dot
+                className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+              />
+              {(run.origin || run.bot_id) && (
+                <Badge variant="outline" className="text-[10px]">
+                  {runOriginLabel(run)}
+                </Badge>
+              )}
+            </div>
+            {run.status === "queued" && run.queue_blocked_reason && (
+              <span
+                className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
+                title={run.queue_blocked_reason}
+              >
+                {run.queue_blocked_reason}
+              </span>
+            )}
+            <RunItemBadge run={run} />
+          </div>
+        ),
+      },
+      {
+        key: "target",
+        header: t("Target"),
+        render: (run) => {
+          const headlinePreview = getRunHeadlinePreview(run);
+          return (
+            <div className="grid max-w-[260px] gap-0.5">
+              <div className="flex items-center gap-1.5">
+                <span className="max-w-[200px] truncate font-mono text-xs font-medium" title={run.target}>
+                  {run.target}
+                </span>
+                <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
+                {run.is_cve_focused && (
+                  <Badge
+                    variant="outline"
+                    className="border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
+                  >
+                    CVE
+                  </Badge>
+                )}
+              </div>
+              {headlinePreview && (
+                <p className="text-muted-foreground truncate text-[11px]" title={headlinePreview}>
+                  {headlinePreview}
+                </p>
+              )}
+            </div>
+          );
+        },
+      },
+      {
+        key: "depth",
+        header: t("Depth"),
+        headerClassName: "w-48",
+        render: (run) => <RunDepthCell run={run} />,
+      },
+      {
+        key: "verified",
+        header: t("Verified"),
+        headerClassName: "w-24 text-right",
+        className: "text-right",
+        render: (run) =>
+          run.verified_count > 0 ? (
+            <Badge
+              variant="outline"
+              className="border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300"
+            >
+              {run.verified_count}
+            </Badge>
+          ) : (
+            <span className="text-muted-foreground font-mono text-xs tabular-nums">0</span>
+          ),
+      },
+      {
+        key: "summary",
+        header: t("Summary / Objective"),
+        className: "max-w-[260px]",
+        render: (run) => {
+          const summaryPreview = getRunSummaryPreview(run);
+          return (
+            <p className="text-muted-foreground truncate text-xs" title={summaryPreview}>
+              {summaryPreview || "—"}
+            </p>
+          );
+        },
+      },
+      {
+        key: "rounds",
+        header: t("Rounds"),
+        headerClassName: "w-24 text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (run) => (
+          <>
+            {run.rounds}
+            {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
           </>
-        )}
-      </div>
-    );
-  }
+        ),
+      },
+      {
+        key: "tokens",
+        header: t("Tokens"),
+        headerClassName: "w-20 text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (run) => formatTokens(run.tokens_used),
+      },
+      {
+        key: "time",
+        header: t("Time & duration"),
+        headerClassName: "w-36",
+        className: "text-xs",
+        render: (run) => (
+          <div className="grid gap-0.5">
+            <span
+              className="font-mono whitespace-nowrap"
+              title={formatShortDateTime(run.started_at ?? run.created_at)}
+            >
+              {formatRelativeTime(run.started_at ?? run.created_at)}
+            </span>
+            <span className="text-muted-foreground font-mono text-[11px]">
+              {run.started_at ? formatRunElapsed(run.started_at, run.ended_at) : t("Waiting")}
+            </span>
+          </div>
+        ),
+      },
+    ],
+    [runOriginLabel],
+  );
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0">
@@ -393,244 +547,88 @@ export default function RunsPage() {
         title={t("Runs")}
         description={t("Monitor active runs, adjust scope or duration, and review completed assessments.")}
         actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void runsSnap.refresh(true)}
-              aria-label={t("Refresh")}
-            >
-              <RefreshCwIcon className={runsSnap.refreshing ? "animate-spin" : undefined} />
-              {t("Refresh")}
-            </Button>
-            <Button type="button" size="sm" onClick={() => setNewSheetOpen(true)}>
-              <PlusIcon />
-              {t("New run")}
-            </Button>
-          </>
+          <Button type="button" size="sm" onClick={() => setNewSheetOpen(true)}>
+            <PlusIcon />
+            {t("New run")}
+          </Button>
         }
       />
 
-      {runsSnap.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{runsSnap.error.message}</AlertDescription>
-        </Alert>
-      )}
+      {runsSnap.error && <ListError error={runsSnap.error} onRetry={() => void runsSnap.refresh(true)} />}
 
-      {/* Filter bar */}
-      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto pb-1 sm:pb-0">
-          {STATUS_FILTERS.map((st) => {
-            const active = statusFilter === st;
-            const count = counts[st] ?? 0;
-            return (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={cn(
-                  "focus-visible:outline-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2",
-                  active
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                )}
-              >
-                <span>{statusFilterLabel(st)}</span>
-                <span className={cn("font-mono text-[11px]", active ? "opacity-80" : "text-muted-foreground")}>
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="relative w-full sm:w-64">
-          <SearchIcon
-            className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("Filter by target or objective…")}
-            aria-label={t("Filter by target or objective…")}
-            className="h-8 pl-8 text-xs"
-          />
-        </div>
-      </div>
+      <DataToolbar
+        search={
+          <div className="relative">
+            <SearchIcon
+              className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2"
+              aria-hidden="true"
+            />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("Filter by target or objective…")}
+              aria-label={t("Filter by target or objective…")}
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+        }
+        filters={STATUS_FILTERS.map((st) => {
+          const active = statusFilter === st;
+          const count = counts[st] ?? 0;
+          return (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={cn(
+                "focus-visible:outline-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2",
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+              )}
+            >
+              <span>{statusFilterLabel(st)}</span>
+              <span className={cn("font-mono text-[11px]", active ? "opacity-80" : "text-muted-foreground")}>
+                {count}
+              </span>
+            </button>
+          );
+        })}
+        onRefresh={() => void runsSnap.refresh(true)}
+        refreshing={runsSnap.refreshing}
+      />
 
-      {/* Loading skeleton */}
-      {!runsSnap.value && runsSnap.refreshing && (
-        <div className="grid gap-2.5">
-          <Skeleton className="h-14 w-full rounded-lg" />
-          <Skeleton className="h-14 w-full rounded-lg" />
-          <Skeleton className="h-14 w-full rounded-lg" />
-        </div>
-      )}
-
-      {/* Empty state */}
-      {Boolean(runsSnap.value || !runsSnap.refreshing) && filteredRuns.length === 0 && (
-        <Empty className="bg-card border py-12">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <PlayCircleIcon />
-            </EmptyMedia>
-            <EmptyTitle>{allRuns.length === 0 ? t("No runs yet") : t("No matching runs")}</EmptyTitle>
-            <EmptyDescription>
-              {allRuns.length === 0
-                ? t("Launch your first automated run to begin reconnaissance and verification.")
-                : t("Try clearing the status filter or search query.")}
-            </EmptyDescription>
-          </EmptyHeader>
-          {allRuns.length === 0 && (
-            <EmptyContent>
-              <Button type="button" onClick={() => setNewSheetOpen(true)}>
-                <PlusIcon />
-                {t("New run")}
-              </Button>
-            </EmptyContent>
-          )}
-        </Empty>
-      )}
-
-      {/* Desktop table */}
-      {filteredRuns.length > 0 && (
-        <>
-          <Card className="hidden overflow-hidden md:block">
-            <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table className="min-w-[980px]">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-36">{t("Status")}</TableHead>
-                      <TableHead>{t("Target")}</TableHead>
-                      <TableHead className="w-48">{t("Depth")}</TableHead>
-                      <TableHead className="w-24 text-right">{t("Verified")}</TableHead>
-                      <TableHead>{t("Summary / Objective")}</TableHead>
-                      <TableHead className="w-24 text-right">{t("Rounds")}</TableHead>
-                      <TableHead className="w-20 text-right">{t("Tokens")}</TableHead>
-                      <TableHead className="w-36">{t("Time & duration")}</TableHead>
-                      <TableHead className="w-24 text-right">{t("Actions")}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredRuns.map((run) => {
-                      const headlinePreview = getRunHeadlinePreview(run);
-                      const summaryPreview = getRunSummaryPreview(run);
-                      return (
-                        <TableRow key={run.id} className="cursor-pointer" onClick={() => openDetail(run.id)}>
-                          <TableCell>
-                            <div className="flex flex-col items-start gap-1">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <StatusBadge
-                                  domain="task"
-                                  value={run.status}
-                                  dot
-                                  className={
-                                    run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined
-                                  }
-                                />
-                                {(run.origin || run.bot_id) && (
-                                  <Badge variant="outline" className="text-[10px]">
-                                    {runOriginLabel(run)}
-                                  </Badge>
-                                )}
-                              </div>
-                              {run.status === "queued" && run.queue_blocked_reason && (
-                                <span
-                                  className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
-                                  title={run.queue_blocked_reason}
-                                >
-                                  {run.queue_blocked_reason}
-                                </span>
-                              )}
-                              <RunItemBadge run={run} />
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="grid max-w-[260px] gap-0.5">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className="max-w-[200px] truncate font-mono text-xs font-medium"
-                                  title={run.target}
-                                >
-                                  {run.target}
-                                </span>
-                                <span className="text-muted-foreground font-mono text-[11px]">#{run.run_seq}</span>
-                                {run.is_cve_focused && (
-                                  <Badge
-                                    variant="outline"
-                                    className="border-violet-500/40 bg-violet-500/10 px-1.5 py-0 font-mono text-[10px] text-violet-700 dark:text-violet-300"
-                                  >
-                                    CVE
-                                  </Badge>
-                                )}
-                              </div>
-                              {headlinePreview && (
-                                <p className="text-muted-foreground truncate text-[11px]" title={headlinePreview}>
-                                  {headlinePreview}
-                                </p>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <RunDepthCell run={run} />
-                          </TableCell>
-                          <TableCell className="text-right">
-                            {run.verified_count > 0 ? (
-                              <Badge
-                                variant="outline"
-                                className="border-emerald-500/35 bg-emerald-500/10 font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300"
-                              >
-                                {run.verified_count}
-                              </Badge>
-                            ) : (
-                              <span className="text-muted-foreground font-mono text-xs tabular-nums">0</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="max-w-[260px]">
-                            <p className="text-muted-foreground truncate text-xs" title={summaryPreview}>
-                              {summaryPreview || "—"}
-                            </p>
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
-                            {run.rounds}
-                            {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
-                            {formatTokens(run.tokens_used)}
-                          </TableCell>
-                          <TableCell className="text-xs">
-                            <div className="grid gap-0.5">
-                              <span
-                                className="font-mono whitespace-nowrap"
-                                title={formatShortDateTime(run.started_at ?? run.created_at)}
-                              >
-                                {formatRelativeTime(run.started_at ?? run.created_at)}
-                              </span>
-                              <span className="text-muted-foreground font-mono text-[11px]">
-                                {run.started_at ? formatRunElapsed(run.started_at, run.ended_at) : t("Waiting")}
-                              </span>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-right">{renderActions(run)}</TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Mobile card list */}
-          <div className="grid min-w-0 grid-cols-1 gap-2.5 md:hidden">
-            {filteredRuns.map((run) => {
+      <Card className="min-w-0 overflow-hidden max-lg:border-0 max-lg:bg-transparent">
+        <CardContent className="p-0">
+          <ResponsiveDataTable
+            columns={columns}
+            rows={filteredRuns}
+            getRowKey={(run) => run.id}
+            onRowClick={(run) => openDetail(run.id)}
+            loading={!runsSnap.value && runsSnap.refreshing}
+            minTableWidth="min-w-[980px]"
+            rowActions={renderActions}
+            actionsClassName="w-24"
+            empty={{
+              icon: <PlayCircleIcon />,
+              title: allRuns.length === 0 ? t("No runs yet") : t("No matching runs"),
+              description:
+                allRuns.length === 0
+                  ? t("Launch your first automated run to begin reconnaissance and verification.")
+                  : t("Try clearing the status filter or search query."),
+              action:
+                allRuns.length === 0 ? (
+                  <Button type="button" onClick={() => setNewSheetOpen(true)}>
+                    <PlusIcon />
+                    {t("New run")}
+                  </Button>
+                ) : undefined,
+            }}
+            renderCard={(run) => {
               const cardTitle = run.title?.trim() || run.brief?.headline?.trim();
               const summaryPreview = getRunSummaryPreview(run);
               return (
                 <Card
-                  key={run.id}
                   size="sm"
                   className="min-w-0 cursor-pointer overflow-hidden"
                   onClick={() => openDetail(run.id)}
@@ -710,10 +708,10 @@ export default function RunsPage() {
                   </CardContent>
                 </Card>
               );
-            })}
-          </div>
-        </>
-      )}
+            }}
+          />
+        </CardContent>
+      </Card>
 
       <NewRunSheet
         open={newSheetOpen}

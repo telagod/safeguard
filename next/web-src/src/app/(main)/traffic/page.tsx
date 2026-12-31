@@ -4,16 +4,17 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { RefreshCwIcon, SearchIcon } from "lucide-react";
+import { ArrowRightLeftIcon, SearchIcon } from "lucide-react";
 
+import { DataToolbar } from "@/components/data/data-toolbar";
+import { ListError } from "@/components/data/list-state";
+import { type ColumnDef, ResponsiveDataTable } from "@/components/data/responsive-data-table";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useSnapshot } from "@/hooks/use-snapshot";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -46,107 +47,179 @@ export default function TrafficPage() {
   );
   const items = snap.value?.items ?? [];
 
+  const columns = React.useMemo<ColumnDef<HttpRecord>[]>(
+    () => [
+      {
+        key: "request",
+        header: "方法 / URL",
+        mobile: "primary",
+        headerClassName: "pl-4",
+        className: "max-w-md pl-4",
+        render: (r) => (
+          <div className="flex min-w-0 items-center gap-2">
+            <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+              {r.method}
+            </Badge>
+            <span className="min-w-0 truncate font-mono text-xs" title={r.url}>
+              {r.url}
+            </span>
+          </div>
+        ),
+      },
+      {
+        key: "status_code",
+        header: "状态",
+        mobile: "secondary",
+        render: (r) => (
+          <span className={cn("font-mono text-xs font-semibold tabular-nums", statusClass(r.status_code))}>
+            {r.status_code || "ERR"}
+          </span>
+        ),
+      },
+      {
+        key: "content_type",
+        header: "Content-Type",
+        mobile: "hidden",
+        className: "text-muted-foreground max-w-36 truncate text-[11px]",
+        render: (r) => r.content_type || "—",
+      },
+      {
+        key: "duration_ms",
+        header: "耗时",
+        mobile: "secondary",
+        render: (r) => <span className="font-mono text-xs tabular-nums">{r.duration_ms}ms</span>,
+      },
+      {
+        key: "bytes_in",
+        header: "大小",
+        mobile: "meta",
+        render: (r) => <span className="font-mono text-xs tabular-nums">{r.bytes_in} B</span>,
+      },
+      {
+        key: "run_id",
+        header: "来源任务",
+        mobile: "meta",
+        render: (r) =>
+          r.run_id ? (
+            <Link
+              href={`/runs/detail?id=${encodeURIComponent(r.run_id)}`}
+              className="text-primary font-mono text-[11px] hover:underline"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {r.run_id.slice(0, 12)}
+            </Link>
+          ) : (
+            <span className="text-muted-foreground font-mono text-[11px]">—</span>
+          ),
+      },
+      {
+        key: "ts",
+        header: "时间",
+        mobile: "meta",
+        headerClassName: "pr-4 text-right",
+        className: "text-muted-foreground pr-4 text-right text-xs whitespace-nowrap",
+        render: (r) => formatRelativeTime(r.ts),
+      },
+    ],
+    [],
+  );
+
   return (
-    <div className="grid gap-5">
+    <div className="grid min-w-0 gap-4 [&>*]:min-w-0">
       <PageHeader
         title="HTTP 流量库"
         description="任务中通过 ./.orch-bin/orch-platform http 发起的请求会自动在此记录完整请求与响应；Bot 也可以用 traffic_search / traffic_get 检索回放。"
-        actions={
-          <Button type="button" variant="outline" size="sm" onClick={() => void snap.refresh(true)}>
-            <RefreshCwIcon className={cn(snap.refreshing && "animate-spin")} />
-            {t("Refresh")}
-          </Button>
-        }
       />
 
-      <div className="relative max-w-md">
-        <SearchIcon className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-        <Input
-          value={qInput}
-          onChange={(e) => setQInput(e.target.value)}
-          placeholder="搜索 URL、请求体或响应内容…"
-          className="h-9 pl-8 text-xs"
-        />
-      </div>
+      <DataToolbar
+        search={
+          <div className="relative">
+            <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+            <Input
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
+              placeholder="搜索 URL、请求体或响应内容…"
+              className="h-9 pl-8 text-xs"
+            />
+          </div>
+        }
+        onRefresh={() => void snap.refresh(true)}
+        refreshing={snap.refreshing}
+      />
 
-      <Card className="shadow-none">
+      {snap.error && <ListError error={snap.error} onRetry={() => void snap.refresh(true)} />}
+
+      <Card className="min-w-0 overflow-hidden shadow-none lg:shadow-none max-lg:border-0 max-lg:bg-transparent">
         <CardContent className="p-0">
-          {!snap.value && snap.refreshing ? (
-            <div className="space-y-2 p-4">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-          ) : items.length === 0 ? (
-            <div className="text-muted-foreground py-14 text-center text-xs">
-              还没有 HTTP 流量记录。当任务使用 ./.orch-bin/orch-platform http 发起请求后会自动出现在这里。
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/30 hover:bg-muted/30">
-                    <TableHead className="pl-4">状态</TableHead>
-                    <TableHead>方法</TableHead>
-                    <TableHead>URL</TableHead>
-                    <TableHead>Content-Type</TableHead>
-                    <TableHead>大小</TableHead>
-                    <TableHead>耗时</TableHead>
-                    <TableHead className="pr-4 text-right">时间</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((r) => (
-                    <TableRow key={r.id} className="cursor-pointer" onClick={() => setSelected(r)}>
-                      <TableCell className={cn("pl-4 font-mono text-xs font-semibold", statusClass(r.status_code))}>
-                        {r.status_code || "ERR"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="font-mono text-[10px]">
-                          {r.method}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-md truncate font-mono text-xs">{r.url}</TableCell>
-                      <TableCell className="text-muted-foreground max-w-36 truncate text-[11px]">{r.content_type || "—"}</TableCell>
-                      <TableCell className="font-mono text-xs">{r.bytes_in} B</TableCell>
-                      <TableCell className="font-mono text-xs">{r.duration_ms}ms</TableCell>
-                      <TableCell className="text-muted-foreground pr-4 text-right text-xs">{formatRelativeTime(r.ts)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
+          <ResponsiveDataTable
+            columns={columns}
+            rows={items}
+            getRowKey={(r) => String(r.id)}
+            onRowClick={(r) => setSelected(r)}
+            loading={!snap.value && snap.refreshing}
+            minTableWidth="min-w-[760px]"
+            empty={{
+              icon: <ArrowRightLeftIcon />,
+              title: "还没有 HTTP 流量记录",
+              description: "当任务使用 ./.orch-bin/orch-platform http 发起请求后会自动出现在这里。",
+            }}
+          />
         </CardContent>
       </Card>
 
       <Dialog open={selected !== null} onOpenChange={(o) => !o && setSelected(null)}>
-        <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent size="xl">
           <DialogHeader>
-            <DialogTitle className="font-mono text-xs break-all">
-              {selected?.method} {selected?.url}
+            <DialogTitle className="flex flex-wrap items-center gap-2 font-mono text-xs break-all">
+              {selected && (
+                <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+                  {selected.method}
+                </Badge>
+              )}
+              <span>{selected?.url}</span>
             </DialogTitle>
           </DialogHeader>
-          {selected && (
-            <div className="grid gap-3 text-xs md:grid-cols-2">
-              <div>
-                <p className="mb-1 font-medium">请求头 / 请求体</p>
-                <pre className="bg-muted/50 max-h-64 overflow-auto rounded border p-2 font-mono text-[11px] break-all whitespace-pre-wrap">
-                  {selected.req_headers || ""}
-                  {"\n"}
-                  {selected.req_body || ""}
-                </pre>
+          <DialogBody>
+            {selected && (
+              <div className="grid min-w-0 gap-3 text-xs md:grid-cols-2">
+                <div className="min-w-0">
+                  <p className="mb-1.5 font-medium">请求头 / 请求体</p>
+                  <pre className="bg-muted/50 max-h-80 overflow-auto rounded-lg border p-2.5 font-mono text-[11px] break-all whitespace-pre-wrap">
+                    {selected.req_headers || ""}
+                    {"\n"}
+                    {selected.req_body || ""}
+                  </pre>
+                </div>
+                <div className="min-w-0">
+                  <p className="mb-1.5 font-medium">
+                    响应（HTTP {selected.status_code} · {selected.duration_ms}ms · {selected.bytes_in} B）
+                  </p>
+                  <pre className="bg-muted/50 max-h-80 overflow-auto rounded-lg border p-2.5 font-mono text-[11px] break-all whitespace-pre-wrap">
+                    {selected.resp_headers || ""}
+                    {"\n\n"}
+                    {selected.resp_body || ""}
+                    {selected.resp_body_truncated ? "\n…[body truncated in list view]" : ""}
+                  </pre>
+                </div>
               </div>
-              <div>
-                <p className="mb-1 font-medium">响应（HTTP {selected.status_code} · {selected.duration_ms}ms）</p>
-                <pre className="bg-muted/50 max-h-64 overflow-auto rounded border p-2 font-mono text-[11px] break-all whitespace-pre-wrap">
-                  {selected.resp_headers || ""}
-                  {"\n\n"}
-                  {selected.resp_body || ""}
-                  {selected.resp_body_truncated ? "\n…[body truncated in list view]" : ""}
-                </pre>
-              </div>
+            )}
+          </DialogBody>
+          <DialogFooter className="sm:items-center sm:justify-between">
+            <div className="text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              {selected?.run_id && (
+                <Link
+                  href={`/runs/detail?id=${encodeURIComponent(selected.run_id)}`}
+                  className="text-primary hover:underline"
+                >
+                  {t("Open run")} ({selected.run_id.slice(0, 14)})
+                </Link>
+              )}
+              {selected?.ts && <span>{formatRelativeTime(selected.ts)}</span>}
             </div>
-          )}
+            <Button type="button" variant="outline" size="sm" onClick={() => setSelected(null)}>
+              {t("Close")}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
