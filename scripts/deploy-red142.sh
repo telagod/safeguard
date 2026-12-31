@@ -76,28 +76,16 @@ rm -rf "$TMP_BUNDLE/next/web/dist"
 mkdir -p "$TMP_BUNDLE/next/web"
 cp -a "$LOCAL_REPO/next/web/dist" "$TMP_BUNDLE/next/web/dist"
 
-# Stream compressed tar of clean commit + prebuilt dist and extract atomically-ish in remote dir.
-# Use --strip and explicit file overwrite so stale files from older commits (e.g. renamed files) are
-# cleaned via git reset/checkout on tracked paths and tar overlay.
+# Stream compressed tar of clean commit + prebuilt dist and extract into remote dir.
+# Never run git reset on the remote (it relies on network fetch and can revert our
+# clean overlay back to a stale HEAD when fetch fails).
 tar -czf - -C "$TMP_BUNDLE" . | remote "set -e
   mkdir -p '$REMOTE_DIR'
   tar -xzf - -C '$REMOTE_DIR'
-  cd '$REMOTE_DIR'
-  if [ -d .git ]; then
-    chown -R 0:0 .git 2>/dev/null || true
-    git config --global --add safe.directory '$REMOTE_DIR' >/dev/null 2>&1 || true
-    git fetch origin feat/infra-rewrite >/dev/null 2>&1 || true
-    # Point HEAD & index at deployed commit WITHOUT clobbering next.env or data/ (untracked).
-    git reset --hard '$COMMIT' >/dev/null 2>&1 || true
-    # Re-extract untracked ignored prebuilt dist over reset tree (dist is gitignored so reset keeps it).
+  if [ -d '$REMOTE_DIR/.git' ]; then
+    chown -R 0:0 '$REMOTE_DIR/.git' 2>/dev/null || true
   fi
 "
-# Re-copy prebuilt dist explicitly in case `git reset --hard` restored the tracked placeholder index.html only
-tar -czf - -C "$TMP_BUNDLE" next/web/dist | remote "tar -xzf - -C '$REMOTE_DIR'"
-# Also ensure prebuilt Dockerfile is present on remote even if deploying an older commit
-if ! remote "test -f '$REMOTE_DIR/Dockerfile.next.prebuilt'"; then
-  cat Dockerfile.next.prebuilt | remote "cat > '$REMOTE_DIR/Dockerfile.next.prebuilt'"
-fi
 
 echo "=== [3/4] Building & recreating services on $RED142_HOST: ${SERVICES[*]} ==="
 BUILD_ARGS=("${SERVICES[@]}")
