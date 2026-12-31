@@ -47,32 +47,22 @@ export default function OverviewPage() {
   const runsSnap = useSnapshot(
     "home:runs",
     async (signal) => {
-      const [runsRes, queue] = await Promise.all([api.runs(signal), api.systemQueue(signal).catch(() => undefined)]);
+      const [runsRes, queue] = await Promise.all([api.runs(signal, 200), api.systemQueue(signal).catch(() => undefined)]);
       return { items: runsRes.items ?? [], queue };
     },
-    8_000,
+    15_000,
   );
   const statsSnap = useSnapshot("home:run-stats", (signal) => api.runStats(signal), 15_000);
   const policySnap = useSnapshot("home:findings-policy", (signal) => api.findingsPolicy(signal), 60_000);
   const lootSnap = useSnapshot(
     "home:recent-loot",
     async (signal) => {
-      const [verifiedRes, allRes] = await Promise.all([
-        api.loot({ verdict: "verified", limit: 12 }, signal).catch(() => ({ items: [] })),
-        api.loot({ verdict: "all", limit: 8 }, signal).catch(() => ({ items: [] })),
-      ]);
-      const merged = [...(verifiedRes.items ?? []), ...(allRes.items ?? [])];
-      const seen = new Set<number>();
-      return merged
-        .filter((l) => {
-          if (seen.has(l.id)) return false;
-          seen.add(l.id);
-          return true;
-        })
+      const allRes = await api.loot({ verdict: "all", limit: 30 }, signal).catch(() => ({ items: [] }));
+      return [...(allRes.items ?? [])]
         .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
         .slice(0, 8);
     },
-    10_000,
+    20_000,
   );
 
   const metaSnap = useSnapshot(
@@ -80,11 +70,11 @@ export default function OverviewPage() {
     async (signal) => {
       const [health, botsRes] = await Promise.all([
         api.health(signal).catch(() => undefined),
-        api.bots(signal).catch(() => undefined),
+        api.bots(signal, { lite: true }).catch(() => undefined),
       ]);
       return { health, bots: botsRes?.items ?? ([] as BotInfo[]) };
     },
-    12_000,
+    15_000,
   );
 
   const policy: FindingsPolicy | undefined = policySnap.value?.policy;

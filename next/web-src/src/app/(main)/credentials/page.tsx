@@ -53,10 +53,11 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { httpHref } from "@/lib/http-href";
 import { formatRelativeTime } from "@/lib/time";
-import type { CredentialItem, CredentialStatus } from "@/lib/types";
+import type { CredentialItem, CredentialStatus, CredentialsResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const STATUS_FILTERS = ["all", "live", "invalid", "unverified"] as const;
+const PAGE_SIZE = 100;
 
 function statusBadgeStyle(status: CredentialStatus): string {
   switch (status) {
@@ -167,6 +168,7 @@ export default function CredentialsPage() {
   const [classFilter, setClassFilter] = React.useState<string>("all");
   const [searchInput, setSearchInput] = React.useState("");
   const [query, setQuery] = React.useState("");
+  const [page, setPage] = React.useState(0);
 
   const [addOpen, setAddOpen] = React.useState(false);
   const [secretInput, setSecretInput] = React.useState("");
@@ -179,16 +181,50 @@ export default function CredentialsPage() {
   const [deleteTarget, setDeleteTarget] = React.useState<CredentialItem | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
+  const prevQueryRef = React.useRef("");
   React.useEffect(() => {
-    const tmr = setTimeout(() => setQuery(searchInput.trim().toLowerCase()), 200);
+    const next = searchInput.trim();
+    if (next === prevQueryRef.current) return;
+    const tmr = setTimeout(() => {
+      prevQueryRef.current = next;
+      setQuery(next);
+      setPage(0);
+    }, 200);
     return () => clearTimeout(tmr);
   }, [searchInput]);
 
-  const snap = useSnapshot("credentials:list", (signal) => api.credentials(signal), 10_000);
-  const items = snap.value?.items ?? [];
+  const offset = page * PAGE_SIZE;
+  const scope = `credentials:list:${statusFilter}:${classFilter}:${query}:${page}:${PAGE_SIZE}`;
+  const snap = useSnapshot(
+    scope,
+    (signal) =>
+      api.credentials(
+        {
+          status: statusFilter,
+          statusClass: classFilter,
+          q: query,
+          limit: PAGE_SIZE,
+          offset,
+        },
+        signal,
+      ),
+    15_000,
+  );
+
+  // Retain the previous page snapshot while searching/filtering/paginating to avoid skeleton flicker.
+  const lastDataRef = React.useRef<CredentialsResponse | undefined>(undefined);
+  if (snap.value !== undefined) {
+    lastDataRef.current = snap.value;
+  }
+  const data = snap.value ?? lastDataRef.current;
+  const items = data?.items ?? [];
+  const filteredTotal = data?.total ?? items.length;
+  const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
+  const rangeStart = filteredTotal === 0 ? 0 : offset + 1;
+  const rangeEnd = filteredTotal === 0 ? 0 : Math.min(offset + items.length, filteredTotal);
 
   const counts = React.useMemo(() => {
-    const c = snap.value?.counts;
+    const c = data?.counts;
     if (c) {
       return {
         total: (c.live ?? 0) + (c.invalid ?? 0) + (c.unverified ?? 0) + (c.error ?? 0),
@@ -205,41 +241,21 @@ export default function CredentialsPage() {
       else if (cred.status === "invalid") invalid++;
       else if (cred.status === "unverified") unverified++;
     }
-    return { total: snap.value?.total ?? items.length, live, invalid, unverified };
-  }, [items, snap.value]);
+    return { total: data?.total ?? items.length, live, invalid, unverified };
+  }, [items, data]);
 
   const classCounts = React.useMemo(() => {
-    const out: Record<string, number> = { ...(snap.value?.class_counts || {}) };
-    if (Object.keys(out).length === 0) {
-      for (const c of items) {
-        if (c.status_class) out[c.status_class] = (out[c.status_class] || 0) + 1;
-      }
+    if (data?.class_counts !== undefined) {
+      return data.class_counts;
+    }
+    const out: Record<string, number> = {};
+    for (const c of items) {
+      if (c.status_class) out[c.status_class] = (out[c.status_class] || 0) + 1;
     }
     return out;
-  }, [items, snap.value]);
+  }, [items, data]);
 
-  const filtered = React.useMemo(() => {
-    return items.filter((c) => {
-      if (classFilter !== "all") {
-        if (c.status_class !== classFilter) return false;
-      } else if (statusFilter !== "all" && c.status !== statusFilter) return false;
-      if (!query) return true;
-      const hay = [
-        c.secret,
-        c.provider,
-        c.kind,
-        c.source_path,
-        c.source_url,
-        c.base_url,
-        c.status_detail,
-        c.run_id,
-      ]
-        .filter(Boolean)
-        .join("\n")
-        .toLowerCase();
-      return hay.includes(query);
-    });
-  }, [items, statusFilter, classFilter, query]);
+  const hasActiveFilter = statusFilter !== "all" || classFilter !== "all" || Boolean(query);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -299,7 +315,11 @@ export default function CredentialsPage() {
       await api.deleteCredential(deleteTarget.id);
       toast.success(t("Credential deleted"));
       setDeleteTarget(null);
-      await snap.refresh(true);
+      if (items.length <= 1 && page > 0) {
+        setPage((p) => Math.max(0, p - 1));
+      } else {
+        await snap.refresh(true);
+      }
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -353,7 +373,11 @@ export default function CredentialsPage() {
             <button
               key={kpi.key}
               type="button"
-              onClick={() => setStatusFilter(kpi.key)}
+              onClick={() => {
+                setStatusFilter(kpi.key);
+                setClassFilter("all");
+                setPage(0);
+              }}
               className={cn(
                 "flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-all",
                 active
@@ -381,6 +405,7 @@ export default function CredentialsPage() {
               onClick={() => {
                 setStatusFilter(s);
                 setClassFilter("all");
+                setPage(0);
               }}
               className={cn(
                 "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
@@ -409,7 +434,10 @@ export default function CredentialsPage() {
         <span className="text-muted-foreground mr-1 text-xs">{t("细分状态")}:</span>
         <button
           type="button"
-          onClick={() => setClassFilter("all")}
+          onClick={() => {
+            setClassFilter("all");
+            setPage(0);
+          }}
           className={cn(
             "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
             classFilter === "all" ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -424,7 +452,10 @@ export default function CredentialsPage() {
             <button
               key={k}
               type="button"
-              onClick={() => setClassFilter(classFilter === k ? "all" : k)}
+              onClick={() => {
+                setClassFilter(classFilter === k ? "all" : k);
+                setPage(0);
+              }}
               className={cn(
                 "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-all",
                 classToneStyle(meta.tone),
@@ -438,13 +469,13 @@ export default function CredentialsPage() {
       </div>
 
       {/* List */}
-      {!snap.value && snap.refreshing ? (
+      {!data && snap.refreshing ? (
         <div className="grid gap-3">
           {[1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-32 w-full rounded-xl" />
           ))}
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && !hasActiveFilter ? (
         <Empty className="border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -458,7 +489,7 @@ export default function CredentialsPage() {
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
-      ) : filtered.length === 0 ? (
+      ) : items.length === 0 ? (
         <Empty className="border py-12">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -470,7 +501,7 @@ export default function CredentialsPage() {
         </Empty>
       ) : (
         <div className="grid gap-3">
-          {filtered.map((cred) => {
+          {items.map((cred) => {
             const isProbing = probingId === cred.id;
             const safeSourceHref = httpHref(cred.source_url);
             return (
@@ -611,6 +642,36 @@ export default function CredentialsPage() {
               </Card>
             );
           })}
+          {filteredTotal > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <p className="text-muted-foreground text-xs tabular-nums">
+                {t("Showing {from}–{to} of {total}", { from: rangeStart, to: rangeEnd, total: filteredTotal })}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 0 || snap.refreshing}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
+                  {t("Previous")}
+                </Button>
+                <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                  {page + 1} / {pageCount}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page + 1 >= pageCount || snap.refreshing}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  {t("Next")}
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

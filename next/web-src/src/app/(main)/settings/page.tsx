@@ -66,27 +66,45 @@ export default function SettingsPage() {
     { id: "account", label: t("Account"), icon: UserRoundIcon },
   ];
 
-  const mainSnap = useSnapshot(
-    tab === "notifications" || tab === "severity" ? null : "settings:main",
+  const needsSettings = tab !== "notifications" && tab !== "severity" && tab !== "account";
+  const needsMe = tab === "overview" || tab === "account";
+  const needsSandbox = tab === "overview" || tab === "automation";
+  const needsProxyPool = tab === "overview" || tab === "network";
+  const needsQueue = tab === "automation";
+  const needsProfiles = tab === "agents";
+
+  const settingsSnap = useSnapshot(
+    needsSettings ? "settings:core" : null,
+    (signal) => api.settings(signal),
+    30_000,
+  );
+  const meSnap = useSnapshot(
+    needsMe ? "settings:me" : null,
+    (signal) => api.me(signal).catch(() => undefined),
+    0,
+  );
+  const sandboxSnap = useSnapshot(
+    needsSandbox ? "settings:sandbox" : null,
+    (signal) => api.systemSandbox(signal).catch(() => undefined),
+    15_000,
+  );
+  const proxyPoolSnap = useSnapshot(
+    needsProxyPool ? "settings:proxy-pool" : null,
+    (signal) => api.proxyPool(signal).catch(() => ({ items: [], status: { pushed: false } })),
+    15_000,
+  );
+  const queueSnap = useSnapshot(
+    needsQueue ? "settings:queue" : null,
+    (signal) => api.systemQueue(signal).catch(() => undefined),
+    15_000,
+  );
+  const profilesSnap = useSnapshot(
+    needsProfiles ? "settings:profiles" : null,
     async (signal) => {
-      const [settingsRes, me, sandbox, proxyPool, queue, profilesRes] = await Promise.all([
-        api.settings(signal),
-        api.me(signal).catch(() => undefined),
-        api.systemSandbox(signal).catch(() => undefined),
-        api.proxyPool(signal).catch(() => ({ items: [], status: { pushed: false } })),
-        api.systemQueue(signal).catch(() => undefined),
-        api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] })),
-      ]);
-      return {
-        settingsRes,
-        me,
-        sandbox,
-        proxyPool,
-        queue,
-        profiles: profilesRes.profiles ?? profilesRes.items ?? [],
-      };
+      const res = await api.llmProfiles(signal).catch(() => ({ profiles: [], items: [] }));
+      return res.profiles ?? res.items ?? [];
     },
-    10_000,
+    0,
   );
 
   const auditSnap = useSnapshot(
@@ -101,7 +119,28 @@ export default function SettingsPage() {
     15_000,
   );
 
-  const data = mainSnap.value;
+  const settingsRes = settingsSnap.value;
+  const proxyPool = proxyPoolSnap.value ?? { items: [], status: { pushed: false } };
+  const isRefreshing =
+    settingsSnap.refreshing ||
+    (needsMe && meSnap.refreshing) ||
+    (needsSandbox && sandboxSnap.refreshing) ||
+    (needsProxyPool && proxyPoolSnap.refreshing) ||
+    (needsQueue && queueSnap.refreshing) ||
+    (needsProfiles && profilesSnap.refreshing) ||
+    (tab === "traffic" && auditSnap.refreshing) ||
+    (tab === "automation" && metricsSnap.refreshing);
+
+  function refreshActiveTab() {
+    if (needsSettings) void settingsSnap.refresh(true);
+    if (needsMe) void meSnap.refresh(true);
+    if (needsSandbox) void sandboxSnap.refresh(true);
+    if (needsProxyPool) void proxyPoolSnap.refresh(true);
+    if (needsQueue) void queueSnap.refresh(true);
+    if (needsProfiles) void profilesSnap.refresh(true);
+    if (tab === "traffic") void auditSnap.refresh(true);
+    if (tab === "automation") void metricsSnap.refresh(true);
+  }
 
   return (
     <div className="grid gap-4">
@@ -113,25 +152,17 @@ export default function SettingsPage() {
         actions={
           tab !== "notifications" &&
           tab !== "severity" && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void mainSnap.refresh(true);
-                if (tab === "traffic") void auditSnap.refresh(true);
-              }}
-            >
-              <RefreshCwIcon className={mainSnap.refreshing ? "animate-spin" : undefined} />
+            <Button type="button" variant="outline" size="sm" onClick={refreshActiveTab}>
+              <RefreshCwIcon className={isRefreshing ? "animate-spin" : undefined} />
               {t("Refresh")}
             </Button>
           )
         }
       />
 
-      {mainSnap.error && (
+      {needsSettings && settingsSnap.error && (
         <Alert variant="destructive">
-          <AlertDescription>{mainSnap.error.message}</AlertDescription>
+          <AlertDescription>{settingsSnap.error.message}</AlertDescription>
         </Alert>
       )}
 
@@ -167,67 +198,75 @@ export default function SettingsPage() {
         <div className="min-w-0">
           {tab === "notifications" && <NotificationsSection />}
           {tab === "severity" && <SeverityPolicySection />}
-          {tab !== "notifications" && tab !== "severity" && !data && (
+          {tab === "account" &&
+            (meSnap.refreshing && meSnap.value === undefined ? (
+              <div className="grid gap-4">
+                <Skeleton className="h-44 w-full rounded-xl" />
+                <Skeleton className="h-44 w-full rounded-xl" />
+              </div>
+            ) : (
+              <AccountSection me={meSnap.value} />
+            ))}
+          {needsSettings && !settingsRes && (
             <div className="grid gap-4">
               <Skeleton className="h-44 w-full rounded-xl" />
               <Skeleton className="h-44 w-full rounded-xl" />
             </div>
           )}
-          {tab !== "notifications" && tab !== "severity" && data && (
+          {needsSettings && settingsRes && (
             <>
               {tab === "overview" && (
                 <OverviewSection
-                  settings={data.settingsRes.settings}
-                  me={data.me}
-                  sandbox={data.sandbox}
-                  proxyNodes={data.proxyPool.items}
+                  settings={settingsRes.settings}
+                  me={meSnap.value}
+                  sandbox={sandboxSnap.value}
+                  proxyNodes={proxyPool.items}
                 />
               )}
               {tab === "agents" && (
                 <AgentsSection
-                  agents={data.settingsRes.settings.agents}
-                  profiles={data.profiles}
-                  onSaved={() => mainSnap.refresh(true)}
+                  agents={settingsRes.settings.agents}
+                  profiles={profilesSnap.value ?? []}
+                  onSaved={() => settingsSnap.refresh(true)}
                 />
               )}
               {tab === "network" && (
                 <NetworkSection
-                  egress={data.settingsRes.settings.egress}
-                  egressStatus={data.settingsRes.egress}
-                  proxyNodes={data.proxyPool.items}
-                  proxyStatus={data.proxyPool.status}
-                  onSaved={() => mainSnap.refresh(true)}
-                  onProxyChanged={() => mainSnap.refresh(true)}
+                  egress={settingsRes.settings.egress}
+                  egressStatus={settingsRes.egress}
+                  proxyNodes={proxyPool.items}
+                  proxyStatus={proxyPool.status}
+                  onSaved={() => settingsSnap.refresh(true)}
+                  onProxyChanged={() => proxyPoolSnap.refresh(true)}
                 />
               )}
               {tab === "traffic" && (
                 <TrafficSection
-                  retention={data.settingsRes.settings.retention}
+                  retention={settingsRes.settings.retention}
                   auditEntries={auditSnap.value?.items ?? []}
-                  onSaved={() => mainSnap.refresh(true)}
+                  onSaved={() => settingsSnap.refresh(true)}
                   onAuditRefresh={() => auditSnap.refresh(true)}
                 />
               )}
               {tab === "storage" && (
                 <StorageSection
-                  retention={data.settingsRes.settings.retention}
-                  onSaved={() => mainSnap.refresh(true)}
+                  retention={settingsRes.settings.retention}
+                  onSaved={() => settingsSnap.refresh(true)}
                 />
               )}
               {tab === "intel" && (
-                <IntelSection intel={data.settingsRes.settings.intel} onSaved={() => mainSnap.refresh(true)} />
+                <IntelSection intel={settingsRes.settings.intel} onSaved={() => settingsSnap.refresh(true)} />
               )}
               {tab === "automation" && (
                 <AutomationSection
-                  autoscale={data.settingsRes.settings.autoscale}
-                  defaults={data.settingsRes.settings.defaults}
-                  queue={data.queue}
-                  sandbox={data.sandbox}
+                  autoscale={settingsRes.settings.autoscale}
+                  defaults={settingsRes.settings.defaults}
+                  queue={queueSnap.value}
+                  sandbox={sandboxSnap.value}
                   metrics={metricsSnap.value}
-                  onSaved={() => mainSnap.refresh(true)}
+                  onSaved={() => settingsSnap.refresh(true)}
                 />
               )}
-              {tab === "account" && <AccountSection me={data.me} />}
             </>
           )}
         </div>
