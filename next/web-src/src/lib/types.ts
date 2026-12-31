@@ -1118,20 +1118,30 @@ export type CredentialStatus = "live" | "invalid" | "unverified" | "error";
 export type CredentialStatusClass =
   | "live_callable"
   | "live"
-  | "quota_limited"
-  | "rate_limited"
-  | "billing_depleted"
-  | "permission_403"
   | "region_blocked"
-  | "revoked"
+  | "rate_limited"
+  | "quota_limited"
+  | "permission_403"
   | "unverified"
   | "network_error"
   | "proxy_blocked"
-  | "server_error";
+  | "server_error"
+  | "revoked"
+  | "oauth_revoked"
+  | "billing_depleted"
+  | "malformed_secret"
+  | "incomplete_pair"
+  | "unsupported_verifier";
+
+export type CredentialGroup = "available" | "pending" | "dead";
+
+export type CredentialCategory = "llm_key" | "cloud_iam" | "oauth_identity" | "dev_platform" | "app_saas" | "other";
 
 export interface CredentialItem {
   status_class?: string;
   http_status?: number;
+  category?: string;
+  identity_hint?: string;
   id: number;
   secret: string;
   kind: string;
@@ -1156,9 +1166,18 @@ export interface CredentialItem {
 export interface CredentialsQuery {
   status?: string;
   statusClass?: string;
+  group?: string;
+  category?: string;
+  httpStatus?: number;
   q?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface CredentialGroupCounts {
+  available: number;
+  pending: number;
+  dead: number;
 }
 
 export interface CredentialsResponse {
@@ -1166,6 +1185,8 @@ export interface CredentialsResponse {
   total?: number;
   counts?: Record<string, number>;
   class_counts?: Record<string, number>;
+  group_counts?: CredentialGroupCounts;
+  category_counts?: Record<string, number>;
   limit?: number;
   offset?: number;
 }
