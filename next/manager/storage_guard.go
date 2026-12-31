@@ -1,10 +1,11 @@
 package manager
 
 import (
-	"crypto/sha256"
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,52 +22,52 @@ import (
 
 // StorageTierSummary describes L0-L3 storage footprint and protection policy.
 type StorageStats struct {
-	DiskTotalBytes  uint64       `json:"disk_total_bytes"`
-	DiskFreeBytes   uint64       `json:"disk_free_bytes"`
-	DiskUsedPercent float64      `json:"disk_used_percent"`
-	SoftPercent     int          `json:"soft_percent"`
-	HardPercent     int          `json:"hard_percent"`
-	Tiers           StorageTiers `json:"tiers"`
+	DiskTotalBytes  uint64           `json:"disk_total_bytes"`
+	DiskFreeBytes   uint64           `json:"disk_free_bytes"`
+	DiskUsedPercent float64          `json:"disk_used_percent"`
+	SoftPercent     int              `json:"soft_percent"`
+	HardPercent     int              `json:"hard_percent"`
+	Tiers           StorageTiers     `json:"tiers"`
 	Protected       ProtectedSummary `json:"protected_summary"`
-	LastGuard       *GuardResult `json:"last_guard,omitempty"`
+	LastGuard       *GuardResult     `json:"last_guard,omitempty"`
 }
 
 type StorageTiers struct {
-	L0DBBytes       int64 `json:"l0_db_bytes"`
-	L1ArchiveBytes  int64 `json:"l1_archive_bytes"`
-	L2WorkBytes     int64 `json:"l2_work_bytes"`
-	L3LargeBytes    int64 `json:"l3_large_bytes"`
-	EventsDBBytes   int64 `json:"events_db_bytes"`
+	L0DBBytes      int64 `json:"l0_db_bytes"`
+	L1ArchiveBytes int64 `json:"l1_archive_bytes"`
+	L2WorkBytes    int64 `json:"l2_work_bytes"`
+	L3LargeBytes   int64 `json:"l3_large_bytes"`
+	EventsDBBytes  int64 `json:"events_db_bytes"`
 }
 
 type ProtectedSummary struct {
-	CredentialsCount      int `json:"credentials_count"`
-	LootCount             int `json:"loot_count"`
-	POCArchivedCount      int `json:"poc_archived_count"`
-	ReportsArchivedCount  int `json:"reports_archived_count"`
-	SessionsArchives      int `json:"sessions_archives"`
+	CredentialsCount     int `json:"credentials_count"`
+	LootCount            int `json:"loot_count"`
+	POCArchivedCount     int `json:"poc_archived_count"`
+	ReportsArchivedCount int `json:"reports_archived_count"`
+	SessionsArchives     int `json:"sessions_archives"`
 }
 
 // GuardResult summarizes one maintenance pass.
 type GuardResult struct {
-	At               time.Time `json:"at"`
-	FreedBytes       int64     `json:"freed_bytes"`
-	CompressedFiles  int       `json:"compressed_files"`
-	CleanedFiles     int       `json:"cleaned_files"`
-	DedupFiles       int       `json:"dedup_files"`
-	ArchivedReports  int       `json:"archived_reports"`
-	Mode             string    `json:"mode"`
-	Note             string    `json:"note"`
+	At              time.Time `json:"at"`
+	FreedBytes      int64     `json:"freed_bytes"`
+	CompressedFiles int       `json:"compressed_files"`
+	CleanedFiles    int       `json:"cleaned_files"`
+	DedupFiles      int       `json:"dedup_files"`
+	ArchivedReports int       `json:"archived_reports"`
+	Mode            string    `json:"mode"`
+	Note            string    `json:"note"`
 }
 
 func (m *Manager) storageGuardSettings(ctx context.Context) settings.Retention {
 	st := m.settings.Current(ctx)
 	r := st.Retention
-	if r.DiskSoftPercent <= 0 {
-		r.DiskSoftPercent = 75
+	if r.DiskSoftPercent < 50 || r.DiskSoftPercent > 90 {
+		r.DiskSoftPercent = 62
 	}
-	if r.DiskHardPercent <= r.DiskSoftPercent {
-		r.DiskHardPercent = 85
+	if r.DiskHardPercent <= r.DiskSoftPercent || r.DiskHardPercent > 95 {
+		r.DiskHardPercent = 72
 	}
 	if r.SessionCompressDays <= 0 {
 		r.SessionCompressDays = 3
@@ -109,10 +110,22 @@ func (m *Manager) checkDiskGuardThresholds(ctx context.Context) {
 	}
 	usedPct := float64(total-free) / float64(total) * 100
 	r := m.storageGuardSettings(ctx)
-	if usedPct >= float64(r.DiskHardPercent) {
+	switch {
+	case usedPct >= float64(r.DiskHardPercent):
 		_, _ = m.RunStorageGuard(ctx, "hard")
-	} else if usedPct >= float64(r.DiskSoftPercent) {
+	case usedPct >= float64(r.DiskSoftPercent):
 		_, _ = m.RunStorageGuard(ctx, "compress")
+	case usedPct >= float64(r.DiskSoftPercent-10):
+		// Pre-soft band: lightweight incremental pass (cached hashing + age-stale
+		// archive cleanup on non-live runs) so gradual downloads never snowball into
+		// emergency full scans.
+		_, _ = m.RunStorageGuard(ctx, "light")
+	default:
+		// Even when disk usage is low, run a cheap cached dedup every ~20m via ticker cadence.
+		m.guardTickCounter++
+		if m.guardTickCounter%10 == 0 {
+			_, _ = m.RunStorageGuard(ctx, "light")
+		}
 	}
 }
 
@@ -272,29 +285,43 @@ func (m *Manager) RunStorageGuard(ctx context.Context, mode string) (*GuardResul
 	// 1. Archive L1 text reports/notes/ledger into PG (idempotent setting keys keyed by mtime/size).
 	res.ArchivedReports = m.archiveL1ReportsToPG(ctx, r.SessionCompressDays)
 
-	// 2. Compress session JSONL files into sessions.tar.gz (only sessions older than SessionCompressDays).
+	// 2. Compress session JSONL files per-file (files older than threshold are packed
+	//    even when newer files coexist in the same sessions dir; never touches live runs).
 	compressDays := r.SessionCompressDays
-	if mode == "hard" {
-		// Under disk pressure compress sessions after 24h of inactivity instead of deleting them.
-		compressDays = 1
+	if mode != "light" {
+		compressDays = 1 // idle JSONL segments inactive >24h compress to tar.gz (L1 preserved)
 	}
-	res.CompressedFiles, res.FreedBytes = m.compressOldSessionDirs(ctx, compressDays, liveRuns)
+	if c, b := m.compressOldSessionDirs(ctx, compressDays, liveRuns); true {
+		res.CompressedFiles += c
+		res.FreedBytes += b
+	}
 
-	// 3. Cross-task deduplication of large blobs (>8MB) using hard links into a content-addressed blob store.
+	// 3. Cross-task dedup with mtime+size cache (never re-hashes unchanged large files).
 	dedupN, dedupBytes := m.dedupLargeFiles(liveRuns)
 	res.DedupFiles = dedupN
 	res.FreedBytes += dedupBytes
 
-	// 4. Clean low-value DB churn (egress audit records + http response bodies older than HTTPKeepDays + non-key heartbeat events).
-	if freedDB := m.cleanLowValueDBLogs(ctx, r); freedDB > 0 {
-		res.Note = fmt.Sprintf("已清理过期出口/流量明细日志（保留关键发现与证据事件）")
+	// 4. Clean low-value DB churn in batched chunks (bounded WAL/lock time).
+	if mode != "light" || m.guardTickCounter%5 == 0 {
+		if m.cleanLowValueDBLogs(ctx, r) > 0 {
+			res.Note = "已清理过期出口/流量明细日志（保留关键发现与证据事件）"
+		}
 	}
 
+	// 5. L3 cleanup of non-live runs runs on EVERY mode (light/compress/hard); only
+	//    its aggressiveness differs, so disk never stays bloated below 85% hard line.
+	cleaned, freed := m.cleanL3LargeFiles(liveRuns)
+	res.CleanedFiles += cleaned
+	res.FreedBytes += freed
+	// Stale raw download archives (.tgz/.zip/.apk >64MB untouched for >=6h) inside
+	// RUNNING tasks are pure re-downloadable mirrors (sources already extracted);
+	// clean them without touching any source code, scripts, notes or active writes.
+	if mode == "hard" || mode == "compress" {
+		rc, rf := m.cleanStaleArchivesInLiveRuns(liveRuns, 6*time.Hour)
+		res.CleanedFiles += rc
+		res.FreedBytes += rf
+	}
 	if mode == "hard" {
-		cleaned, freed := m.cleanL3LargeFiles(liveRuns)
-		res.CleanedFiles += cleaned
-		res.FreedBytes += freed
-		// Also clean unreferenced orphan task dirs (run row no longer exists in DB).
 		res.CleanedFiles += m.cleanOrphanTaskDirs(ctx)
 	}
 
@@ -362,7 +389,9 @@ func (m *Manager) archiveL1ReportsToPG(ctx context.Context, minAgeDays int) int 
 				// Check if already archived identical content to avoid DB writes every tick.
 				existing, _, found, _ := m.store.GetSetting(ctx, key)
 				if found {
-					var doc struct{ Content string `json:"content"` }
+					var doc struct {
+						Content string `json:"content"`
+					}
 					if json.Unmarshal(existing, &doc) == nil && doc.Content == string(b) {
 						continue
 					}
@@ -414,7 +443,6 @@ func (m *Manager) compressOldSessionDirs(ctx context.Context, minAgeDays int, li
 				continue
 			}
 			var jsonls []string
-			oldestOk := true
 			for _, se := range sentries {
 				if se.IsDir() || !strings.HasSuffix(se.Name(), ".jsonl") {
 					continue
@@ -424,20 +452,23 @@ func (m *Manager) compressOldSessionDirs(ctx context.Context, minAgeDays int, li
 				if serr != nil {
 					continue
 				}
-				if time.Since(st.ModTime()) < time.Duration(minAgeDays)*24*time.Hour {
-					oldestOk = false
-					break
+				// Compress files idle for at least minAgeDays (or >=4h idle when
+				// multiple session segments exist — forked branches are immutable).
+				idle := time.Since(st.ModTime())
+				if idle < time.Duration(minAgeDays)*24*time.Hour && !(len(sentries) > 1 && idle >= 4*time.Hour) {
+					continue
 				}
 				jsonls = append(jsonls, p)
 			}
-			if !oldestOk || len(jsonls) == 0 {
+			if len(jsonls) == 0 {
 				continue
 			}
 			tarPath := filepath.Join(sessDir, "sessions.tar.gz")
-			if err := packAndVerifySessions(tarPath, jsonls); err != nil {
+			okFiles, err := mergeAndPackSessions(tarPath, jsonls)
+			if err != nil || len(okFiles) == 0 {
 				continue // never delete originals if archive verification failed
 			}
-			for _, jp := range jsonls {
+			for _, jp := range okFiles {
 				if st, serr := os.Stat(jp); serr == nil {
 					if os.Remove(jp) == nil {
 						filesCompressed++
@@ -450,90 +481,185 @@ func (m *Manager) compressOldSessionDirs(ctx context.Context, minAgeDays int, li
 	return filesCompressed, freedBytes
 }
 
-func packAndVerifySessions(tarPath string, paths []string) error {
-	tmp := tarPath + ".tmp"
-	f, err := os.Create(tmp)
+type sessionArchiveEntry struct {
+	name  string
+	data  []byte
+	mtime time.Time
+}
+
+// readExistingArchive loads all verified members from an existing sessions tar.gz.
+func readExistingArchive(tarPath string) map[string]sessionArchiveEntry {
+	out := map[string]sessionArchiveEntry{}
+	rf, err := os.Open(tarPath)
 	if err != nil {
-		return err
+		return out
 	}
-	gz := gzip.NewWriter(f)
-	tw := tar.NewWriter(gz)
-	type meta struct {
-		name string
-		size int64
-		mtime time.Time
-	}
-	var metas []meta
-	for _, p := range paths {
-		st, err := os.Stat(p)
-		if err != nil {
-			tw.Close(); gz.Close(); f.Close(); os.Remove(tmp)
-			return err
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			tw.Close(); gz.Close(); f.Close(); os.Remove(tmp)
-			return err
-		}
-		hdr := &tar.Header{Name: filepath.Base(p), Mode: 0o600, Size: int64(len(b)), ModTime: st.ModTime()}
-		if err := tw.WriteHeader(hdr); err != nil {
-			tw.Close(); gz.Close(); f.Close(); os.Remove(tmp)
-			return err
-		}
-		if _, err := tw.Write(b); err != nil {
-			tw.Close(); gz.Close(); f.Close(); os.Remove(tmp)
-			return err
-		}
-		metas = append(metas, meta{name: hdr.Name, size: int64(len(b)), mtime: st.ModTime()})
-	}
-	if err := tw.Close(); err != nil {
-		gz.Close(); f.Close(); os.Remove(tmp)
-		return err
-	}
-	if err := gz.Close(); err != nil {
-		f.Close(); os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	// Verify archive readable and entry count matches.
-	rf, err := os.Open(tmp)
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
+	defer rf.Close()
 	rgz, err := gzip.NewReader(rf)
 	if err != nil {
-		rf.Close(); os.Remove(tmp)
-		return err
+		return out
 	}
+	defer rgz.Close()
 	rtr := tar.NewReader(rgz)
-	count := 0
 	for {
-		_, err := rtr.Next()
+		hdr, err := rtr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			rgz.Close(); rf.Close(); os.Remove(tmp)
-			return err
+			return out
 		}
-		_, _ = io.Copy(io.Discard, rtr)
-		count++
+		if hdr.FileInfo().IsDir() || strings.Contains(hdr.Name, "..") || strings.Contains(hdr.Name, "/") {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(rtr, 64<<20))
+		if err != nil {
+			continue
+		}
+		if int64(len(b)) != hdr.Size {
+			continue
+		}
+		out[hdr.Name] = sessionArchiveEntry{name: hdr.Name, data: b, mtime: hdr.ModTime}
+	}
+	return out
+}
+
+// mergeAndPackSessions merges existing verified archive members with new session
+// files, writes to a temp archive, and re-reads the archive to verify EVERY member's
+// bytes match source byte-for-byte. Returns only the list of newly merged source
+// paths that were proven present & intact inside the final archive.
+func mergeAndPackSessions(tarPath string, newPaths []string) ([]string, error) {
+	members := readExistingArchive(tarPath)
+	var verifiedNew []string
+	for _, p := range newPaths {
+		b, err := os.ReadFile(p)
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		members[filepath.Base(p)] = sessionArchiveEntry{name: filepath.Base(p), data: b, mtime: st.ModTime()}
+		verifiedNew = append(verifiedNew, p)
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("no session entries to pack")
+	}
+	// Deterministic order by name.
+	names := make([]string, 0, len(members))
+	for n := range members {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	tmp := tarPath + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return nil, err
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, n := range names {
+		e := members[n]
+		hdr := &tar.Header{Name: e.name, Mode: 0o600, Size: int64(len(e.data)), ModTime: e.mtime}
+		if err := tw.WriteHeader(hdr); err != nil {
+			tw.Close()
+			gz.Close()
+			f.Close()
+			os.Remove(tmp)
+			return nil, err
+		}
+		if _, err := tw.Write(e.data); err != nil {
+			tw.Close()
+			gz.Close()
+			f.Close()
+			os.Remove(tmp)
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		gz.Close()
+		f.Close()
+		os.Remove(tmp)
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return nil, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return nil, err
+	}
+
+	// Strict verification: re-read archive and compare byte-for-byte with source map.
+	rf, err := os.Open(tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return nil, err
+	}
+	rgz, err := gzip.NewReader(rf)
+	if err != nil {
+		rf.Close()
+		os.Remove(tmp)
+		return nil, err
+	}
+	rtr := tar.NewReader(rgz)
+	seen := map[string]bool{}
+	for {
+		hdr, err := rtr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			rgz.Close()
+			rf.Close()
+			os.Remove(tmp)
+			return nil, err
+		}
+		want, ok := members[hdr.Name]
+		if !ok || hdr.Size != int64(len(want.data)) {
+			rgz.Close()
+			rf.Close()
+			os.Remove(tmp)
+			return nil, fmt.Errorf("archive member mismatch: %s", hdr.Name)
+		}
+		got, err := io.ReadAll(rtr)
+		if err != nil || !bytes.Equal(got, want.data) {
+			rgz.Close()
+			rf.Close()
+			os.Remove(tmp)
+			return nil, fmt.Errorf("archive byte verification failed: %s", hdr.Name)
+		}
+		seen[hdr.Name] = true
 	}
 	rgz.Close()
 	rf.Close()
-	if count != len(metas) {
+	if len(seen) != len(members) {
 		os.Remove(tmp)
-		return fmt.Errorf("archive entry count mismatch %d != %d", count, len(metas))
+		return nil, fmt.Errorf("archive member count mismatch")
 	}
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		os.Remove(tmp)
-		return err
+		return nil, err
 	}
-	return os.Rename(tmp, tarPath)
+	if err := os.Rename(tmp, tarPath); err != nil {
+		os.Remove(tmp)
+		return nil, err
+	}
+	return verifiedNew, nil
+}
+
+func packAndVerifySessions(tarPath string, paths []string) error {
+	_, err := mergeAndPackSessions(tarPath, paths)
+	return err
 }
 
 // classifyRunFile assigns a relative path (under workspace root) to L1/L2/L3 tier.
@@ -594,8 +720,7 @@ func (m *Manager) cleanL3LargeFiles(liveRuns map[string]bool) (int, int64) {
 		}
 		runID := parts[0]
 		if liveRuns[runID] {
-			if info.IsDir() && runID != root && strings.HasPrefix(rel, runID) {
-				// skip descending into live run dirs
+			if info.IsDir() && rel != "." && rel != runID {
 				return filepath.SkipDir
 			}
 			return nil
@@ -700,14 +825,18 @@ func (m *Manager) cleanOrphanTaskDirs(ctx context.Context) int {
 // dedupLargeFiles hard-links duplicate files >=8MB across task workspaces via a content-addressed blob pool.
 // Uses SHA-256 + size matching to avoid ever merging different files. Hard links share the same inode on disk,
 // so dedup NEVER mutates file contents and stays transparent to running Linux processes.
+// dedupLargeFiles hard-links duplicate files >=8MB among NON-LIVE task files.
+// Never links into a separate blob-pool dir (a pool link keeps the inode allocated
+// even after cleanL3 deletes task files — a classic disk-leak!). Hard links point
+// directly to another live task's canonical file, so removing both frees the inode.
+// Size+mtime+inode signature cache avoids re-reading large unchanged files each pass.
 func (m *Manager) dedupLargeFiles(liveRuns map[string]bool) (int, int64) {
-	poolDir := filepath.Join(m.cfg.DataDir, "blob-pool")
-	_ = os.MkdirAll(poolDir, 0o755)
 	type candidate struct {
-		path string
-		size int64
+		path  string
+		size  int64
+		mtime int64
 	}
-	sizes := map[int64][]string{}
+	sizes := map[int64][]candidate{}
 	_ = filepath.Walk(m.cfg.WorkspaceRoot, func(p string, info os.FileInfo, err error) error {
 		if err != nil || info == nil || info.IsDir() {
 			return nil
@@ -720,12 +849,14 @@ func (m *Manager) dedupLargeFiles(liveRuns map[string]bool) (int, int64) {
 		if liveRuns[runID] {
 			return nil // never mutate hard links inside live runs
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if info.Size() >= 8<<20 {
-			sizes[info.Size()] = append(sizes[info.Size()], p)
+			sizes[info.Size()] = append(sizes[info.Size()], candidate{path: p, size: info.Size(), mtime: info.ModTime().Unix()})
 		}
 		return nil
 	})
-	// Only process size buckets with >1 file.
 	keys := make([]int64, 0, len(sizes))
 	for sz, list := range sizes {
 		if len(list) >= 2 {
@@ -734,31 +865,44 @@ func (m *Manager) dedupLargeFiles(liveRuns map[string]bool) (int, int64) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i] > keys[j] })
 
+	m.guardHashMu.Lock()
+	if m.guardHashCache == nil {
+		m.guardHashCache = map[string]string{}
+	}
+	cache := m.guardHashCache
+	m.guardHashMu.Unlock()
+
 	dedupCount := 0
 	var saved int64
 	for _, sz := range keys {
-		paths := sizes[sz]
-		seenHash := map[string]string{} // sha -> first canonical path
-		for _, p := range paths {
-			h, ok := hashFileQuick(p, sz)
-			if !ok {
-				continue
+		seenHash := map[string]string{}
+		for _, cand := range sizes[sz] {
+			p := cand.path
+			cacheKey := fmt.Sprintf("%s|%d|%d", p, sz, cand.mtime)
+			m.guardHashMu.Lock()
+			h, cached := cache[cacheKey]
+			m.guardHashMu.Unlock()
+			if !cached {
+				var ok bool
+				h, ok = hashFileQuick(p, sz)
+				if !ok {
+					continue
+				}
+				m.guardHashMu.Lock()
+				cache[cacheKey] = h
+				m.guardHashMu.Unlock()
 			}
 			canon, dup := seenHash[h]
 			if !dup {
 				seenHash[h] = p
-				// Store reference into blob-pool via hard link so content survives even if first path deleted later
-				_ = os.Link(p, filepath.Join(poolDir, h[:32]))
 				continue
 			}
-			// Verify same inode already linked -> skip
 			var st1, st2 syscall.Stat_t
 			if err1 := syscall.Stat(canon, &st1); err1 == nil {
 				if err2 := syscall.Stat(p, &st2); err2 == nil && st1.Ino == st2.Ino && st1.Dev == st2.Dev {
 					continue
 				}
 			}
-			// Replace duplicate file with hard link to canonical (write to temp link then atomic rename).
 			tmpLink := p + ".hl.tmp"
 			_ = os.Remove(tmpLink)
 			if os.Link(canon, tmpLink) == nil {
@@ -771,6 +915,42 @@ func (m *Manager) dedupLargeFiles(liveRuns map[string]bool) (int, int64) {
 		}
 	}
 	return dedupCount, saved
+}
+
+// cleanStaleArchivesInLiveRuns removes ONLY raw download archives (.tgz/.zip/.tar.gz/.apk
+// etc. >64MB) inside RUNNING task workspaces that have not been modified or opened for
+// at least minAge. Extracted repos/source files, scripts, notes, PoCs, secrets and small
+// files are NEVER touched. Archiving provenance via *.cleaned.json marker preserves
+// re-download URLs when known.
+func (m *Manager) cleanStaleArchivesInLiveRuns(liveRuns map[string]bool, minAge time.Duration) (int, int64) {
+	var cleaned int
+	var freed int64
+	cutoff := time.Now().Add(-minAge)
+	for runID := range liveRuns {
+		rdir := filepath.Join(m.cfg.WorkspaceRoot, runID)
+		_ = filepath.Walk(rdir, func(p string, info os.FileInfo, err error) error {
+			if err != nil || info == nil || info.IsDir() {
+				return nil
+			}
+			if info.Mode()&os.ModeSymlink != 0 || info.Size() < 64<<20 || !info.ModTime().Before(cutoff) {
+				return nil
+			}
+			rel, _ := filepath.Rel(m.cfg.WorkspaceRoot, p)
+			tier, kind := classifyRunFile(rel)
+			if tier != "L3" || kind != "download" {
+				return nil // only downloaded archives/apks, never git source trees or loose binaries
+			}
+			sz := info.Size()
+			srcURL := lookupSourceURL(p)
+			if os.Remove(p) == nil {
+				cleaned++
+				freed += sz
+				_ = os.WriteFile(p+".cleaned.json", []byte(fmt.Sprintf(`{"cleaned_at":%q,"original_bytes":%d,"source_url":%q,"note":"超期未读原始下载压缩包已由存储守护清理（源码目录/笔记/PoC/凭据未动）"}`, time.Now().UTC().Format(time.RFC3339), sz, srcURL)), 0o644)
+			}
+			return nil
+		})
+	}
+	return cleaned, freed
 }
 
 func hashFileQuick(path string, size int64) (string, bool) {
@@ -803,14 +983,27 @@ func hashFileQuick(path string, size int64) (string, bool) {
 // preserving all loot, hypothesis*, verify and claim/command evidence events.
 func (m *Manager) cleanLowValueDBLogs(ctx context.Context, r settings.Retention) int64 {
 	cutoffDays := r.HTTPKeepDays
-	if cutoffDays <= 0 {
-		cutoffDays = 7
+	if cutoffDays <= 0 || cutoffDays > 3 {
+		cutoffDays = 3 // keep 3 days of full HTTP bodies/egress detail; loot/findings/claims are permanent
+	}
+	if _, free, total := diskUsageFor(m.cfg.WorkspaceRoot); total > 0 && float64(total-free)/float64(total)*100 >= float64(r.DiskSoftPercent) {
+		cutoffDays = 1 // under disk pressure keep 24h of verbose body traffic (metadata & findings stay)
 	}
 	before := m.tableByteSize(ctx)
-	_, _ = m.store.Exec(ctx, `DELETE FROM v2_egress_events WHERE created_at < now() - make_interval(days => $1)`, cutoffDays)
-	_, _ = m.store.Exec(ctx, `DELETE FROM v2_events WHERE created_at < now() - make_interval(days => $1) AND kind IN ('egress', 'status')`, cutoffDays)
-	// Clear large response/request bodies on HTTP records older than cutoffDays (keep metadata).
-	_, _ = m.store.Exec(ctx, `DELETE FROM v2_http_records WHERE created_at < now() - make_interval(days => $1)`, cutoffDays)
+	// Batched deletes using indexed timestamp columns (bounded lock and WAL footprint).
+	for i := 0; i < 10; i++ {
+		tag, err := m.store.Pool().Exec(ctx, `DELETE FROM v2_http_records WHERE id IN (SELECT id FROM v2_http_records WHERE ts < now() - make_interval(days => $1) LIMIT 10000)`, cutoffDays)
+		if err != nil || tag.RowsAffected() == 0 {
+			break
+		}
+	}
+	for i := 0; i < 10; i++ {
+		tag, err := m.store.Pool().Exec(ctx, `DELETE FROM v2_egress_events WHERE id IN (SELECT id FROM v2_egress_events WHERE created_at < now() - make_interval(days => $1) LIMIT 10000)`, cutoffDays)
+		if err != nil || tag.RowsAffected() == 0 {
+			break
+		}
+	}
+	_, _ = m.store.Exec(ctx, `DELETE FROM v2_events WHERE (run_id, seq) IN (SELECT run_id, seq FROM v2_events WHERE created_at < now() - make_interval(days => $1) AND kind IN ('egress', 'status') LIMIT 10000)`, cutoffDays)
 	after := m.tableByteSize(ctx)
 	if before > after {
 		return before - after

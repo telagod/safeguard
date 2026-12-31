@@ -60,6 +60,10 @@ services:
       DOCKER_SOCK: /var/run/docker.sock
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_NEXT_RUNNER_TOKEN:?Set SAFEGUARD_NEXT_RUNNER_TOKEN in next.env}
       SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_NEXT_WORKER_IMAGE:-safeguard-worker:local}
+      # Default per-sandbox CPU ceiling (1 vCPU keeps a 7-core host responsive with
+      # steady-state ~8 concurrent sandboxes; override via SAFEGUARD_WORKER_CPUS in next.env).
+      SAFEGUARD_WORKER_CPUS: ${SAFEGUARD_WORKER_CPUS:-1.0}
+      SAFEGUARD_PROXY_CPUS: ${SAFEGUARD_PROXY_CPUS:-0.5}
       SAFEGUARD_EGRESS_PROXY_IMAGE: ${SAFEGUARD_NEXT_EGRESS_PROXY_IMAGE:-safeguard-egress-proxy:local}
       SAFEGUARD_DEPLOYMENT_ID: ${SAFEGUARD_NEXT_DEPLOYMENT_ID:-safeguardnext}
       SAFEGUARD_RUN_ISOLATION: required

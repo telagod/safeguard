@@ -184,12 +184,15 @@ func (s *Session) load() error {
 		return err
 	}
 	committedBytes := 0
-	for i, ln := range splitLines(raw) {
+	lines := splitLines(raw)
+	for _, ln := range lines {
 		if len(ln) == 0 {
 			committedBytes += 1
 			continue
 		}
-		endsWithNewline := (i < len(splitLines(raw))-1) || (len(raw) > 0 && raw[len(raw)-1] == '\n')
+		// O(1) terminator check: slice boundaries of lines are separated by newline,
+		// so a non-final line always ended with newline. Never re-split the whole file per line.
+		endsWithNewline := committedBytes+len(ln) < len(raw) && raw[committedBytes+len(ln)] == '\n'
 		if !endsWithNewline {
 			break
 		}
@@ -226,7 +229,13 @@ func (s *Session) load() error {
 }
 
 func splitLines(b []byte) [][]byte {
-	var out [][]byte
+	n := 1
+	for _, c := range b {
+		if c == '\n' {
+			n++
+		}
+	}
+	out := make([][]byte, 0, n)
 	start := 0
 	for i, c := range b {
 		if c == '\n' {

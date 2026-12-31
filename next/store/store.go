@@ -456,6 +456,7 @@ func (s *Store) Migrate(ctx context.Context) error {
             created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )`,
 		`CREATE INDEX IF NOT EXISTS v2_egress_run_idx ON v2_egress_events(run_id, id)`,
+		`CREATE INDEX IF NOT EXISTS v2_egress_created_idx ON v2_egress_events(created_at)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS v2_egress_uniq ON v2_egress_events(run_id, ts, host, port, decision, resolved_ip)`,
 		// Upstream proxy pool.
 		`CREATE TABLE IF NOT EXISTS v2_proxy_pool (

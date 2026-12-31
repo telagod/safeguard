@@ -61,6 +61,8 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	sessCache botSessionCache
+
 	mu            sync.Mutex
 	runtimes      map[string]*BotRuntime // bot ID -> runtime
 	chats         map[string]*chatState  // chat ID -> SSE subscribers
@@ -129,7 +131,7 @@ func (s *Service) Start(ctx context.Context) error {
 				continue
 			}
 			for _, fp := range files {
-				if shrinkOversizedBotSession(fp) {
+				if s.sessCache.shrinkFile(fp) {
 					fmt.Printf("[agents] background-compacted oversized bot session %s\n", fp)
 				}
 			}
@@ -234,6 +236,7 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) Close() {
+	defer s.sessCache.closeAll()
 	s.cancel()
 }
 

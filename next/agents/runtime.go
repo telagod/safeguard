@@ -642,11 +642,11 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 	if err != nil {
 		return "", nil, err
 	}
-	sess, err := openOrCreateSession(sessionPath)
+	sess, err := rt.svc.sessCache.get(sessionPath)
 	if err != nil {
 		return "", nil, err
 	}
-	defer sess.Close()
+	// Handles are pooled and reused across turns; do NOT Close per turn.
 
 	agCfg := rt.svc.mgr.Settings().Current(ctx).Agents
 	maxSteps := agCfg.BotMaxSteps // 0 = unlimited tool-loop steps in one turn

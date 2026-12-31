@@ -29,7 +29,7 @@ const (
 	DefaultWorkerMemoryMB = int64(2048)
 	MinWorkerMemoryMB     = int64(256)
 	MaxWorkerMemoryMB     = int64(65536)
-	DefaultWorkerCPUs     = 2.0
+	DefaultWorkerCPUs     = 1.0
 	MinWorkerCPUs         = 0.5
 	MaxWorkerCPUs         = 32.0
 	DefaultProxyCPUs      = 0.5

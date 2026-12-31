@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -112,9 +113,19 @@ type Manager struct {
 	// subscribers per runID -> map of sub channels
 	subs map[string]map[chan *store.Event]struct{}
 
-	paused          bool
-	pausedReason    string
-	pressureStrikes int
+	paused            bool
+	pausedReason      string
+	pressureStrikes   int
+	pressureCoolTicks int // hysteresis ticks to hold before resuming after a pressure pause
+
+	dynTargetRuns    int // AIMD steady-state concurrency window (0 = uninitialized)
+	recoverTicks     int // consecutive calm ticks required to resume from pressure pause
+	lastGrowTime     time.Time // last additive-increase timestamp (rate-limit growth)
+
+	guardHashMu      sync.Mutex
+	guardHashCache   map[string]string
+	guardTickCounter int
+	lastBuildPruneAt time.Time
 
 	lifecycleMu  sync.RWMutex
 	lifecycleFns []func(LifecycleEvent)
@@ -648,24 +659,77 @@ func (m *Manager) scheduleOnce() {
 	maxC := m.effectiveMaxConcurrent()
 	paused := false
 	reason := ""
-	// Pressure-aware mode: hold new admissions while the host is under pressure (always on when unlimitedConcurrent
-	// unless Mode == "off").
+	// Pressure-aware admission control with AIMD steady-state concurrency window:
+	//  - Never kills running tasks (workers must finish cleanly).
+	//  - Tracks dynTargetRuns: decreases on sustained CPU pressure (multiplicative-ish
+	//    step down), increases slowly (+1 per calm pass) when CPU is comfortably low.
+	//  - Hysteresis: once paused for pressure, require 6 consecutive calm ticks
+	//    (CPU < threshold-8, ~18s) before admitting again — stops the thrashing where
+	//    one queued task starts, CPU dips below threshold, another burst starts, etc.
+	cpu, mem := m.monitor.HostPressure()
+	disk := m.monitor.HostDiskPercent()
+	cpuHighTh := float64(s.Autoscale.PressureCPUHigh)
+	if cpuHighTh <= 0 || cpuHighTh > 98 {
+		cpuHighTh = 85
+	}
 	if s.Autoscale.Mode == "pressure_aware" {
-		cpu, mem := m.monitor.HostPressure()
-		disk := m.monitor.HostDiskPercent()
+		if m.dynTargetRuns <= 0 {
+			m.dynTargetRuns = running
+			if m.dynTargetRuns <= 0 {
+				m.dynTargetRuns = m.defaultSteadyConcurrent()
+			}
+			if maxC > 0 && m.dynTargetRuns > maxC {
+				m.dynTargetRuns = maxC
+			}
+		}
 		hardPressure := mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh)
-		cpuHigh := cpu >= float64(s.Autoscale.PressureCPUHigh)
+		cpuHigh := cpu >= cpuHighTh
 		if cpuHigh {
 			m.pressureStrikes++
-		} else {
+		} else if cpu < cpuHighTh-8 {
 			m.pressureStrikes = 0
 		}
-		// CPU spikes (e.g. builds, container startup bursts) must not pause dispatch:
-		// require 4 consecutive pressure-aware checks (>=12s) above threshold, while
-		// memory/disk limits apply immediately.
-		if hardPressure || m.pressureStrikes >= 4 {
+		if hardPressure {
+			// Memory/disk hard pressure: shrink window faster.
+			m.dynTargetRuns = maxInt(m.minSteadyConcurrent(), int(float64(m.dynTargetRuns)*0.75))
+			m.recoverTicks = 0
+		} else if m.pressureStrikes >= 3 {
+			// Sustained CPU overload: pull target window down toward sustainable load.
+			m.dynTargetRuns = maxInt(m.minSteadyConcurrent(), m.dynTargetRuns-2)
+			m.recoverTicks = 0
+		} else if cpu < cpuHighTh-15 && mem < float64(s.Autoscale.PressureMemHigh)-10 {
+			if time.Since(m.lastGrowTime) >= 30*time.Second {
+				m.dynTargetRuns++
+				m.lastGrowTime = time.Now()
+				if maxC > 0 && m.dynTargetRuns > maxC {
+					m.dynTargetRuns = maxC
+				}
+			}
+		} else {
+			m.recoverTicks = 0
+		}
+		// Persist pressure-pause with hysteresis (was previously re-evaluated independently).
+		m.mu.Lock()
+		wasPaused := m.paused && strings.Contains(m.pausedReason, "主机压力")
+		m.mu.Unlock()
+		if wasPaused {
+			if hardPressure || cpu >= cpuHighTh-8 {
+				m.recoverTicks = 0
+				paused = true
+				reason = fmt.Sprintf("主机压力恢复观察中（CPU %.0f%% / 内存 %.0f%%，稳态并发目标 %d）", cpu, mem, m.dynTargetRuns)
+			} else if m.recoverTicks < 6 {
+				paused = true
+				reason = fmt.Sprintf("主机压力恢复观察中（CPU %.0f%%，稳态目标 %d）", cpu, m.dynTargetRuns)
+			}
+		}
+		if !paused && (hardPressure || m.pressureStrikes >= 4) {
 			paused = true
 			reason = fmt.Sprintf("主机压力过高（CPU %.0f%% / 内存 %.0f%% / 磁盘 %.0f%%）", cpu, mem, disk)
+		}
+		// AIMD dynamic target window gate (soft admission cap independent of hard maxC).
+		if !paused && running >= m.dynTargetRuns {
+			paused = true
+			reason = fmt.Sprintf("CPU 自适应稳态并发控制（运行 %d / 稳态目标 %d，CPU %.0f%%；运行任务完成后自动补位）", running, m.dynTargetRuns, cpu)
 		}
 	}
 	// LLM pool backpressure: if pooling is on and every enabled profile is cooling down, wait.
@@ -909,16 +973,8 @@ func (m *Manager) SchedulerState(ctx context.Context) (paused bool, reason strin
 	running = len(m.active)
 	m.mu.Unlock()
 	maxConcurrent = m.effectiveMaxConcurrent()
-	if s := m.settings.Current(ctx); s.Autoscale.Mode == "pressure_aware" && !paused {
-		cpu, mem := m.monitor.HostPressure()
-		disk := m.monitor.HostDiskPercent()
-		if cpu >= float64(s.Autoscale.PressureCPUHigh) || mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh) {
-			paused = true
-			reason = "主机压力保护中（CPU/内存/磁盘接近阈值）"
-		}
-	}
-	if !paused {
-		reason = ""
+	if !paused && m.settings.Current(ctx).Autoscale.Mode == "pressure_aware" && m.dynTargetRuns > 0 && running >= m.dynTargetRuns {
+		reason = fmt.Sprintf("CPU 自适应稳态并发控制（%d/%d）", running, m.dynTargetRuns)
 	}
 	return
 }
@@ -2049,4 +2105,35 @@ func stripLegacyMaskInstructions(obj string) string {
 		cleaned += "\n\n【明文凭据与验证政策】凭据/Key/私钥必须在 CLAIM.secret、REPLY_TO_BOT 和报告中完整明文展示（绝不打码或只写哈希）；允许在沙箱内对已获取凭据做权限验证与纵深利用。"
 	}
 	return cleaned
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// defaultSteadyConcurrent picks a sensible steady running target on hosts with
+// limited CPU cores when many tasks run multi-threaded scans inside sandboxes.
+func (m *Manager) defaultSteadyConcurrent() int {
+	cores := runtime.NumCPU()
+	switch {
+	case cores <= 4:
+		return 4
+	case cores <= 8:
+		return 8
+	case cores <= 16:
+		return 12
+	default:
+		return 16
+	}
+}
+
+func (m *Manager) minSteadyConcurrent() int {
+	cores := runtime.NumCPU()
+	if cores <= 4 {
+		return 2
+	}
+	return 3
 }

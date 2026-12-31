@@ -143,7 +143,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if err != nil {
 			return nil, fmt.Errorf("docker deployment identity: %w", err)
 		}
-		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+		db := sandbox.NewDockerBackend(sandbox.DockerConfig{
 			DeploymentID: owner, RequireMountInspection: inspect, RestrictRunAccess: isolation == "required",
 			SocketPath:             sock,
 			MCPProfiles:            profiles,
@@ -164,7 +164,9 @@ func buildBackend() (sandbox.Backend, error) {
 			EgressRouterURL:        routerURL,
 			EgressRouterPrivateURL: routerPrivateURL,
 			EgressRouterToken:      routerToken,
-		}), nil
+		})
+		db.StartDockerMaintenance(context.Background())
+		return db, nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
