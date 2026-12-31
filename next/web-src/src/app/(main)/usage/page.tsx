@@ -8,14 +8,14 @@ import { useRouter } from "next/navigation";
 import { ActivityIcon, DownloadIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { DataToolbar } from "@/components/data/data-toolbar";
+import { ListError } from "@/components/data/list-state";
+import { type ColumnDef, ResponsiveDataTable } from "@/components/data/responsive-data-table";
 import { PageHeader } from "@/components/shell/app-shell";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DailyTrendChart } from "@/components/usage/daily-trend-chart";
 import { useQueryState } from "@/hooks/use-query-state";
@@ -24,7 +24,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { downloadAuthorizedFile, formatEur, formatLatencyMs } from "@/lib/download";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import type { UsageSummary } from "@/lib/types";
+import type { LLMUsage, UsageSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const DAY_OPTIONS = ["7", "30", "90"] as const;
@@ -104,61 +104,281 @@ export default function UsagePage() {
     }
   }
 
+  const profileColumns = React.useMemo<ColumnDef<UsageSummary>[]>(
+    () => [
+      {
+        key: "profile",
+        header: t("Profile / Model"),
+        mobile: "primary",
+        render: (row) => (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">{row.profile_name || `#${row.profile_id ?? "—"}`}</span>
+            {row.model && <span className="text-muted-foreground font-mono text-[11px] break-all">{row.model}</span>}
+            {row.format && (
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {row.format}
+              </Badge>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: "calls",
+        header: t("Calls"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => row.calls,
+      },
+      {
+        key: "errors",
+        header: t("Errors"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => row.errors,
+      },
+      {
+        key: "tokens",
+        header: t("Input / Output"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => `${formatTokens(row.input_tokens)} / ${formatTokens(row.output_tokens)}`,
+      },
+      {
+        key: "cache",
+        header: t("Cache R/W"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => `${formatTokens(row.cache_read_tokens)} / ${formatTokens(row.cache_write_tokens)}`,
+      },
+      {
+        key: "cost",
+        header: t("Cost"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => formatEur(row.cost_eur),
+      },
+      {
+        key: "latency",
+        header: t("Avg latency"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => formatLatencyMs(row.avg_latency_ms),
+      },
+    ],
+    [],
+  );
+
+  const runColumns = React.useMemo<ColumnDef<UsageSummary>[]>(
+    () => [
+      {
+        key: "run",
+        header: t("Run / Target"),
+        mobile: "primary",
+        render: (row) => {
+          const rid = resolveRunId(row);
+          const matchedRun = rid ? runMap.get(rid) : undefined;
+          return (
+            <div className="grid min-w-0 gap-0.5">
+              {matchedRun ? (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="truncate font-mono text-xs font-medium">{matchedRun.target}</span>
+                  <span className="text-muted-foreground font-mono text-[11px]">#{matchedRun.run_seq}</span>
+                </div>
+              ) : null}
+              <span className="text-muted-foreground max-w-[260px] truncate font-mono text-[11px]">{rid || "—"}</span>
+            </div>
+          );
+        },
+      },
+      {
+        key: "calls",
+        header: t("Calls"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => row.calls,
+      },
+      {
+        key: "errors",
+        header: t("Errors"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => row.errors,
+      },
+      {
+        key: "tokens",
+        header: t("Input / Output"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => `${formatTokens(row.input_tokens)} / ${formatTokens(row.output_tokens)}`,
+      },
+      {
+        key: "cache",
+        header: t("Cache R/W"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => `${formatTokens(row.cache_read_tokens)} / ${formatTokens(row.cache_write_tokens)}`,
+      },
+      {
+        key: "cost",
+        header: t("Cost"),
+        mobile: "secondary",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => formatEur(row.cost_eur),
+      },
+      {
+        key: "latency",
+        header: t("Avg latency"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (row) => formatLatencyMs(row.avg_latency_ms),
+      },
+    ],
+    [runMap],
+  );
+
+  const recentColumns = React.useMemo<ColumnDef<LLMUsage>[]>(
+    () => [
+      {
+        key: "profile",
+        header: t("Profile / Model"),
+        mobile: "primary",
+        render: (u) => (
+          <div className="grid min-w-0 gap-0.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium">{u.profile_name || `#${u.profile_id ?? "-"}`}</span>
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {u.purpose || "main"}
+              </Badge>
+            </div>
+            {u.model && <span className="text-muted-foreground font-mono text-[11px] break-all">{u.model}</span>}
+          </div>
+        ),
+      },
+      {
+        key: "status",
+        header: t("Status"),
+        mobile: "secondary",
+        headerClassName: "w-28",
+        render: (u) => (
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-[11px]",
+              u.status === "ok"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300",
+            )}
+          >
+            {u.status === "ok" ? t("OK") : u.error_class || t("Error")}
+          </Badge>
+        ),
+      },
+      {
+        key: "run",
+        header: t("Run"),
+        mobile: "secondary",
+        className: "font-mono text-xs",
+        render: (u) => {
+          const matched = u.run_id ? runMap.get(u.run_id) : undefined;
+          return u.run_id ? (
+            <Link
+              href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`}
+              className="text-primary hover:underline"
+            >
+              {matched ? `${matched.target} #${matched.run_seq}` : u.run_id.slice(0, 14)}
+            </Link>
+          ) : (
+            "—"
+          );
+        },
+      },
+      {
+        key: "tokens",
+        header: t("Input / Output"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (u) => `${formatTokens(u.input_tokens)} / ${formatTokens(u.output_tokens)}`,
+      },
+      {
+        key: "latency",
+        header: t("Latency"),
+        mobile: "meta",
+        headerClassName: "text-right",
+        className: "text-right font-mono text-xs tabular-nums",
+        render: (u) => formatLatencyMs(u.latency_ms),
+      },
+      {
+        key: "time",
+        header: t("Time"),
+        mobile: "meta",
+        headerClassName: "w-36",
+        className: "font-mono text-xs whitespace-nowrap",
+        render: (u) => formatShortDateTime(u.created_at),
+      },
+    ],
+    [runMap],
+  );
+
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0">
       <PageHeader
         title={t("Usage")}
         description={t("Track LLM token consumption, cache efficiency, latency, and estimated cost across runs.")}
-        actions={
-          <>
-            <div className="flex items-center gap-1 rounded-lg border p-0.5">
-              {DAY_OPTIONS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDaysStr(d)}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                    daysStr === d
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t("{days}d", { days: d })}
-                </button>
-              ))}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void snap.refresh(true);
-                void runsSnap.refresh(true);
-              }}
-            >
-              <RefreshCwIcon className={snap.refreshing ? "animate-spin" : undefined} />
-              {t("Refresh")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={exporting}
-              onClick={() => void handleExportCsv()}
-            >
-              {exporting ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
-              {t("Export CSV")}
-            </Button>
-          </>
-        }
       />
 
-      {snap.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{snap.error.message}</AlertDescription>
-        </Alert>
-      )}
+      <DataToolbar
+        filters={
+          <div className="flex shrink-0 items-center gap-1 rounded-lg border p-0.5">
+            {DAY_OPTIONS.map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => setDaysStr(d)}
+                className={cn(
+                  "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                  daysStr === d
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("{days}d", { days: d })}
+              </button>
+            ))}
+          </div>
+        }
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exporting}
+            onClick={() => void handleExportCsv()}
+          >
+            {exporting ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
+            {t("Export CSV")}
+          </Button>
+        }
+        onRefresh={() => {
+          void snap.refresh(true);
+          void runsSnap.refresh(true);
+        }}
+        refreshing={snap.refreshing}
+      />
+
+      {snap.error && <ListError error={snap.error} onRetry={() => void snap.refresh(true)} />}
 
       {/* KPI cards */}
       {!data && snap.refreshing ? (
@@ -243,267 +463,67 @@ export default function UsagePage() {
         </div>
 
         <TabsContent value="by-profile" className="min-w-0">
-          <Card className="min-w-0 overflow-hidden">
+          <Card className="min-w-0 overflow-hidden max-lg:border-0 max-lg:bg-transparent">
             <CardContent className="p-0">
-              {!data && (
-                <div className="p-4">
-                  <Skeleton className="h-40 w-full" />
-                </div>
-              )}
-              {data && data.byProfile.length === 0 && (
-                <Empty className="py-10">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <ActivityIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("No profile usage")}</EmptyTitle>
-                    <EmptyDescription>{t("No LLM profile calls recorded in this window.")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-              {data && data.byProfile.length > 0 && (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t("Profile / Model")}</TableHead>
-                        <TableHead className="text-right">{t("Calls")}</TableHead>
-                        <TableHead className="text-right">{t("Errors")}</TableHead>
-                        <TableHead className="text-right">{t("Input / Output")}</TableHead>
-                        <TableHead className="text-right">{t("Cache R/W")}</TableHead>
-                        <TableHead className="text-right">{t("Cost")}</TableHead>
-                        <TableHead className="text-right">{t("Avg latency")}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.byProfile.map((row) => {
-                        const pid = typeof row.profile_id === "number" ? row.profile_id : null;
-                        const highlighted = pid !== null && selectedProfileId === pid;
-                        return (
-                          <TableRow
-                            key={`${row.profile_id ?? row.profile_name}-${row.model}`}
-                            onClick={() => setSelectedProfileId((prev) => (prev === pid ? null : pid))}
-                            className={cn("cursor-pointer", highlighted && "bg-primary/10")}
-                          >
-                            <TableCell>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-medium">
-                                  {row.profile_name || `#${row.profile_id ?? "—"}`}
-                                </span>
-                                {row.model && (
-                                  <span className="text-muted-foreground font-mono text-[11px]">{row.model}</span>
-                                )}
-                                {row.format && (
-                                  <Badge variant="outline" className="font-mono text-[10px]">
-                                    {row.format}
-                                  </Badge>
-                                )}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{row.calls}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{row.errors}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatTokens(row.input_tokens)} / {formatTokens(row.output_tokens)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatTokens(row.cache_read_tokens)} / {formatTokens(row.cache_write_tokens)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatEur(row.cost_eur)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatLatencyMs(row.avg_latency_ms)}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
+              <ResponsiveDataTable
+                columns={profileColumns}
+                rows={data?.byProfile ?? []}
+                getRowKey={(row) => `${row.profile_id ?? row.profile_name}-${row.model}`}
+                loading={!data}
+                onRowClick={(row) => {
+                  const pid = typeof row.profile_id === "number" ? row.profile_id : null;
+                  setSelectedProfileId((prev) => (prev === pid ? null : pid));
+                }}
+                rowClassName={(row) => {
+                  const pid = typeof row.profile_id === "number" ? row.profile_id : null;
+                  return pid !== null && selectedProfileId === pid ? "bg-primary/10" : undefined;
+                }}
+                empty={{
+                  icon: <ActivityIcon />,
+                  title: t("No profile usage"),
+                  description: t("No LLM profile calls recorded in this window."),
+                }}
+              />
             </CardContent>
           </Card>
         </TabsContent>
 
         <TabsContent value="by-run" className="min-w-0">
-          <Card className="min-w-0 overflow-hidden">
+          <Card className="min-w-0 overflow-hidden max-lg:border-0 max-lg:bg-transparent">
             <CardContent className="p-0">
-              {!data && (
-                <div className="p-4">
-                  <Skeleton className="h-40 w-full" />
-                </div>
-              )}
-              {data && data.byRun.length === 0 && (
-                <Empty className="py-10">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <ActivityIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("No per-run usage")}</EmptyTitle>
-                    <EmptyDescription>
-                      {t("Usage grouped by run will appear once runs make LLM calls.")}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-              {data && data.byRun.length > 0 && (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>{t("Run / Target")}</TableHead>
-                        <TableHead className="text-right">{t("Calls")}</TableHead>
-                        <TableHead className="text-right">{t("Errors")}</TableHead>
-                        <TableHead className="text-right">{t("Input / Output")}</TableHead>
-                        <TableHead className="text-right">{t("Cache R/W")}</TableHead>
-                        <TableHead className="text-right">{t("Cost")}</TableHead>
-                        <TableHead className="text-right">{t("Avg latency")}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.byRun.map((row) => {
-                        const rid = resolveRunId(row);
-                        const matchedRun = rid ? runMap.get(rid) : undefined;
-                        return (
-                          <TableRow
-                            key={rid || `${row.calls}-${row.input_tokens}`}
-                            className={rid ? "cursor-pointer" : undefined}
-                            onClick={() => {
-                              if (rid) router.push(`/runs/detail?id=${encodeURIComponent(rid)}`);
-                            }}
-                          >
-                            <TableCell>
-                              <div className="grid gap-0.5">
-                                {matchedRun ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="font-mono text-xs font-medium">{matchedRun.target}</span>
-                                    <span className="text-muted-foreground font-mono text-[11px]">
-                                      #{matchedRun.run_seq}
-                                    </span>
-                                  </div>
-                                ) : null}
-                                <span className="text-muted-foreground max-w-[260px] truncate font-mono text-[11px]">
-                                  {rid || "—"}
-                                </span>
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{row.calls}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">{row.errors}</TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatTokens(row.input_tokens)} / {formatTokens(row.output_tokens)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatTokens(row.cache_read_tokens)} / {formatTokens(row.cache_write_tokens)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatEur(row.cost_eur)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatLatencyMs(row.avg_latency_ms)}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
+              <ResponsiveDataTable
+                columns={runColumns}
+                rows={data?.byRun ?? []}
+                getRowKey={(row) => resolveRunId(row) || `${row.calls}-${row.input_tokens}`}
+                loading={!data}
+                onRowClick={(row) => {
+                  const rid = resolveRunId(row);
+                  if (rid) router.push(`/runs/detail?id=${encodeURIComponent(rid)}`);
+                }}
+                empty={{
+                  icon: <ActivityIcon />,
+                  title: t("No per-run usage"),
+                  description: t("Usage grouped by run will appear once runs make LLM calls."),
+                }}
+              />
             </CardContent>
           </Card>
         </TabsContent>
 
         <TabsContent value="recent" className="min-w-0">
-          <Card className="min-w-0 overflow-hidden">
+          <Card className="min-w-0 overflow-hidden max-lg:border-0 max-lg:bg-transparent">
             <CardContent className="p-0">
-              {!data && (
-                <div className="p-4">
-                  <Skeleton className="h-40 w-full" />
-                </div>
-              )}
-              {data && data.recent.length === 0 && (
-                <Empty className="py-10">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <ActivityIcon />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("No recent calls")}</EmptyTitle>
-                    <EmptyDescription>{t("Recent LLM invocations will be listed here.")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              )}
-              {data && data.recent.length > 0 && (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="w-36">{t("Time")}</TableHead>
-                        <TableHead>{t("Run")}</TableHead>
-                        <TableHead className="w-24">{t("Purpose")}</TableHead>
-                        <TableHead>{t("Profile / Model")}</TableHead>
-                        <TableHead className="text-right">{t("Input / Output")}</TableHead>
-                        <TableHead className="text-right">{t("Latency")}</TableHead>
-                        <TableHead className="w-28">{t("Status")}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.recent.map((u) => {
-                        const matched = u.run_id ? runMap.get(u.run_id) : undefined;
-                        return (
-                          <TableRow key={u.id}>
-                            <TableCell className="font-mono text-xs whitespace-nowrap">
-                              {formatShortDateTime(u.created_at)}
-                            </TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {u.run_id ? (
-                                <Link
-                                                                    href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`}
-                                  className="text-primary hover:underline"
-                                >
-                                  {matched ? `${matched.target} #${matched.run_seq}` : u.run_id.slice(0, 14)}
-                                </Link>
-                              ) : (
-                                "—"
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="outline" className="font-mono text-[11px]">
-                                {u.purpose || "main"}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <div className="grid gap-0.5 text-xs">
-                                <span className="font-medium">{u.profile_name || `#${u.profile_id ?? "-"}`}</span>
-                                {u.model && (
-                                  <span className="text-muted-foreground font-mono text-[11px]">{u.model}</span>
-                                )}
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatTokens(u.input_tokens)} / {formatTokens(u.output_tokens)}
-                            </TableCell>
-                            <TableCell className="text-right font-mono text-xs tabular-nums">
-                              {formatLatencyMs(u.latency_ms)}
-                            </TableCell>
-                            <TableCell>
-                              <Badge
-                                variant="outline"
-                                className={cn(
-                                  "text-[11px]",
-                                  u.status === "ok"
-                                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                                    : "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300",
-                                )}
-                              >
-                                {u.status === "ok" ? t("OK") : u.error_class || t("Error")}
-                              </Badge>
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
+              <ResponsiveDataTable
+                columns={recentColumns}
+                rows={data?.recent ?? []}
+                getRowKey={(u) => String(u.id)}
+                loading={!data}
+                empty={{
+                  icon: <ActivityIcon />,
+                  title: t("No recent calls"),
+                  description: t("Recent LLM invocations will be listed here."),
+                }}
+              />
             </CardContent>
           </Card>
         </TabsContent>

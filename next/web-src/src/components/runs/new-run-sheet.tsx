@@ -14,7 +14,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useSnapshot } from "@/hooks/use-snapshot";
@@ -176,7 +176,7 @@ export function NewRunSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-lg">
+      <SheetContent side="right" size="lg">
         <SheetHeader>
           <SheetTitle>{t("New run")}</SheetTitle>
           <SheetDescription>
@@ -184,7 +184,8 @@ export function NewRunSheet({
           </SheetDescription>
         </SheetHeader>
 
-        <form id="new-run-sheet-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4 px-4 pb-2">
+        <SheetBody>
+          <form id="new-run-sheet-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
           {error && (
             <Alert variant="destructive">
               <AlertCircleIcon />
@@ -437,9 +438,10 @@ export function NewRunSheet({
               </div>
             </CollapsibleContent>
           </Collapsible>
-        </form>
+          </form>
+        </SheetBody>
 
-        <SheetFooter className="flex-row items-center justify-end gap-2 border-t">
+        <SheetFooter className="flex-row items-center justify-end gap-2">
           <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
           </Button>

@@ -5,14 +5,15 @@ import * as React from "react";
 import { AlertCircleIcon, Loader2Icon, RotateCcwIcon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { type ColumnDef, ResponsiveDataTable } from "@/components/data/responsive-data-table";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { FormGrid } from "@/components/ui/form-grid";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { toneClasses } from "@/lib/status";
@@ -41,6 +42,8 @@ function PoolStateBadge({ member }: { member: LLMPoolMember }) {
     </span>
   );
 }
+
+type IndexedPoolMember = LLMPoolMember & { _index: number };
 
 export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onRefresh: () => Promise<void> }) {
   const [enabled, setEnabled] = React.useState(pool?.enabled ?? true);
@@ -95,23 +98,127 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
     }
   }
 
-  async function handleReset(id?: number) {
-    setResettingId(id ?? "all");
-    try {
-      await api.resetLLMPool(id);
-      toast.success(id ? t("Profile breaker reset") : t("All breakers reset"));
-      await onRefresh();
-    } catch (err) {
-      toast.error((err as Error).message);
-    } finally {
-      setResettingId(null);
-    }
-  }
+  const handleReset = React.useCallback(
+    async (id?: number) => {
+      setResettingId(id ?? "all");
+      try {
+        await api.resetLLMPool(id);
+        toast.success(id ? t("Profile breaker reset") : t("All breakers reset"));
+        await onRefresh();
+      } catch (err) {
+        toast.error((err as Error).message);
+      } finally {
+        setResettingId(null);
+      }
+    },
+    [onRefresh],
+  );
 
-  const chain = pool?.chain ?? [];
+  const indexedChain = React.useMemo<IndexedPoolMember[]>(
+    () => (pool?.chain ?? []).map((m, idx) => ({ ...m, _index: idx + 1 })),
+    [pool?.chain],
+  );
+
+  const columns = React.useMemo<ColumnDef<IndexedPoolMember>[]>(
+    () => [
+      {
+        key: "index",
+        header: "#",
+        mobile: "hidden",
+        className: "text-muted-foreground font-mono text-xs",
+        render: (m) => m._index,
+      },
+      {
+        key: "name",
+        header: t("Name"),
+        mobile: "primary",
+        className: "font-medium",
+        render: (m) => (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="text-muted-foreground font-mono text-xs lg:hidden">#{m._index}</span>
+            <span className="font-medium break-words">{m.name}</span>
+            <PoolStateBadge member={m} />
+          </div>
+        ),
+      },
+      {
+        key: "model",
+        header: t("Model"),
+        mobile: "secondary",
+        className: "font-mono text-xs break-all",
+        render: (m) => m.model,
+      },
+      {
+        key: "format",
+        header: t("Format"),
+        mobile: "meta",
+        render: (m) => (
+          <Badge variant="secondary" className="font-mono text-[11px]">
+            {m.format}
+          </Badge>
+        ),
+      },
+      {
+        key: "priority",
+        header: t("Priority"),
+        mobile: "meta",
+        className: "font-mono text-xs",
+        render: (m) => m.priority,
+      },
+      {
+        key: "status",
+        header: t("Status"),
+        mobile: "secondary",
+        render: (m) => (
+          <div className="flex flex-wrap gap-1">
+            {m.active && <Badge variant="default">{t("Active")}</Badge>}
+            {m.excluded && <Badge variant="outline">{t("Excluded")}</Badge>}
+            {!m.enabled && <Badge variant="outline">{t("Disabled")}</Badge>}
+            {!m.active && !m.excluded && m.enabled && <span className="text-muted-foreground text-xs">—</span>}
+          </div>
+        ),
+      },
+      {
+        key: "state",
+        header: t("State"),
+        mobile: "hidden",
+        render: (m) => <PoolStateBadge member={m} />,
+      },
+      {
+        key: "fails",
+        header: t("Fails / Trips"),
+        mobile: "meta",
+        className: "font-mono text-xs tabular-nums",
+        render: (m) => `${m.fails} / ${m.trips}`,
+      },
+      {
+        key: "error",
+        header: t("Last error / Cooldown"),
+        mobile: "secondary",
+        className: "max-w-xs text-xs",
+        render: (m) => (
+          <div className="grid gap-0.5">
+            {m.cooldown_secs > 0 && (
+              <span className="text-destructive font-mono">
+                {t("Cooldown: {cooldown}", { cooldown: formatCooldown(m.cooldown_secs) })}
+              </span>
+            )}
+            {m.last_error && (
+              <span className="text-muted-foreground truncate" title={m.last_error}>
+                {m.last_error}
+              </span>
+            )}
+            {m.last_at && <span className="text-muted-foreground text-[11px]">{formatRelativeTime(m.last_at)}</span>}
+            {!m.cooldown_secs && !m.last_error && !m.last_at && <span className="text-muted-foreground">—</span>}
+          </div>
+        ),
+      },
+    ],
+    [],
+  );
 
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 gap-4">
       <div className="bg-muted/30 text-muted-foreground rounded-lg border p-3.5 text-xs leading-relaxed">
         {t(
           "Chain order starts with the active profile, followed by enabled non-excluded profiles sorted by descending priority. Deterministic failures trip the circuit breaker immediately; transient failures trip after the threshold with stepped cooldowns (1m / 5m / 30m). Content refusals never trip the breaker. If every profile is cooling down, new runs wait in the queue.",
@@ -134,9 +241,9 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
               </Alert>
             )}
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <FormGrid cols={2}>
               <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <div className="grid gap-0.5">
+                <div className="grid min-w-0 gap-0.5">
                   <Label htmlFor="pool-enabled" className="cursor-pointer">
                     {t("Enable failover pool")}
                   </Label>
@@ -156,7 +263,7 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
               </div>
 
               <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <div className="grid gap-0.5">
+                <div className="grid min-w-0 gap-0.5">
                   <Label htmlFor="pool-bind-fallback" className="cursor-pointer">
                     {t("Allow fallback for pinned runs")}
                   </Label>
@@ -174,9 +281,9 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
                   }}
                 />
               </div>
-            </div>
+            </FormGrid>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <FormGrid cols={2}>
               <div className="grid gap-1.5">
                 <Label htmlFor="pool-breaker-after">{t("Breaker threshold (failures)")}</Label>
                 <Input
@@ -213,7 +320,7 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
                   {t("0 = stepped cooldown (1m / 5m / 30m); max 86400s.")}
                 </p>
               </div>
-            </div>
+            </FormGrid>
 
             <div>
               <Button type="submit" disabled={saving}>
@@ -225,7 +332,7 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="min-w-0 overflow-hidden">
         <CardHeader>
           <CardTitle>{t("Failover chain")}</CardTitle>
           <CardDescription>{t("Live breaker health and cooldown status for each profile.")}</CardDescription>
@@ -234,7 +341,7 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
               type="button"
               size="sm"
               variant="outline"
-              disabled={resettingId !== null || chain.length === 0}
+              disabled={resettingId !== null || indexedChain.length === 0}
               onClick={() => void handleReset()}
             >
               {resettingId === "all" ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
@@ -242,93 +349,28 @@ export function FailoverPoolTab({ pool, onRefresh }: { pool?: LLMPoolStatus; onR
             </Button>
           </CardAction>
         </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>#</TableHead>
-                  <TableHead>{t("Name")}</TableHead>
-                  <TableHead>{t("Model")}</TableHead>
-                  <TableHead>{t("Format")}</TableHead>
-                  <TableHead>{t("Priority")}</TableHead>
-                  <TableHead>{t("Status")}</TableHead>
-                  <TableHead>{t("State")}</TableHead>
-                  <TableHead>{t("Fails / Trips")}</TableHead>
-                  <TableHead>{t("Last error / Cooldown")}</TableHead>
-                  <TableHead className="text-right">{t("Actions")}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {chain.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={10} className="text-muted-foreground py-6 text-center">
-                      {t("No profiles in the failover pool yet.")}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  chain.map((m, idx) => (
-                    <TableRow key={m.profile_id}>
-                      <TableCell className="text-muted-foreground font-mono text-xs">{idx + 1}</TableCell>
-                      <TableCell className="font-medium">{m.name}</TableCell>
-                      <TableCell className="font-mono text-xs">{m.model}</TableCell>
-                      <TableCell>
-                        <Badge variant="secondary" className="font-mono text-[11px]">
-                          {m.format}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">{m.priority}</TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          {m.active && <Badge variant="default">{t("Active")}</Badge>}
-                          {m.excluded && <Badge variant="outline">{t("Excluded")}</Badge>}
-                          {!m.enabled && <Badge variant="outline">{t("Disabled")}</Badge>}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <PoolStateBadge member={m} />
-                      </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {m.fails} / {m.trips}
-                      </TableCell>
-                      <TableCell className="max-w-xs text-xs">
-                        <div className="grid gap-0.5">
-                          {m.cooldown_secs > 0 && (
-                            <span className="text-destructive font-mono">
-                              {t("Cooldown: {cooldown}", { cooldown: formatCooldown(m.cooldown_secs) })}
-                            </span>
-                          )}
-                          {m.last_error && (
-                            <span className="text-muted-foreground truncate" title={m.last_error}>
-                              {m.last_error}
-                            </span>
-                          )}
-                          {m.last_at && (
-                            <span className="text-muted-foreground text-[11px]">{formatRelativeTime(m.last_at)}</span>
-                          )}
-                          {!m.cooldown_secs && !m.last_error && !m.last_at && (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={resettingId !== null}
-                          onClick={() => void handleReset(m.profile_id)}
-                        >
-                          {resettingId === m.profile_id ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
-                          {t("Reset")}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+        <CardContent className="max-lg:px-3 max-lg:pb-3 lg:px-0 lg:pb-0">
+          <ResponsiveDataTable
+            columns={columns}
+            rows={indexedChain}
+            getRowKey={(m) => String(m.profile_id)}
+            minTableWidth="min-w-[820px]"
+            empty={{
+              title: t("No profiles in the failover pool yet."),
+            }}
+            rowActions={(m) => (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={resettingId !== null}
+                onClick={() => void handleReset(m.profile_id)}
+              >
+                {resettingId === m.profile_id ? <Loader2Icon className="animate-spin" /> : <RotateCcwIcon />}
+                {t("Reset")}
+              </Button>
+            )}
+          />
         </CardContent>
       </Card>
     </div>

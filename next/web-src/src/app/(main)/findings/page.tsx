@@ -26,6 +26,7 @@ import {
   severityLabel,
 } from "@/components/findings-meta";
 import { LootPlaintextBlocks } from "@/components/loot-plaintext-blocks";
+import { DataToolbar } from "@/components/data/data-toolbar";
 import { PageHeader } from "@/components/shell/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -333,48 +334,53 @@ export default function FindingsPage() {
         })}
       </div>
 
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-56 flex-1">
-          <SearchIcon className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
-          <Input
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder={t("搜索目标、漏洞描述、原始分类…")}
-            className="h-9 pl-8 text-xs"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border p-0.5">
-          {VERDICT_FILTERS.map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => setVerdictFilter(v)}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                verdictFilter === v
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {v === "all" ? t("全部") : verdictText(v)}
-            </button>
-          ))}
-        </div>
-        <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-          <SelectTrigger className="h-9 w-44 text-xs">
-            <SelectValue placeholder={t("全部分类")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部分类</SelectItem>
-            {(policy?.categories ?? []).map((c) => (
-              <SelectItem key={c.key} value={c.key} className="text-xs">
-                {c.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <DataToolbar
+        search={
+          <div className="relative">
+            <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
+            <Input
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t("搜索目标、漏洞描述、原始分类…")}
+              className="h-9 pl-8 text-xs"
+            />
+          </div>
+        }
+        filters={
+          <>
+            <div className="flex shrink-0 items-center gap-1 rounded-lg border p-0.5">
+              {VERDICT_FILTERS.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setVerdictFilter(v)}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
+                    verdictFilter === v
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {v === "all" ? t("全部") : verdictText(v)}
+                </button>
+              ))}
+            </div>
+            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+              <SelectTrigger className="h-9 w-40 shrink-0 text-xs">
+                <SelectValue placeholder={t("全部分类")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部分类</SelectItem>
+                {(policy?.categories ?? []).map((c) => (
+                  <SelectItem key={c.key} value={c.key} className="text-xs">
+                    {c.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        }
+      />
 
       {/* List */}
       {!lootSnap.value && lootSnap.refreshing ? (

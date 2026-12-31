@@ -46,6 +46,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -570,9 +571,9 @@ export default function CredentialsPage() {
       </div>
 
       {/* Filter toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-56 flex-1">
-          <SearchIcon className="text-muted-foreground absolute top-2.5 left-2.5 size-4" />
+      <div className="flex min-w-0 flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+        <div className="relative w-full min-w-0 md:min-w-56 md:flex-1">
+          <SearchIcon className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" />
           <Input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
@@ -581,9 +582,9 @@ export default function CredentialsPage() {
           />
         </div>
 
-        {/* HTTP status quick pills */}
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border p-0.5">
-          <span className="text-muted-foreground px-1.5 text-[11px]">{t("HTTP status")}</span>
+        {/* HTTP status quick pills — scroll horizontally on narrow mobile */}
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-lg border p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="text-muted-foreground shrink-0 px-1.5 text-[11px]">{t("HTTP status")}</span>
           <button
             type="button"
             onClick={() => {
@@ -591,7 +592,7 @@ export default function CredentialsPage() {
               setFlatPage(0);
             }}
             className={cn(
-              "rounded-md px-2 py-1 text-xs font-medium transition-colors",
+              "shrink-0 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors",
               httpStatus === null
                 ? "bg-primary text-primary-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -610,7 +611,7 @@ export default function CredentialsPage() {
                   setFlatPage(0);
                 }}
                 className={cn(
-                  "rounded-md px-2 py-1 font-mono text-xs font-medium tabular-nums transition-colors",
+                  "shrink-0 rounded-md px-2 py-1 font-mono text-xs font-medium tabular-nums transition-colors",
                   active ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -852,60 +853,62 @@ export default function CredentialsPage() {
 
       {/* Add Credential Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent size="md">
           <DialogHeader>
             <DialogTitle>{t("Add credential")}</DialogTitle>
             <DialogDescription>
               {t("Store a plaintext API key, token, or service account credential in L0 permanent storage.")}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={(e) => void handleAdd(e)} className="grid gap-3.5">
-            <div className="grid gap-1.5">
-              <Label htmlFor="cred-secret">{t("Plaintext secret")}</Label>
-              <Textarea
-                id="cred-secret"
-                rows={4}
-                required
-                value={secretInput}
-                disabled={adding}
-                onChange={(e) => setSecretInput(e.target.value)}
-                placeholder={t("Paste full API key, Bearer token, or JSON credential…")}
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="cred-provider">{t("Provider (optional)")}</Label>
-              <Input
-                id="cred-provider"
-                value={providerInput}
-                disabled={adding}
-                onChange={(e) => setProviderInput(e.target.value)}
-                placeholder="gemini / openai / litellm_gateway / cloud"
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="cred-base-url">{t("Custom gateway Base URL (optional)")}</Label>
-              <Input
-                id="cred-base-url"
-                value={baseUrlInput}
-                disabled={adding}
-                onChange={(e) => setBaseUrlInput(e.target.value)}
-                placeholder="https://api.example.com/v1"
-                className="font-mono text-xs"
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="cred-source-url">{t("Source / probe URL (optional)")}</Label>
-              <Input
-                id="cred-source-url"
-                value={sourceUrlInput}
-                disabled={adding}
-                onChange={(e) => setSourceUrlInput(e.target.value)}
-                placeholder="https://target.example.com/..."
-                className="font-mono text-xs"
-              />
-            </div>
+          <form onSubmit={(e) => void handleAdd(e)} className="flex min-h-0 flex-1 flex-col">
+            <DialogBody className="grid gap-3.5">
+              <div className="grid gap-1.5">
+                <Label htmlFor="cred-secret">{t("Plaintext secret")}</Label>
+                <Textarea
+                  id="cred-secret"
+                  rows={4}
+                  required
+                  value={secretInput}
+                  disabled={adding}
+                  onChange={(e) => setSecretInput(e.target.value)}
+                  placeholder={t("Paste full API key, Bearer token, or JSON credential…")}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cred-provider">{t("Provider (optional)")}</Label>
+                <Input
+                  id="cred-provider"
+                  value={providerInput}
+                  disabled={adding}
+                  onChange={(e) => setProviderInput(e.target.value)}
+                  placeholder="gemini / openai / litellm_gateway / cloud"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cred-base-url">{t("Custom gateway Base URL (optional)")}</Label>
+                <Input
+                  id="cred-base-url"
+                  value={baseUrlInput}
+                  disabled={adding}
+                  onChange={(e) => setBaseUrlInput(e.target.value)}
+                  placeholder="https://api.example.com/v1"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="cred-source-url">{t("Source / probe URL (optional)")}</Label>
+                <Input
+                  id="cred-source-url"
+                  value={sourceUrlInput}
+                  disabled={adding}
+                  onChange={(e) => setSourceUrlInput(e.target.value)}
+                  placeholder="https://target.example.com/..."
+                  className="font-mono text-xs"
+                />
+              </div>
+            </DialogBody>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={adding} onClick={() => setAddOpen(false)}>
                 {t("Cancel")}

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -127,7 +128,7 @@ export function GroupChatDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent size="md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <UsersIcon className="size-4" />
@@ -136,7 +137,8 @@ export function GroupChatDialog({
           <DialogDescription>{t("把几个 Bot 拉进同一个群，在群里说一句话，相关专家一起协同处理。")}</DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex min-h-0 flex-1 flex-col">
+          <DialogBody className="space-y-4">
           {!initialAddToGroupId && existingGroups.length > 0 && (
             <div className="bg-muted/50 flex rounded-lg p-0.5 text-xs">
               <button
@@ -263,6 +265,7 @@ export function GroupChatDialog({
               )}
             </div>
           </div>
+          </DialogBody>
 
           <DialogFooter>
             <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>

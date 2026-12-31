@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -147,7 +148,7 @@ export function CreateBotDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle>{t("Create Bot")}</DialogTitle>
           <DialogDescription>
@@ -155,7 +156,8 @@ export function CreateBotDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form id="create-bot-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
+        <DialogBody>
+          <form id="create-bot-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
           {error && (
             <Alert variant="destructive">
               <AlertCircleIcon />
@@ -322,7 +324,8 @@ export function CreateBotDialog({
               </p>
             </CollapsibleContent>
           </Collapsible>
-        </form>
+          </form>
+        </DialogBody>
 
         <DialogFooter>
           <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>

@@ -1,5 +1,14 @@
 "use client"
 
+/**
+ * Dialog conventions:
+ * - Use Dialog for focused forms, compact detail views, and confirmations.
+ * - Use a right-hand Sheet for long details or multi-section editors.
+ * - On mobile (<sm), use full-width Dialog (handled automatically here) or a bottom Sheet.
+ * - Never nest an AlertDialog inside a Sheet (both share z-50 and fight for focus);
+ *   use an inline confirmation section inside the Sheet or close the Sheet first.
+ */
+
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
@@ -7,6 +16,16 @@ import { cn, preventDismissUnlessOverlayClick } from "@/lib/utils"
 import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
+
+export type DialogSize = "sm" | "md" | "lg" | "xl" | "full"
+
+const DIALOG_SIZE_CLASS: Record<DialogSize, string> = {
+  sm: "sm:max-w-sm",
+  md: "sm:max-w-md",
+  lg: "sm:max-w-xl",
+  xl: "sm:max-w-3xl",
+  full: "sm:max-w-[calc(100%-2rem)]",
+}
 
 function Dialog({
   ...props
@@ -51,10 +70,12 @@ function DialogOverlay({
 function DialogContent({
   className,
   children,
+  size = "md",
   showCloseButton = true,
   onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  size?: DialogSize
   showCloseButton?: boolean
 }) {
   return (
@@ -62,13 +83,15 @@ function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
+        data-size={size}
         // Close only on an overlay click with no popover open (see lib/utils.ts). Callers can still append their own logic.
         onInteractOutside={(e) => {
           preventDismissUnlessOverlayClick(e, "dialog-overlay")
           onInteractOutside?.(e)
         }}
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid max-h-[90dvh] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 flex max-h-[92dvh] w-full max-w-[calc(100%-1rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-popover text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          DIALOG_SIZE_CLASS[size],
           className
         )}
         {...props}
@@ -78,11 +101,10 @@ function DialogContent({
           <DialogPrimitive.Close data-slot="dialog-close" asChild>
             <Button
               variant="ghost"
-              className="absolute top-2 right-2"
+              className="absolute top-2.5 right-2.5 z-10"
               size="icon-sm"
             >
-              <XIcon
-              />
+              <XIcon />
               <span className="sr-only">{t("Close")}</span>
             </Button>
           </DialogPrimitive.Close>
@@ -96,7 +118,20 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2", className)}
+      className={cn(
+        "flex shrink-0 flex-col gap-1.5 border-b px-4 py-3.5 pr-11",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-body"
+      className={cn("min-h-0 flex-1 overflow-y-auto px-4 py-4", className)}
       {...props}
     />
   )
@@ -114,7 +149,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "flex shrink-0 flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -163,6 +198,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogBody,
   DialogClose,
   DialogContent,
   DialogDescription,
