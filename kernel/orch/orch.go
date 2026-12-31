@@ -66,6 +66,10 @@ type DenyRule struct {
 // a caller can run with `Config{}` zero value + Brief.
 type Config struct {
 	WorkDir string // host directory for session JSONL, run.jsonl, report.md, open_leads.md, ledger.json
+	// HostSyncLedger optionally writes .orch_ledger.json directly onto the shared
+	// host-mounted workspace dir (sandboxRelPath like "<leaf>/work/.orch_ledger.json"),
+	// avoiding a docker exec + python3 process spawn per hypothesis segment. Returns true if handled.
+	HostSyncLedger func(sandboxRelPath string, data []byte) bool
 
 	// MaxRounds bounds total outer-loop turns (0 = library default 150; negative = unlimited)
 	// the active session). Default 150. Distinct from the model's internal tool
@@ -163,18 +167,21 @@ type Orch struct {
 	scope    ScopePolicy
 	scopeMu  sync.RWMutex
 
-	mu              sync.Mutex
-	verdicts        map[string]Verdict // merged by dedup key
-	seenAutoSecrets map[string]bool
-	hasExpansionRun bool
-	expansionCycle  int
-	activeHypID     string
-	hypTrackMu      sync.RWMutex
-	forksInfo       []forkRecord
-	repliedSeqMu    sync.Mutex
-	lastBotMsgSeq   int64
-	lastCommand     string
-	repeatCount     int
+	mu                sync.Mutex
+	verdicts          map[string]Verdict // merged by dedup key
+	seenAutoSecrets   map[string]bool
+	hasExpansionRun   bool
+	expansionCycle    int
+	deepIdleCycles    int
+	deepLastVKeyCount int
+	deepReopenCounts  map[string]int
+	activeHypID       string
+	hypTrackMu        sync.RWMutex
+	forksInfo         []forkRecord
+	repliedSeqMu      sync.Mutex
+	lastBotMsgSeq     int64
+	lastCommand       string
+	repeatCount       int
 
 	forkMu       sync.Mutex
 	forksSem     chan struct{}
@@ -395,9 +402,8 @@ func (c *Config) defaults() {
 	if c.ExtraPromptTail != "" {
 		c.Persona = c.Persona + "\n\n" + c.ExtraPromptTail
 	}
-	if c.ModelMaxTokens <= 0 {
-		c.ModelMaxTokens = 8192
-	}
+	// ModelMaxTokens <= 0 means "no artificial cap": OpenAI-compatible providers
+	// omit max_tokens so the model uses its native output limit (64k–300k+).
 }
 
 // DefaultPersona is the frozen, complete system prompt of the deep primary
@@ -761,14 +767,13 @@ func (o *Orch) currentScope() ScopePolicy {
 	return o.scope
 }
 
-
 type forkRecord struct {
-	ID int
-	Question string
-	Running bool
-	Summary string
+	ID        int
+	Question  string
+	Running   bool
+	Summary   string
 	StartedAt time.Time
-	EndedAt time.Time
+	EndedAt   time.Time
 }
 
 // LedgerHandle returns the host ledger handle for snapshot reads.

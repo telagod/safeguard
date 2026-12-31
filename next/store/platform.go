@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -317,6 +318,59 @@ func (s *Store) InsertEgressEvent(ctx context.Context, e *EgressEvent) (bool, er
         ON CONFLICT (run_id, ts, host, port, decision, resolved_ip) DO NOTHING`,
 		e.RunID, e.TS, e.Host, e.Port, e.ResolvedIP, e.Protocol, e.Decision, e.Bytes, e.UpstreamID, e.ErrorCode, e.Attempts, e.StatusCode)
 	return tag.RowsAffected() > 0, err
+}
+
+// InsertEgressEventsBatch inserts many egress rows in a single multi-row INSERT
+// with ON CONFLICT DO NOTHING, returning which inputs were newly inserted.
+func (s *Store) InsertEgressEventsBatch(ctx context.Context, rows []*EgressEvent) ([]bool, error) {
+	out := make([]bool, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	// Build VALUES ($1..$12), ... — max 500 rows per query keeps params well under 65535.
+	// Simpler & reliable: use unnest with parallel arrays and RETURNING.
+	var (
+		runIDs, tss, hosts, ips, protos, decisions, upIDs, errCodes []string
+		ports, bytesArr, attempts, statusCodes                      []int64
+	)
+	for _, e := range rows {
+		runIDs = append(runIDs, e.RunID)
+		tss = append(tss, e.TS)
+		hosts = append(hosts, e.Host)
+		ports = append(ports, int64(e.Port))
+		ips = append(ips, e.ResolvedIP)
+		protos = append(protos, e.Protocol)
+		decisions = append(decisions, e.Decision)
+		bytesArr = append(bytesArr, e.Bytes)
+		upIDs = append(upIDs, e.UpstreamID)
+		errCodes = append(errCodes, e.ErrorCode)
+		attempts = append(attempts, int64(e.Attempts))
+		statusCodes = append(statusCodes, int64(e.StatusCode))
+	}
+	qrows, err := s.pool.Query(ctx, `INSERT INTO v2_egress_events
+        (run_id, ts, host, port, resolved_ip, protocol, decision, bytes, upstream_id, error_code, attempts, status_code)
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[], $10::text[], $11::bigint[], $12::bigint[])
+        ON CONFLICT (run_id, ts, host, port, decision, resolved_ip) DO NOTHING
+        RETURNING run_id || '|' || ts || '|' || host || '|' || port || '|' || decision || '|' || resolved_ip`, runIDs, tss, hosts, ports, ips, protos, decisions, bytesArr, upIDs, errCodes, attempts, statusCodes)
+	if err != nil {
+		return nil, err
+	}
+	defer qrows.Close()
+	seen := map[string]bool{}
+	for qrows.Next() {
+		var key string
+		if qrows.Scan(&key) == nil {
+			seen[key] = true
+		}
+	}
+	for i, e := range rows {
+		key := fmt.Sprintf("%s|%s|%s|%d|%s|%s", e.RunID, e.TS, e.Host, e.Port, e.Decision, e.ResolvedIP)
+		if seen[key] {
+			out[i] = true
+			delete(seen, key) // duplicate identical row in same batch: count once
+		}
+	}
+	return out, qrows.Err()
 }
 
 // ListEgressEvents returns egress rows for a run with id > afterID.

@@ -216,3 +216,51 @@ func TransportForProxy(proxyStr string) (*http.Transport, error) {
 	}
 	return tr, nil
 }
+
+var (
+	llmTrMu    sync.Mutex
+	llmTrCache = map[string]*http.Transport{}
+	insecureMu sync.Mutex
+	insecureTr *http.Transport
+)
+
+// CachedTransportForProxy returns a long-lived *http.Transport per proxy URL with
+// keep-alive pooling (MaxIdleConnsPerHost=64, HTTP/2 enabled) so callers never open
+// fresh TCP+CONNECT handshakes per model/tool request.
+func CachedTransportForProxy(proxyStr string) (*http.Transport, error) {
+	if strings.TrimSpace(proxyStr) == "" {
+		return sharedTransport()
+	}
+	llmTrMu.Lock()
+	defer llmTrMu.Unlock()
+	if tr, ok := llmTrCache[proxyStr]; ok {
+		return tr, nil
+	}
+	tr, err := TransportForProxy(proxyStr)
+	if err != nil {
+		return nil, err
+	}
+	tr.MaxIdleConns = 256
+	tr.MaxIdleConnsPerHost = 64
+	tr.ForceAttemptHTTP2 = true
+	llmTrCache[proxyStr] = tr
+	return tr, nil
+}
+
+// SharedInsecureTransport is one process-wide keep-alive pool for scanner HTTP
+// requests (self-signed target certs allowed), always egressing via the proxy sandbox.
+func SharedInsecureTransport() (*http.Transport, error) {
+	insecureMu.Lock()
+	defer insecureMu.Unlock()
+	if insecureTr != nil {
+		return insecureTr, nil
+	}
+	base, err := NewTransport(true)
+	if err != nil {
+		return nil, err
+	}
+	base.MaxIdleConns = 512
+	base.MaxIdleConnsPerHost = 32
+	insecureTr = base
+	return base, nil
+}

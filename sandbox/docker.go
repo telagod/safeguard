@@ -1063,8 +1063,9 @@ func (b *DockerBackend) ensureAssignedTaskLocked(ctx context.Context, tc *taskCo
 				"PidsLimit":      int64(256),
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       b.proxyNanoCPUs(),
-				"NetworkMode":    tc.netID,
-				"Binds":          []string{hostAudit + ":/audit:rw"},
+
+				"LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "5m", "max-file": "2"}}, "NetworkMode": tc.netID,
+				"Binds": []string{hostAudit + ":/audit:rw"},
 			},
 		}
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
@@ -1148,6 +1149,8 @@ func (b *DockerBackend) ensureAssignedTaskLocked(ctx context.Context, tc *taskCo
 				"PidsLimit":      int64(1024),
 				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       b.workerNanoCPUs(),
+
+				"LogConfig": map[string]any{"Type": "json-file", "Config": map[string]string{"max-size": "5m", "max-file": "2"}},
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
 				// the prebuilt stdlib entries stay on the read-only rootfs.
@@ -1355,10 +1358,15 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	// back sooner is the command's exit code: keep the worker.
 	timedOut := exitCode == 124 && time.Since(execStart) >= time.Duration(req.TimeoutMS)*time.Millisecond
 	if timedOut || ctx.Err() != nil {
-		// Process-group timeout cannot kill setsid/double-fork descendants.
-		// Destroy the captured container, including its PID namespace and cgroup.
-		if err := cleanup(ctx); err != nil {
-			return ExecResponse{}, err
+		// Prefer targeted UID process sweep via safeguard-exec-wrap --kill-uid: it kills
+		// setsid/double-fork descendants (all uid-10001 processes) WITHOUT destroying
+		// the container, its bind mounts, or forcing a cold container recreate for
+		// subsequent commands in the run. Fall back to container removal only if the
+		// sweep itself cannot prove all processes died.
+		if kerr := b.killWorkerByProcScan(ic, workerID); kerr != nil {
+			if cerr := cleanup(ctx); cerr != nil {
+				return ExecResponse{}, cerr
+			}
 		}
 	}
 	return ExecResponse{

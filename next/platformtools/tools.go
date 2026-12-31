@@ -7,7 +7,7 @@ package platformtools
 import (
 	"bytes"
 	"context"
-		"errors"
+	"errors"
 	"fmt"
 	"github.com/telagod/safeguard/next/compliance"
 	"io"
@@ -366,15 +366,13 @@ func (s *Service) ExecuteHTTPRequest(ctx context.Context, run *store.Run, method
 		req.Header.Set(k, v)
 	}
 
-	// Execute through the platform egress proxy sandbox (never host IP direct).
-	tr, terr := proxyhttp.NewTransport(true)
+	// Execute through a SHARED keep-alive transport (never clone a fresh pool per request).
+	tr, terr := proxyhttp.SharedInsecureTransport()
 	if terr != nil {
 		return nil, fmt.Errorf("platform egress proxy sandbox unavailable: %w", terr)
 	}
-	tr.MaxIdleConnsPerHost = 4
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   time.Duration(timeoutSec) * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("stopped after 5 redirects")
@@ -382,6 +380,13 @@ func (s *Service) ExecuteHTTPRequest(ctx context.Context, run *store.Run, method
 			return ScopeCheck(run, r.URL.String())
 		},
 	}
+	reqCtx := req.Context()
+	if timeoutSec > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(reqCtx, time.Duration(timeoutSec)*time.Second)
+		defer cancel()
+	}
+	req = req.WithContext(reqCtx)
 	start := time.Now()
 	resp, err := client.Do(req)
 	durMS := time.Since(start).Milliseconds()
@@ -400,9 +405,10 @@ func (s *Service) ExecuteHTTPRequest(ctx context.Context, run *store.Run, method
 		return nil, err
 	}
 	defer resp.Body.Close()
-	// Cap captured body at 256KB to keep DB bounded.
+	// Cap captured body at 256KB to keep DB bounded; drain up to 4KB more to release conn to keep-alive pool.
 	limited := io.LimitReader(resp.Body, 256*1024+1)
 	respBytes, _ := io.ReadAll(limited)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if int64(len(respBytes)) > 256*1024 {
 		respBytes = respBytes[:256*1024]
 		rec.RespBodyTruncated = true

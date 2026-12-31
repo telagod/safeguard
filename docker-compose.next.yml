@@ -9,8 +9,16 @@
 
 name: ${SAFEGUARD_NEXT_COMPOSE_NAME:-safeguard-next}
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres-next:
+    logging: *default-logging
+    mem_limit: 1536m
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -43,6 +51,8 @@ services:
     profiles: ["build-only"]
 
   safeguard-next-runner:
+    logging: *default-logging
+    mem_limit: 768m
     build:
       context: .
       dockerfile: Dockerfile.runner
@@ -60,6 +70,8 @@ services:
       DOCKER_SOCK: /var/run/docker.sock
       SAFEGUARD_RUNNER_TOKEN: ${SAFEGUARD_NEXT_RUNNER_TOKEN:?Set SAFEGUARD_NEXT_RUNNER_TOKEN in next.env}
       SAFEGUARD_WORKER_IMAGE: ${SAFEGUARD_NEXT_WORKER_IMAGE:-safeguard-worker:local}
+      # Per-sandbox memory ceiling (default 1024 MiB; keeps 8GB host safe from OOM vs 22x2GB).
+      SAFEGUARD_WORKER_MEMORY_MB: ${SAFEGUARD_WORKER_MEMORY_MB:-1024}
       # Default per-sandbox CPU ceiling (1 vCPU keeps a 7-core host responsive with
       # steady-state ~8 concurrent sandboxes; override via SAFEGUARD_WORKER_CPUS in next.env).
       SAFEGUARD_WORKER_CPUS: ${SAFEGUARD_WORKER_CPUS:-1.0}
@@ -80,6 +92,8 @@ services:
       retries: 10
 
   safeguard-next:
+    logging: *default-logging
+    mem_limit: 1536m
     build:
       context: .
       dockerfile: Dockerfile.next
@@ -123,6 +137,8 @@ services:
   # by the panel (credential probes, intel lookups, CVE feeds, orch-platform bridge,
   # model calls) is forced through this sandbox and the upstream proxy pool.
   platform-egress:
+    logging: *default-logging
+    mem_limit: 384m
     image: ${SAFEGUARD_NEXT_EGRESS_PROXY_IMAGE:-safeguard-egress-proxy:local}
     build:
       context: .

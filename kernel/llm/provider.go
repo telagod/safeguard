@@ -28,7 +28,7 @@ type ProviderConfig struct {
 	Headers     map[string]string // extra static headers (e.g. OpenRouter HTTP-Referer)
 	HTTPClient  *http.Client
 	IdleTimeout time.Duration // max time between streamed events; default 120s
-	MaxTokens   int           // default max_tokens if Request.MaxTokens is 0
+	MaxTokens   int           // default max_tokens if Request.MaxTokens is 0 (0 = omit field for OpenAI; Anthropic fallback only)
 	Temperature *float64
 	// ReasoningEffort, ThinkingType, ThinkingBudget and MaxTokensField are
 	// request defaults applied when the caller leaves them empty.
@@ -36,6 +36,11 @@ type ProviderConfig struct {
 	ThinkingType    string
 	ThinkingBudget  int
 	MaxTokensField  string
+	// PromptCacheKey is an optional sticky routing / prompt-cache hint for OpenAI-compatible gateways.
+	PromptCacheKey string
+	// SessionHeaderKey/SessionHeaderValue pin a stable per-run session header.
+	SessionHeaderKey   string
+	SessionHeaderValue string
 	// MaxRetries applies transport/5xx/429 retries at the provider level.
 	// Default 0 (caller / retry wrapper owns retry policy).
 	MaxRetries     int
@@ -133,6 +138,7 @@ func parseHTTPError(status int, raw []byte, retryAfter string) *Error {
 		Body:            string(raw),
 		Retryable:       retryable,
 		ContextExceeded: ctxExceeded,
+		RetryAfter:      RetryAfterFromHeader(retryAfter),
 	}
 }
 
@@ -166,4 +172,13 @@ func parseIntHeader(s string) int {
 		n = n*10 + int(r-'0')
 	}
 	return n
+}
+
+// RetryAfterFor returns the server-requested Retry-After delay from err if present (0 = none).
+func RetryAfterFor(err error) time.Duration {
+	var le *Error
+	if errors.As(err, &le) {
+		return le.RetryAfter
+	}
+	return 0
 }

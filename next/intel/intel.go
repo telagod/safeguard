@@ -79,10 +79,99 @@ func (s *Service) httpClient(proxy string, timeout time.Duration) (*http.Client,
 	return s.guard.HTTPClient(timeout), nil
 }
 
+var intelTTLCache = struct {
+	mu     sync.Mutex
+	items  map[string]intelCacheEntry
+	flight map[string]chan struct{}
+}{items: map[string]intelCacheEntry{}, flight: map[string]chan struct{}{}}
+
+type intelCacheEntry struct {
+	res []Result
+	exp time.Time
+}
+
+func intelCached(key string, ttl time.Duration, fn func() ([]Result, error)) ([]Result, error) {
+	now := time.Now()
+	intelTTLCache.mu.Lock()
+	if e, ok := intelTTLCache.items[key]; ok && now.Before(e.exp) {
+		out := append([]Result(nil), e.res...)
+		intelTTLCache.mu.Unlock()
+		return out, nil
+	}
+	if ch, running := intelTTLCache.flight[key]; running {
+		intelTTLCache.mu.Unlock()
+		<-ch
+		intelTTLCache.mu.Lock()
+		if e, ok := intelTTLCache.items[key]; ok && time.Now().Before(e.exp) {
+			out := append([]Result(nil), e.res...)
+			intelTTLCache.mu.Unlock()
+			return out, nil
+		}
+		// Previous flight failed: run once ourselves without infinite recursion.
+		intelTTLCache.flight[key] = make(chan struct{})
+		fch := intelTTLCache.flight[key]
+		intelTTLCache.mu.Unlock()
+		res, err := fn()
+		intelTTLCache.mu.Lock()
+		if err == nil && len(res) > 0 {
+			intelTTLCache.items[key] = intelCacheEntry{res: res, exp: time.Now().Add(ttl)}
+		}
+		close(fch)
+		delete(intelTTLCache.flight, key)
+		intelTTLCache.mu.Unlock()
+		return res, err
+	}
+	ch := make(chan struct{})
+	intelTTLCache.flight[key] = ch
+	intelTTLCache.mu.Unlock()
+
+	res, err := fn()
+	intelTTLCache.mu.Lock()
+	if err == nil && len(res) > 0 {
+		// Opportunistic cap to keep memory bounded.
+		if len(intelTTLCache.items) > 2048 {
+			for k, v := range intelTTLCache.items {
+				if time.Now().After(v.exp) {
+					delete(intelTTLCache.items, k)
+				}
+			}
+		}
+		intelTTLCache.items[key] = intelCacheEntry{res: res, exp: now.Add(ttl)}
+	}
+	close(ch)
+	delete(intelTTLCache.flight, key)
+	intelTTLCache.mu.Unlock()
+	return res, err
+}
+
+func (s *Service) WebSearch(ctx context.Context, query string, limit int) ([]Result, error) {
+	return intelCached(fmt.Sprintf("web|%s|%d", strings.ToLower(strings.TrimSpace(query)), limit), 15*time.Minute, func() ([]Result, error) {
+		return s.webSearchUncached(ctx, query, limit)
+	})
+}
+
+func (s *Service) ShodanSearch(ctx context.Context, query string, page int) ([]Result, error) {
+	return intelCached(fmt.Sprintf("shsearch|%s|%d", strings.ToLower(strings.TrimSpace(query)), page), 15*time.Minute, func() ([]Result, error) {
+		return s.shodanSearchUncached(ctx, query, page)
+	})
+}
+
+func (s *Service) ShodanHost(ctx context.Context, ip string) ([]Result, error) {
+	return intelCached("shhost|"+strings.TrimSpace(ip), 15*time.Minute, func() ([]Result, error) {
+		return s.shodanHostUncached(ctx, ip)
+	})
+}
+
+func (s *Service) FofaSearch(ctx context.Context, query string, size int) ([]Result, error) {
+	return intelCached(fmt.Sprintf("fofa|%s|%d", strings.TrimSpace(query), size), 15*time.Minute, func() ([]Result, error) {
+		return s.fofaSearchUncached(ctx, query, size)
+	})
+}
+
 // --- Web search ---
 
 // WebSearch runs a web search with the configured provider.
-func (s *Service) WebSearch(ctx context.Context, query string, limit int) ([]Result, error) {
+func (s *Service) webSearchUncached(ctx context.Context, query string, limit int) ([]Result, error) {
 	cfg := s.current().Intel.WebSearch
 	if !cfg.Enabled {
 		return nil, errors.New("web search is disabled in settings")
@@ -180,7 +269,7 @@ func (s *Service) getJSON(ctx context.Context, client *http.Client, u string, ou
 }
 
 // ShodanSearch searches Shodan hosts.
-func (s *Service) ShodanSearch(ctx context.Context, query string, page int) ([]Result, error) {
+func (s *Service) shodanSearchUncached(ctx context.Context, query string, page int) ([]Result, error) {
 	cfg := s.current().Intel.Shodan
 	if !cfg.Enabled {
 		return nil, errors.New("shodan is disabled in settings")
@@ -235,7 +324,7 @@ func (s *Service) ShodanSearch(ctx context.Context, query string, page int) ([]R
 }
 
 // ShodanHost fetches one host's details.
-func (s *Service) ShodanHost(ctx context.Context, ip string) ([]Result, error) {
+func (s *Service) shodanHostUncached(ctx context.Context, ip string) ([]Result, error) {
 	cfg := s.current().Intel.Shodan
 	if !cfg.Enabled {
 		return nil, errors.New("shodan is disabled in settings")
@@ -313,7 +402,7 @@ func (s *Service) ShodanInfo(ctx context.Context) (string, error) {
 var FofaEndpoint = "https://fofa.info"
 
 // FofaSearch runs a FOFA query.
-func (s *Service) FofaSearch(ctx context.Context, query string, size int) ([]Result, error) {
+func (s *Service) fofaSearchUncached(ctx context.Context, query string, size int) ([]Result, error) {
 	cfg := s.current().Intel.Fofa
 	if !cfg.Enabled {
 		return nil, errors.New("fofa is disabled in settings")

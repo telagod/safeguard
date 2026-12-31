@@ -8,6 +8,7 @@ import (
 	"iter"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Role identifies the author of a message on the wire.
@@ -137,6 +138,8 @@ type Request struct {
 	// MaxTokensField selects the OpenAI field that carries the output cap:
 	// "" or "max_tokens" (default) vs "max_completion_tokens".
 	MaxTokensField string `json:"max_tokens_field,omitempty"`
+	// PromptCacheKey overrides gateway prompt_cache_key when non-empty.
+	PromptCacheKey string `json:"-"`
 }
 
 // StreamEventKind classifies streamed model events.
@@ -185,7 +188,9 @@ type Error struct {
 	Body            string
 	Retryable       bool
 	ContextExceeded bool
-	Err             error
+	// RetryAfter is the server-requested cooldown from Retry-After header (0 = none).
+	RetryAfter time.Duration
+	Err        error
 }
 
 func (e *Error) Error() string {

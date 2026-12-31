@@ -80,7 +80,7 @@ func LoadOrCreateLedger(workDir string) (*Ledger, error) {
 }
 
 func (l *Ledger) saveLocked() error {
-	b, err := json.MarshalIndent(l.data, "", "  ")
+	b, err := json.Marshal(l.data)
 	if err != nil {
 		return err
 	}
@@ -110,11 +110,16 @@ func (l *Ledger) AddHypothesis(title, target, kind, location, note string) (*Hyp
 	dk := hypDedupKey(target, kind, location)
 	for _, h := range l.data.Hypotheses {
 		if hypDedupKey(h.Target, h.Kind, h.Location) == dk {
-			if strings.TrimSpace(note) != "" && len(h.BestSignal) < 800 {
-				h.BestSignal = strings.TrimSpace(h.BestSignal + " | " + note)
+			changed := false
+			nt := strings.TrimSpace(note)
+			if nt != "" && len(h.BestSignal) < 800 && !strings.Contains(h.BestSignal, nt) {
+				h.BestSignal = strings.TrimSpace(h.BestSignal + " | " + nt)
+				changed = true
 			}
-			h.UpdatedAt = time.Now().UTC()
-			_ = l.saveLocked()
+			if changed {
+				h.UpdatedAt = time.Now().UTC()
+				_ = l.saveLocked()
+			}
 			return h, false
 		}
 	}

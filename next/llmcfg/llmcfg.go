@@ -11,6 +11,7 @@ import (
 	"iter"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -90,7 +91,7 @@ func HTTPClientFor(g *netguard.Guard, c *models.Config) (*http.Client, error) {
 	// Route model traffic through the platform egress proxy sandbox by default
 	// so model providers never see the host's direct IP.
 	if eff := proxyhttp.ProxyFor(""); eff != "" {
-		if tr, terr := proxyhttp.TransportForProxy(eff); terr == nil {
+		if tr, terr := proxyhttp.CachedTransportForProxy(eff); terr == nil {
 			return &http.Client{Timeout: 0, Transport: tr}, nil
 		}
 	}
@@ -117,10 +118,11 @@ func BuildProvider(g *netguard.Guard, c *models.Config) (llm.Provider, error) {
 	switch c.SessionHeaderMode {
 	case "custom":
 		if c.SessionHeaderKey != "" {
-			headers[c.SessionHeaderKey] = "safeguard-" + fmt.Sprint(time.Now().UnixNano())
+			// Stable value per profile (NOT UnixNano per call) so gateway sticky session / prompt cache holds.
+			headers[c.SessionHeaderKey] = "safeguard-profile-" + strconv.FormatInt(c.ID, 10)
 		}
 	case "auto":
-		// No verified endpoint list in next; automatic behaves like off.
+		headers["X-Session-Id"] = "safeguard-profile-" + strconv.FormatInt(c.ID, 10)
 	}
 	pc := llm.ProviderConfig{
 		Format:          llm.Format(models.WireFormat(c.Format)),
@@ -135,6 +137,9 @@ func BuildProvider(g *netguard.Guard, c *models.Config) (llm.Provider, error) {
 		ReasoningEffort: c.ReasoningEffort,
 		ThinkingType:    c.ThinkingType,
 		MaxTokensField:  c.MaxTokensField,
+	}
+	if c.PromptCacheKey == "session" || c.PromptCacheKey == "auto" {
+		pc.PromptCacheKey = "safeguard-sess-" + strconv.FormatInt(c.ID, 10)
 	}
 	if pc.Format == llm.FormatAnthropic && pc.MaxTokensField != "" {
 		pc.MaxTokensField = ""
@@ -161,7 +166,9 @@ func BuildRecorded(g *netguard.Guard, c *models.Config, sink usage.Sink) (llm.Pr
 
 // retryConfig maps the profile's connect retry rule to llm.RetryConfig.
 func retryConfig(c *models.Config) llm.RetryConfig {
-	rc := llm.RetryPolicy()
+	// Single-owner retry policy: llmpool failover + orch outer backoff handle chain recovery.
+	// Keep inner retries tiny (1) to avoid 5x*16x = 80x full-context request storms on 429/5xx.
+	rc := llm.RetryConfig{MaxRetries: 1, BaseBackoff: 800 * time.Millisecond, MaxBackoff: 15 * time.Second}
 	if c != nil && c.Retry.Connect.Attempts != 0 {
 		if c.Retry.Connect.Attempts < 0 {
 			rc.MaxRetries = 0
@@ -379,14 +386,44 @@ func (p *chainProvider) appendPool(picked []*models.Config, all []*models.Config
 	}
 }
 
-func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[llm.StreamEvent, error] {
+type cachedChainEntry struct {
+	key     string
+	members []*llmpool.Member
+	pool    llm.Provider
+}
+
+var chainProvCache sync.Map // *chainProvider -> *cachedChainEntry
+
+func (p *chainProvider) resolveCached(ctx context.Context) (llm.Provider, error) {
 	members, err := p.resolveMembers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Key by member IDs + model + updated config signature so edits invalidate promptly;
+	// TTL cap 15s ensures breaker/proxy settings changes still refresh.
+	var sig strings.Builder
+	for _, m := range members {
+		fmt.Fprintf(&sig, "%d:%s:%d|", m.ID, m.Model, m.Priority)
+	}
+	key := sig.String() + fmt.Sprint(time.Now().Unix()/15)
+	if v, ok := chainProvCache.Load(p); ok {
+		e := v.(*cachedChainEntry)
+		if e.key == key {
+			return e.pool, nil
+		}
+	}
+	pool := llmpool.New(members, p.health, p.globalRules)
+	chainProvCache.Store(p, &cachedChainEntry{key: key, members: members, pool: pool})
+	return pool, nil
+}
+
+func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[llm.StreamEvent, error] {
+	pool, err := p.resolveCached(ctx)
 	if err != nil {
 		return func(yield func(llm.StreamEvent, error) bool) {
 			yield(llm.StreamEvent{}, err)
 		}
 	}
-	pool := llmpool.New(members, p.health, p.globalRules)
 	return pool.Stream(ctx, req)
 }
 

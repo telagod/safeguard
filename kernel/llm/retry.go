@@ -101,6 +101,12 @@ func (r *retryProvider) Stream(ctx context.Context, req Request) iter.Seq2[Strea
 				return
 			}
 			backoff := r.backoff(attempt)
+			if ra := RetryAfterFor(lastErr); ra > backoff {
+				backoff = ra
+			}
+			if backoff > 2*time.Minute {
+				backoff = 2 * time.Minute
+			}
 			if r.cfg.MaxElapsed > 0 && time.Since(start)+backoff > r.cfg.MaxElapsed {
 				yield(StreamEvent{}, lastErr)
 				return

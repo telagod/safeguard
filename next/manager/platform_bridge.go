@@ -45,95 +45,79 @@ func (m *Manager) runPlatformBroker(ctx context.Context, r *store.Run, workDir s
 	_ = os.MkdirAll(resDir, 0o1777)
 	_ = os.Chmod(reqDir, 0o1777)
 	_ = os.Chmod(resDir, 0o1777)
-	// Keep broker alive for the whole run (no 30-min cap like OSINT quota) until run ctx ends.
-	t := time.NewTicker(250 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+	// Keep broker alive for the whole run; inotify-driven, bounded 16-way concurrency
+	// so one 100s hanging HTTP request never stalls other bridge ops.
+	watchBridgeDir(ctx, reqDir, resDir, 16, func(name string) {
+		reqPath := filepath.Join(reqDir, name)
+		raw, rerr := os.ReadFile(reqPath)
+		if rerr != nil {
 			return
-		case <-t.C:
 		}
-		entries, err := os.ReadDir(reqDir)
-		if err != nil {
-			continue
+		_ = os.Remove(reqPath) // claim (loser of race fails ReadFile next tick)
+		var req bridgeRequest
+		_ = json.Unmarshal(raw, &req)
+		id := strings.TrimSuffix(name, ".json")
+		if !isSafeBridgeID(id) {
+			return
 		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-				continue
-			}
-			reqPath := filepath.Join(reqDir, e.Name())
-			raw, rerr := os.ReadFile(reqPath)
-			if rerr != nil {
-				continue
-			}
-			_ = os.Remove(reqPath)
-			var req bridgeRequest
-			_ = json.Unmarshal(raw, &req)
-			// Never trust JSON id for file paths: use the claimed filename stem only and validate hex/alnum.
-			id := strings.TrimSuffix(e.Name(), ".json")
-			if !isSafeBridgeID(id) {
-				continue
-			}
-			resp := map[string]any{"id": id, "ok": false}
-			cctx, cancel := context.WithTimeout(ctx, 100*time.Second)
-			switch req.Op {
-			case "http":
-				rec, xerr := b.ExecuteHTTPRequest(cctx, r, req.Method, req.URL, req.Body, req.Headers, req.Timeout)
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["result"] = map[string]any{
-						"status": rec.StatusCode, "headers": rec.RespHeaders,
-						"body": rec.RespBody, "duration_ms": rec.DurationMS, "record_id": rec.ID,
-					}
+		resp := map[string]any{"id": id, "ok": false}
+		cctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+		defer cancel()
+		switch req.Op {
+		case "http":
+			rec, xerr := b.ExecuteHTTPRequest(cctx, r, req.Method, req.URL, req.Body, req.Headers, req.Timeout)
+			if xerr != nil {
+				resp["error"] = xerr.Error()
+			} else {
+				resp["ok"] = true
+				resp["result"] = map[string]any{
+					"status": rec.StatusCode, "headers": rec.RespHeaders,
+					"body": rec.RespBody, "duration_ms": rec.DurationMS, "record_id": rec.ID,
 				}
-			case "record_assets":
-				assets, xerr := b.RecordAssets(cctx, req.Assets, r.ID, "sandbox_agent")
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["result"] = map[string]any{"saved": len(assets), "items": assets}
-				}
-			case "list_assets":
-				items, total, xerr := m.store.QueryAssets(cctx, store.AssetFilter{Type: req.Type, Q: req.Q, Limit: req.Limit})
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["result"] = map[string]any{"total": total, "items": items}
-				}
-			case "traffic_search":
-				items, xerr := b.TrafficSearch(cctx, req.Q, req.Host, req.Method, req.Status, req.Limit)
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["result"] = map[string]any{"count": len(items), "items": items}
-				}
-			case "traffic_get":
-				rec, xerr := b.TrafficGet(cctx, req.IDNum)
-				if xerr != nil {
-					resp["error"] = xerr.Error()
-				} else {
-					resp["ok"] = true
-					resp["result"] = rec
-				}
-			default:
-				resp["error"] = "unknown op " + req.Op
 			}
-			cancel()
-			out, _ := json.Marshal(resp)
-			tmp := filepath.Join(resDir, id+".json.tmp")
-			_ = os.MkdirAll(resDir, 0o1777)
-			if err := os.WriteFile(tmp, out, 0o666); err == nil {
-				_ = os.Chmod(tmp, 0o666)
-				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+		case "record_assets":
+			assets, xerr := b.RecordAssets(cctx, req.Assets, r.ID, "sandbox_agent")
+			if xerr != nil {
+				resp["error"] = xerr.Error()
+			} else {
+				resp["ok"] = true
+				resp["result"] = map[string]any{"saved": len(assets), "items": assets}
 			}
+		case "list_assets":
+			items, total, xerr := m.store.QueryAssets(cctx, store.AssetFilter{Type: req.Type, Q: req.Q, Limit: req.Limit})
+			if xerr != nil {
+				resp["error"] = xerr.Error()
+			} else {
+				resp["ok"] = true
+				resp["result"] = map[string]any{"total": total, "items": items}
+			}
+		case "traffic_search":
+			items, xerr := b.TrafficSearch(cctx, req.Q, req.Host, req.Method, req.Status, req.Limit)
+			if xerr != nil {
+				resp["error"] = xerr.Error()
+			} else {
+				resp["ok"] = true
+				resp["result"] = map[string]any{"count": len(items), "items": items}
+			}
+		case "traffic_get":
+			rec, xerr := b.TrafficGet(cctx, req.IDNum)
+			if xerr != nil {
+				resp["error"] = xerr.Error()
+			} else {
+				resp["ok"] = true
+				resp["result"] = rec
+			}
+		default:
+			resp["error"] = "unknown op " + req.Op
 		}
-	}
+		out, _ := json.Marshal(resp)
+		tmp := filepath.Join(resDir, id+".json.tmp")
+		_ = os.MkdirAll(resDir, 0o1777)
+		if err := os.WriteFile(tmp, out, 0o666); err == nil {
+			_ = os.Chmod(tmp, 0o666)
+			_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+		}
+	})
 }
 
 const platformPromptTail = `Platform bridge tools available in sandbox (run via bash, PREFER ./.orch-bin/orch-platform http over bare curl so every request is recorded into the Traffic ledger and visible to Bots):
@@ -161,14 +145,22 @@ def call(payload, timeout=110):
     os.rename(tmp, os.path.join(REQ, rid + '.json'))
     out = os.path.join(RES, rid + '.json')
     deadline = time.time() + timeout
+    wait = 0.015
     while time.time() < deadline:
         if os.path.exists(out):
             try:
                 with open(out) as f:
-                    return json.load(f)
+                    data = json.load(f)
+                try:
+                    os.remove(out)
+                except Exception:
+                    pass
+                return data
             except Exception:
-                time.sleep(0.1)
-        time.sleep(0.2)
+                pass
+        time.sleep(wait)
+        if wait < 0.12:
+            wait = min(0.12, wait * 1.4)
     return {'ok': False, 'error': 'host bridge timeout'}
 
 def main():

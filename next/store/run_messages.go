@@ -125,3 +125,31 @@ func scanRunMessages(rows interface{ Next() bool; Scan(...any) error; Close(); E
 	}
 	return out, rows.Err()
 }
+
+// ListPendingBotToRunMulti fetches pending bot->run messages for all given active runIDs
+// in ONE query (eliminating N per-run SELECT polls every 2s).
+func (s *Store) ListPendingBotToRunMulti(ctx context.Context, runIDs []string, perRunLimit int) (map[string][]*RunMessage, error) {
+	out := map[string][]*RunMessage{}
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	if perRunLimit <= 0 {
+		perRunLimit = 20
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, run_id, direction, kind, body, meta, bot_id, status, created_at, delivered_at FROM (
+		SELECT *, row_number() OVER (PARTITION BY run_id ORDER BY id ASC) AS rn
+		FROM v2_run_messages WHERE run_id = ANY($1) AND direction='bot_to_run' AND status='pending'
+	) sub WHERE rn <= $2 ORDER BY run_id, id ASC`, runIDs, perRunLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all, err := scanRunMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range all {
+		out[m.RunID] = append(out[m.RunID], m)
+	}
+	return out, nil
+}

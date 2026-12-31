@@ -1,13 +1,13 @@
 package manager
 
 import (
-	"fmt"
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -400,7 +400,6 @@ func (m *Manager) WriteRunExportZip(ctx context.Context, runID string, w io.Writ
 	}
 	return zw.Close()
 }
-
 
 // ReadRunFileRawBytes reads binary/raw file bytes from the run workspace for download (up to 512MB).
 func (m *Manager) ReadRunFileRawBytes(runID, rel string) ([]byte, int64, error) {

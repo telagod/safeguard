@@ -398,7 +398,13 @@ func (p *chainProvider) Stream(ctx context.Context, req llm.Request) iter.Seq2[l
 		if lastErr == nil {
 			lastErr = ErrExhausted
 		}
-		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
+		var wrapped error = fmt.Errorf("%w: %w", ErrExhausted, lastErr)
+		// If the whole pool failed solely because context is exceeded (all members rejected with context-length),
+		// wrap ErrContextExceeded too so outer compaction/compaction logic can trigger instead of blind retries.
+		if llm.IsContextExceeded(lastErr) {
+			wrapped = &poolExhaustedContextErr{err: wrapped}
+		}
+		yield(llm.StreamEvent{}, wrapped)
 	}
 }
 
@@ -587,3 +593,8 @@ func RestoreFromStore(r *Registry, rows []store.LLMHealth) {
 		r.Restore(h.ProfileID, State{Fails: h.Fails, Trips: h.Trips, OpenUntil: h.OpenUntil, LastError: h.LastError, LastAt: h.LastAt})
 	}
 }
+
+type poolExhaustedContextErr struct{ err error }
+
+func (e *poolExhaustedContextErr) Error() string { return e.err.Error() }
+func (e *poolExhaustedContextErr) Unwrap() error { return e.err }

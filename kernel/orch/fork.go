@@ -80,7 +80,7 @@ func (o *Orch) SpawnFork(question string) bool {
 		summary := o.runFork(forkCtx, id, question)
 		_, _ = o.journal.Append(JForkEnd, map[string]any{"fork": id, "summary": summary})
 		o.recordForkEnd(id, summary)
-	o.emitData("fork_end", 0, summary, map[string]any{"fork_id": id, "summary": summary})
+		o.emitData("fork_end", 0, summary, map[string]any{"fork_id": id, "summary": summary})
 		select {
 		case o.forkNotes <- fmt.Sprintf("[侦察支线 #%d 结果汇总]（问题：%s）\n%s", id, clipRunesStr(question, 120), summary):
 		default:
@@ -204,7 +204,6 @@ func (o *Orch) MaybeSpawnScoutForTargets(subdomains []string) int {
 	}
 	return spawned
 }
-
 
 func (o *Orch) recordForkStart(id int, question string) {
 	o.forkMu.Lock()

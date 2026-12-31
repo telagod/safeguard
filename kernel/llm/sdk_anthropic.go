@@ -148,7 +148,9 @@ func (p *anthropicProvider) buildParams(req Request) (anthropic.MessageNewParams
 		maxTokens = p.cfg.MaxTokens
 	}
 	if maxTokens == 0 {
-		maxTokens = 8192
+		// Anthropic Messages API requires max_tokens to be present (unlike OpenAI).
+		// Use 16384 only when user left it unset to avoid truncating long tool outputs.
+		maxTokens = 64000
 	}
 	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(req.Model),
@@ -156,7 +158,7 @@ func (p *anthropicProvider) buildParams(req Request) (anthropic.MessageNewParams
 	}
 	sys := req.System
 	if strings.TrimSpace(sys) != "" {
-		params.System = []anthropic.TextBlockParam{{Text: sys}}
+		params.System = []anthropic.TextBlockParam{{Text: sys, CacheControl: anthropic.NewCacheControlEphemeralParam()}}
 	}
 	msgs, err := toAnthropicMessages(req.Messages)
 	if err != nil {
@@ -220,6 +222,20 @@ func (p *anthropicProvider) buildParams(req Request) (anthropic.MessageNewParams
 	effort := req.ReasoningEffort
 	if effort == "" {
 		effort = p.cfg.ReasoningEffort
+	}
+	// Prompt-cache breakpoints (Anthropic allows max 4): tools tail + final message tail.
+	if len(params.Tools) > 0 {
+		if cc := params.Tools[len(params.Tools)-1].GetCacheControl(); cc != nil {
+			*cc = anthropic.NewCacheControlEphemeralParam()
+		}
+	}
+	if len(params.Messages) > 0 {
+		blocks := params.Messages[len(params.Messages)-1].Content
+		if len(blocks) > 0 {
+			if cc := blocks[len(blocks)-1].GetCacheControl(); cc != nil {
+				*cc = anthropic.NewCacheControlEphemeralParam()
+			}
+		}
 	}
 	if effort != "" {
 		params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(effort)}
@@ -300,24 +316,24 @@ func parseToolArguments(s string) any {
 }
 
 type anthropicAccumulator struct {
-	text      strings.Builder
-	blocks    []indexedBlock
-	stop      string
-	usage     Usage
-	sawStop   bool
-	thinking  map[int]*thinkingBuf
-	tools     map[int]*openaiToolCall
-	blockOrd  []int
+	text     strings.Builder
+	blocks   []indexedBlock
+	stop     string
+	usage    Usage
+	sawStop  bool
+	thinking map[int]*thinkingBuf
+	tools    map[int]*openaiToolCall
+	blockOrd []int
 }
 
 type indexedBlock struct {
-	idx    int
-	kind   BlockKind
-	text   string
-	sig    string
-	id     string
-	name   string
-	args   strings.Builder
+	idx  int
+	kind BlockKind
+	text string
+	sig  string
+	id   string
+	name string
+	args strings.Builder
 }
 
 type thinkingBuf struct {

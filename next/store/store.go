@@ -396,6 +396,7 @@ func (s *Store) Migrate(ctx context.Context) error {
             PRIMARY KEY (run_id, seq)
         )`,
 		`CREATE INDEX IF NOT EXISTS v2_events_run_idx ON v2_events(run_id, seq)`,
+		`CREATE INDEX IF NOT EXISTS v2_events_created_idx ON v2_events(created_at)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_created_idx ON v2_runs(created_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_status_idx ON v2_runs(status)`,
 		`CREATE INDEX IF NOT EXISTS v2_runs_active_status_idx ON v2_runs(status, created_at) WHERE status IN ('queued','running','interrupted')`,

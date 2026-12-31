@@ -137,6 +137,13 @@ func (o *Orch) syncLedgerToSandbox(ctx context.Context, sandboxWorkdir string) {
 	if err != nil {
 		return
 	}
+	// Prefer direct host write onto shared bind mount (saves docker exec + python3 spawn per segment).
+	if o.cfg.HostSyncLedger != nil {
+		rel := path.Join(o.backend.RunDir(), "work", ".orch_ledger.json")
+		if o.cfg.HostSyncLedger(rel, b) {
+			return
+		}
+	}
 	env := map[string]string{}
 	b64 := base64.StdEncoding.EncodeToString(b)
 	const chunk = 4096

@@ -129,6 +129,13 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 					break
 				}
 				o.expansionCycle++
+				if bo := o.deepCycleBackoff(ctx); bo > 0 {
+					o.emitData("deep_cycle", res.Rounds, fmt.Sprintf("深度循环无新战果退避休眠 %s（已连续 %d 个周期无新增战果；任务保持无限运行，休眠后自动复查新线索）", bo.Round(time.Minute), o.deepIdleCycles), map[string]any{"backoff_sec": int(bo.Seconds())})
+					if o.sleepCtx(ctx, bo) {
+						stopReason = o.stopReasonForCtx(ctx)
+						break
+					}
+				}
 				o.reopenExhaustedForDeepCycle()
 				o.runDeepExpansionCycle(ctx, sandboxWorkdir, &res, o.expansionCycle)
 				hyp = o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
@@ -345,12 +352,15 @@ func (o *Orch) runInitPass(ctx context.Context, workdir string, res *primaryResu
 			if errors.Is(stats.Err, context.Canceled) {
 				return
 			}
-			if modelRetries < 12 && isRecoverableModelError(stats.Err) {
+			if modelRetries < 4 && isRecoverableModelError(stats.Err) {
 				modelRetries++
-				if o.sleepCtx(ctx, modelRetryBackoff(modelRetries)) {
+				bo := modelRetryBackoff(modelRetries)
+				if ra := llm.RetryAfterFor(stats.Err); ra > bo {
+					bo = ra
+				}
+				if o.sleepCtx(ctx, bo) {
 					return
 				}
-				prompt = "网络刚短暂中断，请继续测绘并用 HYPOTHESIS: 记录发现的攻击面。"
 				continue
 			}
 			return
@@ -457,6 +467,7 @@ func (o *Orch) runAttackSegment(
 	}()
 
 	prompt := o.hypothesisPrompt(hyp, attemptNo)
+	emptyRetry := false
 	if notes := o.drainForkNotes(""); notes != "" {
 		prompt += "\n\n【宿主侦察支线结果汇总】\n" + notes
 	}
@@ -477,6 +488,10 @@ func (o *Orch) runAttackSegment(
 		}
 
 		roundPrompt := prompt
+		if emptyRetry {
+			roundPrompt = "" // retry in place WITHOUT appending duplicate user message to session
+		}
+		emptyRetry = false
 
 		stats := runOnePrompt(segCtx, ag, roundPrompt)
 		*globalCompactions = int(localCompactions.Load())
@@ -538,19 +553,18 @@ func (o *Orch) runAttackSegment(
 			}
 			if llm.IsContextExceeded(stats.Err) {
 				out.Kind = "context_budget"
-			} else if modelRetries < 16 && isRecoverableModelError(stats.Err) {
+			} else if modelRetries < 6 && isRecoverableModelError(stats.Err) {
 				modelRetries++
-				if strings.TrimSpace(stats.Text) != "" {
-					_, _ = sess.AppendUserMessage(llm.NewTextMessage(llm.RoleUser,
-						"[系统记录] 你上一条回复传输中断，中断前内容为：\n"+clipRunesStr(stats.Text, 2000)), rn)
-				}
 				bo := modelRetryBackoff(modelRetries)
-				o.emit("verify", rn, fmt.Sprintf("模型连接异常，%s 后重试（%d/16）", bo.Round(time.Second), modelRetries))
+				if ra := llm.RetryAfterFor(stats.Err); ra > bo {
+					bo = ra
+				}
+				emptyRetry = true // ag.Prompt("") does NOT append a new user message; re-runs existing context cleanly
+				o.emit("verify", rn, fmt.Sprintf("模型连接异常，%s 后重试（%d/6）", bo.Round(time.Second), modelRetries))
 				if o.sleepCtx(ctx, bo) {
 					out.Kind = "cancelled"
 					return out
 				}
-				prompt = "网络刚短暂中断，请直接根据已执行的工具结果继续下一步，不要重复已成功的扫描。"
 				continue
 			} else {
 				out.Kind = "error"
@@ -659,7 +673,7 @@ func (o *Orch) modelMaxTokens() int {
 	if o.cfg.ModelMaxTokens > 0 {
 		return o.cfg.ModelMaxTokens
 	}
-	return 8192
+	return 0 // 0 = omit max_tokens (do not cap model below its native 64k+ output budget)
 }
 
 func (o *Orch) addUsage(u llm.Usage) {
@@ -1434,17 +1448,62 @@ func countAssistantUsageEvents(sess *session.Session, afterSeq int64) int {
 
 // reopenExhaustedForDeepCycle reopens previously exhausted (NOT refuted) hypotheses with a small
 // priority bump in early cycles so deep chains are revisited with new knowledge.
+// reopenExhaustedForDeepCycle reopens exhausted (NOT refuted) hypotheses WITHOUT wiping
+// their negative priority scores and WITHOUT endlessly resurrecting the same dead hypothesis:
+// each hypothesis is reopened at most 2 times across the lifetime of the run.
 func (o *Orch) reopenExhaustedForDeepCycle() {
+	if o.deepReopenCounts == nil {
+		o.deepReopenCounts = map[string]int{}
+	}
 	hyps, _ := o.ledger.Snapshot()
 	for _, h := range hyps {
-		if h.Status == HypExhausted {
-			o.ledger.Mutate(h.ID, func(m *Hypothesis) {
-				m.Status = HypOpen
-				if m.PriorityScore < 0 {
-					m.PriorityScore = 0
-				}
-			})
+		if h.Status != HypExhausted {
+			continue
 		}
+		if o.deepReopenCounts[h.ID] >= 2 {
+			continue // stop recycling confirmed-dead hypotheses forever
+		}
+		o.deepReopenCounts[h.ID]++
+		o.ledger.Mutate(h.ID, func(m *Hypothesis) {
+			m.Status = HypOpen
+			// Keep m.PriorityScore negative so genuinely dead low-priority leads are NOT promoted to 0.
+		})
+	}
+}
+
+// totalVerifiedKeyCount counts distinct verified loot/keys across all hypotheses.
+func (o *Orch) totalVerifiedKeyCount() int {
+	hyps, _ := o.ledger.Snapshot()
+	seen := map[string]bool{}
+	for _, h := range hyps {
+		for _, k := range h.VerifiedKeys {
+			if k != "" {
+				seen[k] = true
+			}
+		}
+	}
+	return len(seen)
+}
+
+// deepCycleBackoff tracks zero-progress deep cycles and returns a backoff duration.
+// Also flushes pending bot-to-run messages right before sleeping so operator guidance is read.
+func (o *Orch) deepCycleBackoff(ctx context.Context) time.Duration {
+	cur := o.totalVerifiedKeyCount()
+	if cur > o.deepLastVKeyCount {
+		o.deepLastVKeyCount = cur
+		o.deepIdleCycles = 0
+		return 0
+	}
+	o.deepIdleCycles++
+	switch {
+	case o.deepIdleCycles >= 6:
+		return 60 * time.Minute
+	case o.deepIdleCycles >= 4:
+		return 30 * time.Minute
+	case o.deepIdleCycles >= 2:
+		return 15 * time.Minute
+	default:
+		return 0
 	}
 }
 

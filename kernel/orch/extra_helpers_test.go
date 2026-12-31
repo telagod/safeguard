@@ -25,9 +25,9 @@ func TestExtraHelpersDeployedIntoSandbox(t *testing.T) {
 		}},
 		Model: "m", Backend: backend, DisableForks: true,
 		ExtraHelpers: map[string]string{
-			"orch-intel":   "#!/bin/sh\necho EXTRA_INTEL_OK\n",
-			"../evil":      "bad",
-			"orch-cve":     "#!/bin/sh\necho EXTRA_CVE_OK\n",
+			"orch-intel": "#!/bin/sh\necho EXTRA_INTEL_OK\n",
+			"../evil":    "bad",
+			"orch-cve":   "#!/bin/sh\necho EXTRA_CVE_OK\n",
 		},
 	}, Brief{Target: "http://127.0.0.1", AllowPublicEgress: &ap})
 	if err != nil {

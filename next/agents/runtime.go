@@ -697,7 +697,7 @@ func (rt *BotRuntime) executeTurn(ctx context.Context, b *store.Bot, chatID, ses
 		Provider:              prov,
 		Tools:                 reg,
 		Session:               sess,
-		MaxTokens:             8192,
+		MaxTokens:             0,
 		MaxParallelToolCalls:  6,
 		MaxCompactionsPerTurn: maxCompactions,
 		Compact:               compact,

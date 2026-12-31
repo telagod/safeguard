@@ -23,7 +23,8 @@ bench/seed_v2.sh
 # never bake into the image, the checkout already git-ignores them
 wordlists/.cache
 wordlists/upstream
-wordlists/seclistsnext/web-src/node_modules
+wordlists/seclists
+next/web-src/node_modules
 next/web-src/.next
 next/web-src/out
 next/web/dist

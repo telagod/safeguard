@@ -21,10 +21,10 @@ import (
 // ProductAlias maps common product names to OSV package coordinates and
 // advisory search keywords (all matched case-insensitively).
 type ProductAlias struct {
-	Canonical     string   `json:"canonical"`
-	OSVPackages   []OSVPackage `json:"osv_packages,omitempty"`
-	Keywords      []string `json:"keywords"`
-	VendorTokens  []string `json:"vendor_tokens,omitempty"` // for nuclei path/vendor search
+	Canonical    string       `json:"canonical"`
+	OSVPackages  []OSVPackage `json:"osv_packages,omitempty"`
+	Keywords     []string     `json:"keywords"`
+	VendorTokens []string     `json:"vendor_tokens,omitempty"` // for nuclei path/vendor search
 }
 
 // BuiltinAliases covers high-yield AI/infra/open-source CVE targets plus major enterprise stacks.
@@ -73,33 +73,33 @@ var BuiltinAliases = []ProductAlias{
 
 // VulnRecord is a normalized CVE intelligence entry.
 type VulnRecord struct {
-	CVEID          string         `json:"cve_id"`
-	GHSAID         string         `json:"ghsa_id,omitempty"`
-	Title          string         `json:"title"`
-	Summary        string         `json:"summary,omitempty"`
-	Severity       string         `json:"severity"`
-	CVSSScore      float64        `json:"cvss_score"`
-	EPSSScore      float64        `json:"epss_score,omitempty"`
-	KEV            bool           `json:"kev"` // in-the-wild exploitation (CISA KEV)
-	KEVDetail      map[string]any `json:"kev_detail,omitempty"`
-	Published      string         `json:"published,omitempty"`
-	Products       []string       `json:"products,omitempty"`
-	Ecosystems     []string       `json:"ecosystems,omitempty"`
-	Ranges         []VersionRange `json:"ranges,omitempty"`
-	FixedVersions  []string       `json:"fixed_versions,omitempty"`
-	SpecRanges     []string       `json:"spec_ranges,omitempty"` // raw >=x,<y specs when non-ECOSYSTEM
+	CVEID         string         `json:"cve_id"`
+	GHSAID        string         `json:"ghsa_id,omitempty"`
+	Title         string         `json:"title"`
+	Summary       string         `json:"summary,omitempty"`
+	Severity      string         `json:"severity"`
+	CVSSScore     float64        `json:"cvss_score"`
+	EPSSScore     float64        `json:"epss_score,omitempty"`
+	KEV           bool           `json:"kev"` // in-the-wild exploitation (CISA KEV)
+	KEVDetail     map[string]any `json:"kev_detail,omitempty"`
+	Published     string         `json:"published,omitempty"`
+	Products      []string       `json:"products,omitempty"`
+	Ecosystems    []string       `json:"ecosystems,omitempty"`
+	Ranges        []VersionRange `json:"ranges,omitempty"`
+	FixedVersions []string       `json:"fixed_versions,omitempty"`
+	SpecRanges    []string       `json:"spec_ranges,omitempty"` // raw >=x,<y specs when non-ECOSYSTEM
 	// Match result when caller asked with a specific target version:
-	Affected       *bool          `json:"affected,omitempty"`
-	VersionTested  string         `json:"version_tested,omitempty"`
-	MatchedBy      string         `json:"matched_by,omitempty"`
+	Affected      *bool  `json:"affected,omitempty"`
+	VersionTested string `json:"version_tested,omitempty"`
+	MatchedBy     string `json:"matched_by,omitempty"`
 
-	HasNucleiTemplate bool         `json:"has_nuclei_template"`
-	NucleiTemplate    string       `json:"nuclei_template,omitempty"` // relative template path e.g. http/cves/2024/...
-	NucleiSeverity    string       `json:"nuclei_severity,omitempty"`
-	ExploitDB      []ExploitDBEntry `json:"exploitdb,omitempty"`
-	PoCLinks      []string         `json:"poc_links,omitempty"`
-	References   []string         `json:"references,omitempty"`
-	PriorityScore int              `json:"priority_score"` // host-computed ranking (higher = higher priority)
+	HasNucleiTemplate bool             `json:"has_nuclei_template"`
+	NucleiTemplate    string           `json:"nuclei_template,omitempty"` // relative template path e.g. http/cves/2024/...
+	NucleiSeverity    string           `json:"nuclei_severity,omitempty"`
+	ExploitDB         []ExploitDBEntry `json:"exploitdb,omitempty"`
+	PoCLinks          []string         `json:"poc_links,omitempty"`
+	References        []string         `json:"references,omitempty"`
+	PriorityScore     int              `json:"priority_score"` // host-computed ranking (higher = higher priority)
 }
 
 // PoCFile is a downloadable PoC script or template returned to callers (worker writes it to disk).
@@ -113,15 +113,15 @@ type PoCFile struct {
 // Engine orchestrates OSV, GitHub Advisories, CISA KEV, FIRST EPSS, Exploit-DB,
 // and nuclei-templates index without NVD (all sources public, API-key free).
 type Engine struct {
-	guard   *netguard.Guard
-	store   *store.Store
-	cache   *CacheStore
-	http    *http.Client
-	osv     *OSVSource
-	kev     *KEVCatalog
-	edb     *ExploitDBIndex
-	cveBase      string
-	ghsaBase     string
+	guard         *netguard.Guard
+	store         *store.Store
+	cache         *CacheStore
+	http          *http.Client
+	osv           *OSVSource
+	kev           *KEVCatalog
+	edb           *ExploitDBIndex
+	cveBase       string
+	ghsaBase      string
 	nucleiRawBase string
 
 	mu           sync.RWMutex
@@ -146,17 +146,17 @@ func NewEngine(guard *netguard.Guard, st *store.Store) *Engine {
 	_ = cs.EnsureSchema(ctx)
 	hc := proxyhttp.MustClient(25 * time.Second)
 	return &Engine{
-		guard:      guard,
-		store:      st,
-		cache:      cs,
-		http:       hc,
-		osv:        NewOSVSource(hc),
-		kev:        NewKEVCatalog(hc),
-		edb:        NewExploitDBIndex(hc),
+		guard:         guard,
+		store:         st,
+		cache:         cs,
+		http:          hc,
+		osv:           NewOSVSource(hc),
+		kev:           NewKEVCatalog(hc),
+		edb:           NewExploitDBIndex(hc),
 		cveBase:       "https://cveawg.mitre.org/api/cve/",
 		ghsaBase:      "https://api.github.com",
 		nucleiRawBase: "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates",
-		nucleiCommit: "79fb682760ab3d5b0e22afbb44709353cbebf023",
+		nucleiCommit:  "79fb682760ab3d5b0e22afbb44709353cbebf023",
 	}
 }
 
@@ -357,7 +357,6 @@ func (e *Engine) Search(ctx context.Context, product, version, ecosystem string,
 		}
 		out = append(out, *r)
 	}
-	e.enrichRecordsBatch(ctx, derefSlice(out))
 	computePriorities(out)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Affected != nil && out[j].Affected != nil {
@@ -370,9 +369,12 @@ func (e *Engine) Search(ctx context.Context, product, version, ecosystem string,
 		}
 		return out[i].Published > out[j].Published
 	})
+	// Truncate to limit BEFORE expensive external EPSS batch enrichment.
 	if len(out) > limit {
 		out = out[:limit]
 	}
+	e.enrichRecordsBatch(ctx, derefSlice(out))
+	sort.SliceStable(out, func(i, j int) bool { return out[i].PriorityScore > out[j].PriorityScore })
 	if len(out) == 0 && len(errs) > 0 {
 		return nil, fmt.Errorf("no matching CVEs (source errors: %s)", strings.Join(errs, "; "))
 	}
@@ -429,6 +431,7 @@ func (e *Engine) enrichRecordsBatch(ctx context.Context, recs []*VulnRecord) {
 	var need []string
 	seen := map[string]bool{}
 	var cachedEPSS = map[string]float64{}
+	epssCacheMu.Lock()
 	_ = e.cache.Get(ctx, "epss:last", &cachedEPSS)
 	for _, r := range recs {
 		if r.EPSSScore == 0 && r.CVEID != "" {
@@ -440,6 +443,7 @@ func (e *Engine) enrichRecordsBatch(ctx context.Context, recs []*VulnRecord) {
 			}
 		}
 	}
+	epssCacheMu.Unlock()
 	for i := 0; i < len(need); i += 40 {
 		end := i + 40
 		if end > len(need) {
@@ -452,7 +456,11 @@ func (e *Engine) enrichRecordsBatch(ctx context.Context, recs []*VulnRecord) {
 			cachedEPSS[k] = v
 		}
 	}
-	e.cache.Put(ctx, "epss:last", cachedEPSS, 24*time.Hour)
+	if len(need) > 0 {
+		epssCacheMu.Lock()
+		e.cache.Put(ctx, "epss:last", cachedEPSS, 24*time.Hour)
+		epssCacheMu.Unlock()
+	}
 	for _, r := range recs {
 		if v, ok := cachedEPSS[r.CVEID]; ok {
 			r.EPSSScore = v
@@ -669,9 +677,9 @@ func (e *Engine) attachNuclei(ctx context.Context, r *VulnRecord) {
 }
 
 type cveOrgAffectedVersions struct {
-	LessThan         string `json:"lessThan"`
-	LessThanOrEqual  string `json:"lessThanOrEqual"`
-	Changes          []struct {
+	LessThan        string `json:"lessThan"`
+	LessThanOrEqual string `json:"lessThanOrEqual"`
+	Changes         []struct {
 		At     string `json:"at"`
 		Status string `json:"status"`
 	} `json:"changes"`
@@ -705,7 +713,7 @@ func (e *Engine) fetchCVEOrg(ctx context.Context, cveID string) (ranges []Versio
 	var doc struct {
 		Containers struct {
 			CNA struct {
-				Title       string `json:"title"`
+				Title        string `json:"title"`
 				Descriptions []struct {
 					Lang  string `json:"lang"`
 					Value string `json:"value"`
@@ -714,11 +722,11 @@ func (e *Engine) fetchCVEOrg(ctx context.Context, cveID string) (ranges []Versio
 					Vendor   string `json:"vendor"`
 					Product  string `json:"product"`
 					Versions []struct {
-						Version        string `json:"version"`
-						Status         string `json:"status"`
-						LessThan       string `json:"lessThan"`
+						Version         string `json:"version"`
+						Status          string `json:"status"`
+						LessThan        string `json:"lessThan"`
 						LessThanOrEqual string `json:"lessThanOrEqual"`
-						Changes        []struct {
+						Changes         []struct {
 							At     string `json:"at"`
 							Status string `json:"status"`
 						} `json:"changes"`
@@ -842,7 +850,7 @@ func (e *Engine) FetchPoC(ctx context.Context, req PoCRequest) ([]PoCFile, *Vuln
 		// 1. Nuclei YAML template (fetch from raw.githubusercontent or read local template root if provided by caller via OS overlay).
 		if rec.NucleiTemplate != "" {
 			rawURL := strings.TrimRight(e.nucleiRawBase, "/") + "/" + e.nucleiCommit + "/" + rec.NucleiTemplate
-			if body, err := e.fetchRawURL(ctx, rawURL); err == nil && len(body) > 0 {
+			if body, err := e.fetchRawURLCached(ctx, rawURL); err == nil && len(body) > 0 {
 				files = append(files, PoCFile{
 					Filename: rec.CVEID + "-nuclei.yaml", Source: "nuclei", URL: rawURL, Content: clipBytes(string(body), maxBytes),
 				})
@@ -862,7 +870,7 @@ func (e *Engine) FetchPoC(ctx context.Context, req PoCRequest) ([]PoCFile, *Vuln
 			if ent.Type == "dos" && len(edb) > 2 {
 				continue
 			}
-			body, err := e.edb.FetchPoC(ctx, ent.File)
+			body, err := edbPoCFetchCached(e, ctx, ent.File)
 			if err != nil || strings.TrimSpace(body) == "" {
 				continue
 			}
@@ -883,7 +891,7 @@ func (e *Engine) FetchPoC(ctx context.Context, req PoCRequest) ([]PoCFile, *Vuln
 		if len(files) >= maxFiles {
 			break
 		}
-		body, err := e.edb.FetchPoC(ctx, ent.File)
+		body, err := edbPoCFetchCached(e, ctx, ent.File)
 		if err != nil {
 			continue
 		}
@@ -950,10 +958,11 @@ func (e *Engine) nucleiIndexMap(ctx context.Context) (map[string]NucleiTemplateE
 
 // Execute implements file-bridge command strings for sandbox ./.orch-bin/orch-cve.
 // Supported:
-//   search <product> [--version <ver>] [--eco <eco>] [--limit N]
-//   detail <CVE-ID> [--version <ver>]
-//   poc <CVE-ID>        (prints JSON with pocs + template_path so orch-cve script saves files locally)
-//   poc_search <query>
+//
+//	search <product> [--version <ver>] [--eco <eco>] [--limit N]
+//	detail <CVE-ID> [--version <ver>]
+//	poc <CVE-ID>        (prints JSON with pocs + template_path so orch-cve script saves files locally)
+//	poc_search <query>
 func (e *Engine) Execute(ctx context.Context, cmd string) (string, error) {
 	args := splitShellArgs(cmd)
 	if len(args) == 0 {
@@ -1044,4 +1053,52 @@ func (e *Engine) PreloadAsync() {
 		defer cancel()
 		_, _ = e.nucleiIndexMap(ctx)
 	}()
+}
+
+var (
+	epssCacheMu sync.Mutex
+	rawCacheMu  sync.Mutex
+	rawCache    = map[string]rawCacheEntry{}
+)
+
+type rawCacheEntry struct {
+	data []byte
+	exp  time.Time
+}
+
+func (e *Engine) fetchRawURLCached(ctx context.Context, u string) ([]byte, error) {
+	rawCacheMu.Lock()
+	if it, ok := rawCache[u]; ok && time.Now().Before(it.exp) {
+		b := append([]byte(nil), it.data...)
+		rawCacheMu.Unlock()
+		return b, nil
+	}
+	rawCacheMu.Unlock()
+	b, err := e.fetchRawURL(ctx, u)
+	if err == nil && len(b) > 0 {
+		rawCacheMu.Lock()
+		if len(rawCache) > 1024 {
+			rawCache = map[string]rawCacheEntry{}
+		}
+		rawCache[u] = rawCacheEntry{data: append([]byte(nil), b...), exp: time.Now().Add(7 * 24 * time.Hour)}
+		rawCacheMu.Unlock()
+	}
+	return b, err
+}
+
+func edbPoCFetchCached(e *Engine, ctx context.Context, file string) (string, error) {
+	rawCacheMu.Lock()
+	if it, ok := rawCache["edb:"+file]; ok && time.Now().Before(it.exp) {
+		s := string(it.data)
+		rawCacheMu.Unlock()
+		return s, nil
+	}
+	rawCacheMu.Unlock()
+	s, err := e.edb.FetchPoC(ctx, file)
+	if err == nil && strings.TrimSpace(s) != "" {
+		rawCacheMu.Lock()
+		rawCache["edb:"+file] = rawCacheEntry{data: []byte(s), exp: time.Now().Add(7 * 24 * time.Hour)}
+		rawCacheMu.Unlock()
+	}
+	return s, err
 }

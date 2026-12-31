@@ -344,7 +344,7 @@ func (s *Store) QueryHTTPRecords(ctx context.Context, q, host, method, runID str
 	// List returns metadata + first 4KB of response body; full body via GetHTTPRecord.
 	rows, err := s.pool.Query(ctx, `SELECT id, run_id, ts, method, url, host, scheme, status_code, '', '', resp_headers, left(resp_body, 4096), resp_body_truncated, content_type, bytes_out, bytes_in, duration_ms, source
         FROM v2_http_records
-        WHERE ($1='' OR url ILIKE '%'||$1||'%' OR resp_body ILIKE '%'||$1||'%' OR req_body ILIKE '%'||$1||'%')
+        WHERE ($1='' OR url ILIKE '%'||$1||'%' OR host ILIKE '%'||$1||'%' OR left(resp_body, 8192) ILIKE '%'||$1||'%')
           AND ($2='' OR host ILIKE '%'||$2||'%')
           AND ($3='' OR method=$3)
           AND ($4='' OR run_id=$4)

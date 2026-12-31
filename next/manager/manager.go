@@ -783,9 +783,13 @@ func (m *Manager) scheduleOnce() {
 	}
 	botMaxRuns := map[string]int{}
 	botKnown := map[string]bool{}
+	queuedOnce, errOnce := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 200)
+	if errOnce != nil || len(queuedOnce) == 0 {
+		return
+	}
 	for unlimitedConcurrent || running < maxC {
-		queued, err := m.store.ListRunsByStatus(ctx, store.RunStatusQueued, 100)
-		if err != nil || len(queued) == 0 {
+		queued := queuedOnce
+		if len(queued) == 0 {
 			return
 		}
 		// Prioritize interactive verification workers launched by Bots (origin == "verification")
@@ -852,8 +856,15 @@ func (m *Manager) scheduleOnce() {
 			m.active[r.ID] = ar
 		}
 		m.mu.Unlock()
+		// Remove chosen from in-memory candidate slice (whether started or already active).
+		for i := range queuedOnce {
+			if queuedOnce[i].ID == r.ID {
+				queuedOnce = append(queuedOnce[:i], queuedOnce[i+1:]...)
+				break
+			}
+		}
 		if already {
-			return
+			continue // try next candidate rather than aborting the whole admission pass
 		}
 		running++
 		go m.execute(runCtx, r.ID)
@@ -1193,6 +1204,21 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	ctx := runCtx
 	defer func() {
 		ar.cancel()
+		if m.audit != nil {
+			m.audit.Stop(runID) // also removes tailer & offsets map entries via loop cleanup
+		}
+		// Release per-run in-memory ledgers/batches so RSS does not creep forever.
+		m.depthMu.Lock()
+		delete(m.depthLive, runID)
+		m.depthMu.Unlock()
+		m.runMsgBatchesMu.Lock()
+		if b, ok := m.runMsgBatches[runID]; ok {
+			if b.timer != nil {
+				b.timer.Stop()
+			}
+			delete(m.runMsgBatches, runID)
+		}
+		m.runMsgBatchesMu.Unlock()
 		m.mu.Lock()
 		delete(m.active, runID)
 		m.mu.Unlock()
@@ -1381,10 +1407,27 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		ForkTimeout:           0,
 		ContextTokenBudget:    contextBudget,
 		ModelMaxTokens:        modelMaxTokens,
-		ReasoningEffort:       mc.ReasoningEffort,
-		Temperature:           mc.Temperature,
-		ThinkingType:          mc.ThinkingType,
-		MaxTokensField:        mc.MaxTokensField,
+		HostSyncLedger: func(rel string, data []byte) bool {
+			clean := filepath.Clean(rel)
+			if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") || strings.Contains(clean, ".."+string(os.PathSeparator)) {
+				return false
+			}
+			// Restrict to this run's workspace root for safety.
+			base := filepath.Join(m.cfg.WorkspaceRoot, r.ID)
+			full := filepath.Join(m.cfg.WorkspaceRoot, clean)
+			if !strings.HasPrefix(full, base+string(os.PathSeparator)) {
+				return false
+			}
+			tmp := full + ".tmp"
+			if err := os.WriteFile(tmp, data, 0o644); err != nil {
+				return false
+			}
+			return os.Rename(tmp, full) == nil
+		},
+		ReasoningEffort: mc.ReasoningEffort,
+		Temperature:     mc.Temperature,
+		ThinkingType:    mc.ThinkingType,
+		MaxTokensField:  mc.MaxTokensField,
 		OnEvent: func(ev orch.Event) {
 			dl := m.depthLiveFor(r.ID)
 			dl.onEvent(ev)
@@ -1541,14 +1584,22 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	// so the UI never looks stuck at "round 3, 0 tokens" during a long exploit chain.
 	flusherCtx, stopFlusher := context.WithCancel(ctx)
 	go func() {
-		t := time.NewTicker(8 * time.Second)
+		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
+		var lastR int = -1
+		var lastT int64 = -1
 		for {
 			select {
 			case <-flusherCtx.Done():
 				return
 			case <-t.C:
-				_ = m.store.UpdateRunProgress(context.Background(), r.ID, o.RoundCount(), curRestarts, o.TokenCount())
+				cr, ct := o.RoundCount(), o.TokenCount()
+				if cr == lastR && ct == lastT {
+					continue // dirty check: never rewrite identical progress tuples every 8s
+				}
+				if err := m.store.UpdateRunProgress(context.Background(), r.ID, cr, curRestarts, ct); err == nil {
+					lastR, lastT = cr, ct
+				}
 			}
 		}
 	}()
@@ -1786,56 +1837,40 @@ func (m *Manager) runIntelBroker(ctx context.Context, workDir string) {
 		_ = os.MkdirAll(d, 0o1777)
 		_ = os.Chmod(d, 0o1777)
 	}
-	t := time.NewTicker(400 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+	watchBridgeDir(ctx, reqDir, resDir, 6, func(name string) {
+		reqPath := filepath.Join(reqDir, name)
+		raw, rerr := os.ReadFile(reqPath)
+		if rerr != nil {
 			return
-		case <-t.C:
 		}
-		entries, err := os.ReadDir(reqDir)
-		if err != nil {
-			continue
+		_ = os.Remove(reqPath) // claim
+		var req struct {
+			ID  string `json:"id"`
+			Cmd string `json:"cmd"`
 		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-				continue
-			}
-			reqPath := filepath.Join(reqDir, e.Name())
-			raw, rerr := os.ReadFile(reqPath)
-			if rerr != nil {
-				continue
-			}
-			_ = os.Remove(reqPath) // claim
-			var req struct {
-				ID  string `json:"id"`
-				Cmd string `json:"cmd"`
-			}
-			_ = json.Unmarshal(raw, &req)
-			id := strings.TrimSuffix(e.Name(), ".json")
-			if !isSafeBridgeID(id) {
-				continue
-			}
-			resp := map[string]any{"id": id, "ok": false}
-			cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
-			out, xerr := m.intel.Execute(cctx, req.Cmd)
-			cancel()
-			if xerr != nil {
-				resp["error"] = xerr.Error()
-			} else {
-				resp["ok"] = true
-				resp["output"] = out
-			}
-			b, _ := json.Marshal(resp)
-			_ = os.MkdirAll(resDir, 0o1777)
-			tmp := filepath.Join(resDir, id+".json.tmp")
-			if os.WriteFile(tmp, b, 0o666) == nil {
-				_ = os.Chmod(tmp, 0o666)
-				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
-			}
+		_ = json.Unmarshal(raw, &req)
+		id := strings.TrimSuffix(name, ".json")
+		if !isSafeBridgeID(id) {
+			return
 		}
-	}
+		resp := map[string]any{"id": id, "ok": false}
+		cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		out, xerr := m.intel.Execute(cctx, req.Cmd)
+		cancel()
+		if xerr != nil {
+			resp["error"] = xerr.Error()
+		} else {
+			resp["ok"] = true
+			resp["output"] = out
+		}
+		b, _ := json.Marshal(resp)
+		_ = os.MkdirAll(resDir, 0o1777)
+		tmp := filepath.Join(resDir, id+".json.tmp")
+		if os.WriteFile(tmp, b, 0o666) == nil {
+			_ = os.Chmod(tmp, 0o666)
+			_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+		}
+	})
 }
 
 const orchIntelHelper = `#!/usr/bin/env python3
@@ -1891,7 +1926,7 @@ def main():
                 return 0
             print('ERROR: ' + str(data.get('error', 'unknown error')))
             return 1
-        time.sleep(0.25)
+        time.sleep(0.04)
     print('ERROR: host did not answer the intel request within 36s')
     return 2
 

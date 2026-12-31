@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/telagod/safeguard/next/store"
@@ -20,6 +21,11 @@ import (
 // Sink persists parsed egress rows (implemented by *store.Store).
 type Sink interface {
 	InsertEgressEvent(ctx context.Context, e *store.EgressEvent) (bool, error)
+}
+
+// BatchSink is an optional extension for batched INSERT (avoids per-row roundtrips).
+type BatchSink interface {
+	InsertEgressEventsBatch(ctx context.Context, rows []*store.EgressEvent) ([]bool, error)
 }
 
 // OnEvent receives each newly inserted row (live SSE fan-out).
@@ -32,6 +38,7 @@ type Tailed struct {
 	stop  chan struct{}
 	once  sync.Once
 	done  chan struct{}
+	ino   uint64
 }
 
 // Tailer tracks and tails egress.jsonl files per run.
@@ -68,6 +75,7 @@ func (t *Tailer) Start(ctx context.Context, runID string) {
 		return
 	}
 	tl := &Tailed{runID: runID, path: t.Path(runID), stop: make(chan struct{}), done: make(chan struct{})}
+	delete(t.offsets, runID)
 	t.tails[runID] = tl
 	t.mu.Unlock()
 	go t.loop(ctx, tl)
@@ -100,11 +108,21 @@ func (t *Tailer) StopAll() {
 
 func (t *Tailer) loop(ctx context.Context, tl *Tailed) {
 	defer close(tl.done)
+	defer func() {
+		t.mu.Lock()
+		// Only remove map entry if it still points to THIS tailer instance.
+		if cur, ok := t.tails[tl.runID]; ok && cur == tl {
+			delete(t.tails, tl.runID)
+			delete(t.offsets, tl.runID)
+		}
+		t.mu.Unlock()
+	}()
 	// Start from the end of existing file so pre-existing rows are never replayed.
 	if st, err := os.Stat(tl.path); err == nil {
 		t.mu.Lock()
-		if t.offsets[tl.runID] == 0 {
+		if _, set := t.offsets[tl.runID]; !set {
 			t.offsets[tl.runID] = st.Size()
+			tl.ino = fileIno(st)
 		}
 		t.mu.Unlock()
 	}
@@ -127,34 +145,143 @@ func (t *Tailer) loop(ctx context.Context, tl *Tailed) {
 // readNew reads complete lines appended since the last offset. A partial line
 // (no trailing newline) is left for the next tick.
 func (t *Tailer) readNew(ctx context.Context, tl *Tailed) {
+	t.mu.Lock()
+	knownOff, hasOff := t.offsets[tl.runID]
+	knownIno := tl.ino
+	t.mu.Unlock()
+
 	f, err := os.Open(tl.path)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	t.mu.Lock()
-	off := t.offsets[tl.runID]
-	t.mu.Unlock()
-	st, err := f.Stat()
-	if err != nil || st.Size() <= off {
+	st, serr := f.Stat()
+	f.Close()
+	if serr != nil {
 		return
 	}
-	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		return
+	curIno := fileIno(st)
+	if !hasOff || curIno != knownIno || st.Size() < knownOff {
+		// Rotated or truncated: drain .1 remainder from old offset, then read fresh file from 0.
+		_ = t.readLinesFrom(ctx, tl.runID, tl.path+".1", knownOff) // drain tail of rotated file (deduped in DB)
+		knownOff = 0
+	}
+	newOff := t.readLinesFrom(ctx, tl.runID, tl.path, knownOff)
+	t.mu.Lock()
+	tl.ino = curIno
+	if cur, ok := t.offsets[tl.runID]; !ok || curIno != knownIno || cur < newOff {
+		t.offsets[tl.runID] = newOff
+	}
+	t.mu.Unlock()
+}
+
+func (t *Tailer) readLinesFrom(ctx context.Context, runID, path string, startOff int64) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return startOff
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() <= startOff {
+		return startOff
+	}
+	if _, err := f.Seek(startOff, io.SeekStart); err != nil {
+		return startOff
 	}
 	r := bufio.NewReaderSize(f, 64*1024)
+	off := startOff
+	type item struct {
+		lineLen int64
+		text    string
+	}
+	var batch []item
+	flush := func() bool {
+		if len(batch) == 0 {
+			return true
+		}
+		lines := make([]string, len(batch))
+		for i, b := range batch {
+			lines[i] = b.text
+		}
+		if !t.flushLines(ctx, runID, lines) {
+			return false
+		}
+		for _, b := range batch {
+			off += b.lineLen
+		}
+		batch = batch[:0]
+		return true
+	}
 	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			// Partial line: rewind to the line start next time.
+		line, rerr := r.ReadString('\n')
+		if rerr != nil {
 			break
 		}
-		off += int64(len(line))
-		t.handleLine(ctx, tl.runID, strings.TrimSpace(line))
+		batch = append(batch, item{lineLen: int64(len(line)), text: strings.TrimSpace(line)})
+		if len(batch) >= 200 {
+			if !flush() {
+				return off
+			}
+		}
 	}
-	t.mu.Lock()
-	t.offsets[tl.runID] = off
-	t.mu.Unlock()
+	_ = flush()
+	return off
+}
+
+// flushLines persists a batch and fires onEvent for newly inserted rows; returns
+// false if DB write failed (caller then leaves offset unchanged so lines retry).
+func (t *Tailer) flushLines(ctx context.Context, runID string, lines []string) bool {
+	evs := make([]*store.EgressEvent, 0, len(lines))
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		var l logLine
+		if json.Unmarshal([]byte(line), &l) != nil {
+			continue
+		}
+		evs = append(evs, &store.EgressEvent{
+			RunID: runID, TS: l.TS, Host: l.Host, Port: l.Port, ResolvedIP: l.ResolvedIP,
+			Protocol: l.Protocol, Decision: l.Decision, Bytes: l.Bytes, UpstreamID: l.UpstreamID,
+			ErrorCode: l.ErrorCode, Attempts: l.Attempts, StatusCode: l.StatusCode,
+		})
+	}
+	if len(evs) == 0 {
+		return true
+	}
+	if t.sink != nil {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if bs, ok := t.sink.(BatchSink); ok {
+			inserted, err := bs.InsertEgressEventsBatch(cctx, evs)
+			if err != nil {
+				return false
+			}
+			if t.onEvent != nil {
+				for i, e := range evs {
+					if i < len(inserted) && inserted[i] {
+						t.onEvent(e)
+					}
+				}
+			}
+			return true
+		}
+		for _, e := range evs {
+			ok, err := t.sink.InsertEgressEvent(cctx, e)
+			if err != nil {
+				return false
+			}
+			if t.onEvent != nil && ok {
+				t.onEvent(e)
+			}
+		}
+		return true
+	}
+	if t.onEvent != nil {
+		for _, e := range evs {
+			t.onEvent(e)
+		}
+	}
+	return true
 }
 
 type logLine struct {
@@ -205,4 +332,13 @@ func (t *Tailer) Reset(runID string) {
 	t.mu.Lock()
 	delete(t.offsets, runID)
 	t.mu.Unlock()
+}
+
+func fileIno(fi os.FileInfo) uint64 {
+	if sys := fi.Sys(); sys != nil {
+		if st, ok := sys.(*syscall.Stat_t); ok {
+			return st.Ino
+		}
+	}
+	return 0
 }

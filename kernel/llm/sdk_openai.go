@@ -145,9 +145,9 @@ func (p *openaiProvider) buildParams(req Request) (openai.ChatCompletionNewParam
 	if maxTokens == 0 {
 		maxTokens = p.cfg.MaxTokens
 	}
-	if maxTokens == 0 {
-		maxTokens = 8192
-	}
+	// Per owner policy: when max_tokens is left unset (0), OMIT the field entirely
+	// from OpenAI-compatible requests instead of injecting an 8192 cap that truncates
+	// long PoC/script outputs and forces extra continuation turns.
 	temp := req.Temperature
 	if temp == nil {
 		temp = p.cfg.Temperature
@@ -232,10 +232,22 @@ func (p *openaiProvider) buildParams(req Request) (openai.ChatCompletionNewParam
 			IncludeUsage: param.NewOpt(true),
 		},
 	}
-	if maxTokensField == "max_completion_tokens" {
-		params.MaxCompletionTokens = param.NewOpt(int64(maxTokens))
-	} else {
-		params.MaxTokens = param.NewOpt(int64(maxTokens))
+	if maxTokens > 0 {
+		if maxTokensField == "max_completion_tokens" {
+			params.MaxCompletionTokens = param.NewOpt(int64(maxTokens))
+		} else {
+			params.MaxTokens = param.NewOpt(int64(maxTokens))
+		}
+	}
+	pck := req.PromptCacheKey
+	if pck == "" {
+		pck = p.cfg.PromptCacheKey
+	}
+	if pck != "" {
+		params.PromptCacheKey = param.NewOpt(pck)
+	}
+	if p.cfg.SessionHeaderKey != "" && p.cfg.SessionHeaderValue != "" {
+		// Static per-run value, never time-varying per request.
 	}
 	if temp != nil {
 		params.Temperature = param.NewOpt(*temp)
@@ -307,12 +319,12 @@ func usageFromOpenAIChunk(chunk openai.ChatCompletionChunk) Usage {
 }
 
 type openaiAccumulator struct {
-	text      strings.Builder
-	thinking  strings.Builder
-	tools     map[int]*openaiToolCall
-	order     []int
-	finish    string
-	usage     Usage
+	text     strings.Builder
+	thinking strings.Builder
+	tools    map[int]*openaiToolCall
+	order    []int
+	finish   string
+	usage    Usage
 }
 
 type openaiToolCall struct {
@@ -387,7 +399,7 @@ func mapOpenAIError(err error) error {
 		if len(raw) == 0 {
 			raw = []byte(oe.Error())
 		}
-		e := parseHTTPError(status, raw, "")
+		e := parseHTTPError(status, raw, headerFromOpenAIError(oe, "Retry-After"))
 		if oe.Type != "" {
 			e.Type = oe.Type
 		}
@@ -397,3 +409,10 @@ func mapOpenAIError(err error) error {
 }
 
 var _ = http.MethodPost
+
+func headerFromOpenAIError(oe *openai.Error, key string) string {
+	if oe == nil || oe.Response == nil || oe.Response.Header == nil {
+		return ""
+	}
+	return oe.Response.Header.Get(key)
+}

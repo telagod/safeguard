@@ -28,40 +28,40 @@ type ForkSnapshot struct {
 type HypothesisView = orch.Hypothesis
 
 type DepthCounts struct {
-	HypothesesTotal    int `json:"hypotheses_total"`
-	HypothesesOpen     int `json:"hypotheses_open"`
-	HypothesesActive   int `json:"hypotheses_active"`
-	HypothesesVerified int `json:"hypotheses_verified"`
-	HypothesesRefuted  int `json:"hypotheses_refuted"`
+	HypothesesTotal     int `json:"hypotheses_total"`
+	HypothesesOpen      int `json:"hypotheses_open"`
+	HypothesesActive    int `json:"hypotheses_active"`
+	HypothesesVerified  int `json:"hypotheses_verified"`
+	HypothesesRefuted   int `json:"hypotheses_refuted"`
 	HypothesesExhausted int `json:"hypotheses_exhausted"`
-	VerifiedLoot       int `json:"verified_loot"`
-	DeadEnds           int `json:"dead_ends"`
-	ForksRunning       int `json:"forks_running"`
-	ForksDone          int `json:"forks_done"`
-	CVEHypotheses      int `json:"cve_hypotheses"`
+	VerifiedLoot        int `json:"verified_loot"`
+	DeadEnds            int `json:"dead_ends"`
+	ForksRunning        int `json:"forks_running"`
+	ForksDone           int `json:"forks_done"`
+	CVEHypotheses       int `json:"cve_hypotheses"`
 }
 
 // RunDepth is returned by GET /api/runs/{id}/depth and embedded in cards.
 type RunDepth struct {
-	RunID                 string            `json:"run_id"`
-	Status                string            `json:"status"`
-	Phase                 string            `json:"phase"` // queued | init | exploit | expansion | done
-	ExpansionCycle        int               `json:"expansion_cycle"`
-	CurrentHypothesisID   string            `json:"current_hypothesis_id,omitempty"`
-	CurrentHypothesis     string            `json:"current_hypothesis,omitempty"` // UI contract field: title
-	CurrentHypothesisTitle string           `json:"current_hypothesis_title,omitempty"`
-	IsCVEFocused          bool              `json:"is_cve_focused"`
-	QueueBlockedReason    string            `json:"queue_blocked_reason,omitempty"`
-	MaxRounds             int               `json:"max_rounds"`
-	MaxDurationSec        int               `json:"max_duration_sec"`
-	Rounds                int               `json:"rounds"`
-	TokensUsed            int64             `json:"tokens_used"`
-	Restarts              int               `json:"restarts"`
-	Counts                DepthCounts       `json:"counts"`
-	Hypotheses            []*HypothesisView `json:"hypotheses"`
-	DeadEnds              []string          `json:"dead_ends"`
-	Forks                 []ForkSnapshot    `json:"forks"`
-	UpdatedAt             time.Time         `json:"updated_at"`
+	RunID                  string            `json:"run_id"`
+	Status                 string            `json:"status"`
+	Phase                  string            `json:"phase"` // queued | init | exploit | expansion | done
+	ExpansionCycle         int               `json:"expansion_cycle"`
+	CurrentHypothesisID    string            `json:"current_hypothesis_id,omitempty"`
+	CurrentHypothesis      string            `json:"current_hypothesis,omitempty"` // UI contract field: title
+	CurrentHypothesisTitle string            `json:"current_hypothesis_title,omitempty"`
+	IsCVEFocused           bool              `json:"is_cve_focused"`
+	QueueBlockedReason     string            `json:"queue_blocked_reason,omitempty"`
+	MaxRounds              int               `json:"max_rounds"`
+	MaxDurationSec         int               `json:"max_duration_sec"`
+	Rounds                 int               `json:"rounds"`
+	TokensUsed             int64             `json:"tokens_used"`
+	Restarts               int               `json:"restarts"`
+	Counts                 DepthCounts       `json:"counts"`
+	Hypotheses             []*HypothesisView `json:"hypotheses"`
+	DeadEnds               []string          `json:"dead_ends"`
+	Forks                  []ForkSnapshot    `json:"forks"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 
 // runDepthLive tracks per-run in-memory live depth telemetry fed by OnEvent.
@@ -466,20 +466,20 @@ func (m *Manager) hasTargetLeaseConflict(ctx context.Context, cand *store.Run) b
 
 // RunCardDepth summarizes depth fields for the list endpoint without heavy work.
 type RunCardDepth struct {
-	HypTotal         int
-	HypVerified      int
-	HypActive        int
-	HypOpen          int
-	HypRefuted       int
-	ExpansionCycle   int
-	CurrentHyp       string
-	IsCVEFocused     bool
-	QueueBlocked     string
+	HypTotal       int
+	HypVerified    int
+	HypActive      int
+	HypOpen        int
+	HypRefuted     int
+	ExpansionCycle int
+	CurrentHyp     string
+	IsCVEFocused   bool
+	QueueBlocked   string
 }
 
 // RunCardDepthsBatch computes lightweight list-card summaries:
-//  - counts from ledger.json files (fast local stat+parse, only for files < 5MB)
-//  - queue reasons from one batched scheduler diagnosis
+//   - counts from ledger.json files (fast local stat+parse, only for files < 5MB)
+//   - queue reasons from one batched scheduler diagnosis
 func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map[string]RunCardDepth {
 	out := map[string]RunCardDepth{}
 	qReasons := m.BatchQueueBlockedReasons(ctx, runs)
@@ -509,7 +509,6 @@ func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map
 	}
 	return out
 }
-
 
 // BatchQueueBlockedReasons computes blocked reasons for all queued runs in one pass.
 func (m *Manager) BatchQueueBlockedReasons(ctx context.Context, runs []*store.Run) map[string]string {
@@ -571,7 +570,6 @@ func (m *Manager) BatchQueueBlockedReasons(ctx context.Context, runs []*store.Ru
 	}
 	return out
 }
-
 
 // ledgerCandidates lists possible on-disk ledger.json paths for a run regardless
 // of whether DATA_DIR was configured as the parent or the artifacts dir itself.

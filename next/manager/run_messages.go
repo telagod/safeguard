@@ -39,6 +39,16 @@ func (m *Manager) SendRunMessage(ctx context.Context, runID, botID, message, mod
 
 // deliverPendingMessagesToRun pushes persisted pending bot_to_run messages into live Orch steerCh.
 func (m *Manager) deliverPendingMessagesToRun(runID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pending, err := m.store.ListPendingBotToRun(ctx, runID, 20)
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	m.deliverPendingListToRun(runID, pending)
+}
+
+func (m *Manager) deliverPendingListToRun(runID string, pending []*store.RunMessage) {
 	m.mu.Lock()
 	ar := m.active[runID]
 	m.mu.Unlock()
@@ -51,10 +61,6 @@ func (m *Manager) deliverPendingMessagesToRun(runID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pending, err := m.store.ListPendingBotToRun(ctx, runID, 20)
-	if err != nil || len(pending) == 0 {
-		return
-	}
 	var okIDs []int64
 	for _, pm := range pending {
 		if o.SteerFromBot(pm.Body) {
@@ -84,21 +90,34 @@ func (m *Manager) messageDeliveryLoop(ctx context.Context) {
 				ids = append(ids, id)
 			}
 			m.mu.Unlock()
-			for _, id := range ids {
-				m.deliverPendingMessagesToRun(id)
+			if len(ids) == 0 {
+				continue
+			}
+			// ONE batched SELECT for all active runs instead of N per-run queries.
+			qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			grouped, err := m.store.ListPendingBotToRunMulti(qctx, ids, 20)
+			cancel()
+			if err != nil {
+				continue
+			}
+			for id, pending := range grouped {
+				if len(pending) == 0 {
+					continue
+				}
+				m.deliverPendingListToRun(id, pending)
 			}
 		}
 	}
 }
 
 type runMsgBatch struct {
-	mu       sync.Mutex
-	pending  []string
-	timer    *time.Timer
-	runID    string
-	botID    string
-	chatID   string
-	manager  *Manager
+	mu      sync.Mutex
+	pending []string
+	timer   *time.Timer
+	runID   string
+	botID   string
+	chatID  string
+	manager *Manager
 }
 
 // forwardMessageToBot aggregates task messages to the responsible Bot within a 15-second window

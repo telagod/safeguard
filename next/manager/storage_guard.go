@@ -435,8 +435,16 @@ func (m *Manager) archiveL1ReportsToPG(ctx context.Context, minAgeDays int) int 
 						if len(b) > 2<<20 {
 							b = b[:2<<20]
 						}
+						key := "l1_doc:" + rid + ":" + we.Name() + "/NOTES.md"
+						existing, _, found, _ := m.store.GetSetting(ctx, key)
+						if found {
+							var prev struct{ Content string `json:"content"` }
+							if json.Unmarshal(existing, &prev) == nil && prev.Content == string(b) {
+								continue // unchanged NOTES.md: never rewrite multi-MB blob to DB each tick
+							}
+						}
 						doc := map[string]any{"run_id": rid, "file": we.Name() + "/NOTES.md", "content": string(b), "archived_at": time.Now().UTC().Format(time.RFC3339)}
-						_ = m.store.SetSetting(ctx, "l1_doc:"+rid+":"+we.Name()+"/NOTES.md", doc, "")
+						_ = m.store.SetSetting(ctx, key, doc, "")
 					}
 				}
 			}

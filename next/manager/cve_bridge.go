@@ -42,6 +42,7 @@ func (m *Manager) startCVEBroker(ctx context.Context, r *store.Run) func(*orch.C
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
+
 const cvePromptTail = `## CVE 情报与 PoC 武器库（主战场，优先于公开泄露捡垃圾）
 沙箱内置 ./.orch-bin/orch-cve（由宿主侧连接免 Key 公开权威源 OSV.dev、GitHub Security Advisories、CVE.org List V5、CISA KEV、FIRST EPSS、Exploit-DB 与 nuclei-templates 模板库）：
 - ./.orch-bin/orch-cve search "<产品>" --version <精确版本> [--eco PyPI|npm|Maven|Go]  — 精确匹配该产品+版本命中的 CVE（自动代码级区间比对，按 KEV 在野利用 / PoC 可用性 / EPSS 排序）
@@ -59,58 +60,42 @@ func (m *Manager) runCVEBroker(ctx context.Context, leafWork string) {
 		_ = os.MkdirAll(d, 0o1777)
 		_ = os.Chmod(d, 0o1777)
 	}
-	t := time.NewTicker(300 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+	watchBridgeDir(ctx, reqDir, resDir, 6, func(name string) {
+		reqPath := filepath.Join(reqDir, name)
+		raw, rerr := os.ReadFile(reqPath)
+		if rerr != nil {
 			return
-		case <-t.C:
 		}
-		entries, err := os.ReadDir(reqDir)
-		if err != nil {
-			continue
+		_ = os.Remove(reqPath) // claim
+		var req struct {
+			ID  string `json:"id"`
+			Cmd string `json:"cmd"`
 		}
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-				continue
-			}
-			reqPath := filepath.Join(reqDir, e.Name())
-			raw, rerr := os.ReadFile(reqPath)
-			if rerr != nil {
-				continue
-			}
-			_ = os.Remove(reqPath) // claim
-			id := strings.TrimSuffix(e.Name(), ".json")
-			if !isSafeBridgeID(id) {
-				continue
-			}
-			var req struct {
-				ID  string `json:"id"`
-				Cmd string `json:"cmd"`
-			}
-			_ = json.Unmarshal(raw, &req)
-			resp := map[string]any{"id": id, "ok": false}
-			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			out, savedFiles, xerr := m.executeCVEBridge(cctx, req.Cmd, pocsDir)
-			cancel()
-			if xerr != nil {
-				resp["error"] = xerr.Error()
-			} else {
-				resp["ok"] = true
-				resp["output"] = out
-				if len(savedFiles) > 0 {
-					resp["saved_files"] = savedFiles
-				}
-			}
-			b, _ := json.Marshal(resp)
-			tmp := filepath.Join(resDir, id+".json.tmp")
-			if os.WriteFile(tmp, b, 0o666) == nil {
-				_ = os.Chmod(tmp, 0o666)
-				_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+		_ = json.Unmarshal(raw, &req)
+		id := strings.TrimSuffix(name, ".json")
+		if !isSafeBridgeID(id) {
+			return
+		}
+		resp := map[string]any{"id": id, "ok": false}
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		out, savedFiles, xerr := m.executeCVEBridge(cctx, req.Cmd, pocsDir)
+		cancel()
+		if xerr != nil {
+			resp["error"] = xerr.Error()
+		} else {
+			resp["ok"] = true
+			resp["output"] = out
+			if len(savedFiles) > 0 {
+				resp["saved_files"] = savedFiles
 			}
 		}
-	}
+		b, _ := json.Marshal(resp)
+		tmp := filepath.Join(resDir, id+".json.tmp")
+		if os.WriteFile(tmp, b, 0o666) == nil {
+			_ = os.Chmod(tmp, 0o666)
+			_ = os.Rename(tmp, filepath.Join(resDir, id+".json"))
+		}
+	})
 }
 
 func (m *Manager) executeCVEBridge(ctx context.Context, cmd, pocsDir string) (string, []string, error) {
@@ -147,7 +132,7 @@ func (m *Manager) executeCVEBridge(ctx context.Context, cmd, pocsDir string) (st
 			}
 		}
 		out := map[string]any{
-			"saved_files": saved,
+			"saved_files":     saved,
 			"source_url_note": "PoC 代码来自公开 Exploit-DB / nuclei-templates；执行或改造前先阅读源码确认其目标参数指向当前授权目标，禁止把外带地址改写成第三方域名。",
 		}
 		if rec != nil {
@@ -250,7 +235,7 @@ def main():
                 return 0
             print('ERROR: ' + str(data.get('error', 'unknown error')))
             return 1
-        time.sleep(0.25)
+        time.sleep(0.04)
     print('ERROR: host did not answer the cve request in time')
     return 2
 
