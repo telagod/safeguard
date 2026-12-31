@@ -101,6 +101,8 @@ type Manager struct {
 	usageSink       usage.Sink
 	depthMu         sync.Mutex
 	depthLive       map[string]*runDepthLive
+	ledgerSumMu     sync.Mutex
+	ledgerSummary   map[string]*ledgerSummaryEntry
 	briefMu         sync.Mutex
 	briefRef        *briefpkg.Refiner
 	box             *models.SecretBox

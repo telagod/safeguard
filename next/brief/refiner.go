@@ -2,11 +2,11 @@ package brief
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +36,8 @@ func hashText(s string) string {
 // Refiner turns raw objectives into structured Cards using deterministic parsing
 // immediately and LLM polishing asynchronously (cached per objective hash).
 type Refiner struct {
-	cache   Cache
-	mu      sync.Mutex
+	cache    Cache
+	mu       sync.Mutex
 	inflight map[string]bool
 }
 
@@ -46,13 +46,28 @@ func NewRefiner(cache Cache) *Refiner { return &Refiner{cache: cache, inflight: 
 // Get returns a polished Card if already cached and matching the current objective;
 // otherwise returns an immediate deterministic Card and kicks a background LLM refinement.
 func (r *Refiner) Get(ctx context.Context, runID, objective, target string, refineFn func(context.Context, string) (Card, string, error)) (Card, bool) {
+	if strings.TrimSpace(objective) == "" || r.cache == nil {
+		return FromText(objective, target), false
+	}
+	key := "run_brief_v1:" + runID
+	var raw []byte
+	var found bool
+	if b, _, f, err := r.cache.GetSetting(ctx, key); err == nil && f && len(b) > 0 {
+		raw, found = b, true
+	}
+	return r.Resolve(ctx, runID, objective, target, raw, found, refineFn)
+}
+
+// Resolve is the cache-decision half of Get, accepting a pre-fetched cached
+// value (so batch callers can fetch all cached briefs in one query).
+func (r *Refiner) Resolve(_ context.Context, runID, objective, target string, raw []byte, found bool, refineFn func(context.Context, string) (Card, string, error)) (Card, bool) {
 	base := FromText(objective, target)
 	if strings.TrimSpace(objective) == "" || r.cache == nil {
 		return base, false
 	}
 	h := hashText(objective)
 	key := "run_brief_v1:" + runID
-	if raw, _, found, err := r.cache.GetSetting(ctx, key); err == nil && found && len(raw) > 0 {
+	if found && len(raw) > 0 {
 		var cb cachedBrief
 		if json.Unmarshal(raw, &cb) == nil {
 			// Refresh raw field dynamically so latest text is always exact.
@@ -174,9 +189,9 @@ func CallLLMForCard(ctx context.Context, prov llm.Provider, model, rawObjective 
 1. 剔除正则表达式长串细节、冗长的 APK 文件名清单，将其概括成一句（例如『按正则扫描 APK 内 Gemini/Vertex 密钥模式』）。
 2. 绝不编造原文没有的事实。`
 	req := llm.Request{
-		Model:     model,
-		System:    sys,
-		Messages:  []llm.Message{llm.NewTextMessage(llm.RoleUser, clipRunes(rawObjective, 9000))},
+		Model:        model,
+		System:       sys,
+		Messages:     []llm.Message{llm.NewTextMessage(llm.RoleUser, clipRunes(rawObjective, 9000))},
 		MaxTokens:    4096,
 		ThinkingType: "disabled",
 	}

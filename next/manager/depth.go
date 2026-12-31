@@ -478,7 +478,9 @@ type RunCardDepth struct {
 }
 
 // RunCardDepthsBatch computes lightweight list-card summaries:
-//   - counts from ledger.json files (fast local stat+parse, only for files < 5MB)
+//   - counts from the live in-memory ledger when the run is active in this
+//     process, otherwise from a size/mtime-cached ledger.json summary (so a
+//     polling /api/runs never re-reads and re-parses hundreds of files)
 //   - queue reasons from one batched scheduler diagnosis
 func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map[string]RunCardDepth {
 	out := map[string]RunCardDepth{}
@@ -486,7 +488,10 @@ func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map
 	for _, r := range runs {
 		cd := RunCardDepth{IsCVEFocused: IsCVEFocusedRun(r)}
 		if r.Status == store.RunStatusRunning || r.Status == store.RunStatusDone {
-			hyps, _ := m.readLedgerDisk(r.ID)
+			hyps, ok := m.liveLedgerHyps(r.ID)
+			if !ok {
+				hyps = m.ledgerSummaryDisk(r.ID)
+			}
 			cd.HypTotal = len(hyps)
 			for _, h := range hyps {
 				switch h.Status {
@@ -508,6 +513,70 @@ func (m *Manager) RunCardDepthsBatch(ctx context.Context, runs []*store.Run) map
 		out[r.ID] = cd
 	}
 	return out
+}
+
+// liveLedgerHyps returns the in-memory ledger snapshot for runs executing in
+// this process (no disk I/O, no parse).
+func (m *Manager) liveLedgerHyps(runID string) ([]*orch.Hypothesis, bool) {
+	m.mu.Lock()
+	ar := m.active[runID]
+	m.mu.Unlock()
+	if ar == nil {
+		return nil, false
+	}
+	o := ar.orch.Load()
+	if o == nil {
+		return nil, false
+	}
+	ledger := o.LedgerHandle()
+	if ledger == nil {
+		return []*orch.Hypothesis{}, true
+	}
+	rawHyps, _ := ledger.SnapshotAll()
+	return rawHyps, true
+}
+
+type ledgerSummaryEntry struct {
+	path  string
+	size  int64
+	mtime time.Time
+	hyps  []*orch.Hypothesis
+}
+
+// ledgerSummaryDisk reads ledger.json hypotheses with a (path,size,mtime) cache.
+// The slice is treated as read-only by callers.
+func (m *Manager) ledgerSummaryDisk(runID string) []*orch.Hypothesis {
+	var bestPath string
+	var bestTime time.Time
+	var bestSize int64
+	for _, p := range m.ledgerCandidates(runID) {
+		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+			if bestPath == "" || st.ModTime().After(bestTime) {
+				bestPath, bestTime, bestSize = p, st.ModTime(), st.Size()
+			}
+		}
+	}
+	if bestPath == "" {
+		return nil
+	}
+	m.ledgerSumMu.Lock()
+	if e, ok := m.ledgerSummary[runID]; ok && e.path == bestPath && e.size == bestSize && e.mtime.Equal(bestTime) {
+		hyps := e.hyps
+		m.ledgerSumMu.Unlock()
+		return hyps
+	}
+	m.ledgerSumMu.Unlock()
+	hyps, _ := m.readLedgerDisk(runID)
+	if hyps == nil {
+		hyps = []*orch.Hypothesis{}
+	}
+	m.ledgerSumMu.Lock()
+	if m.ledgerSummary == nil {
+		m.ledgerSummary = map[string]*ledgerSummaryEntry{}
+	}
+	m.ledgerSummary[runID] = &ledgerSummaryEntry{path: bestPath, size: bestSize, mtime: bestTime, hyps: hyps}
+	m.ledgerSumMu.Unlock()
+	return hyps
 }
 
 // BatchQueueBlockedReasons computes blocked reasons for all queued runs in one pass.

@@ -16,6 +16,7 @@ import (
 	"github.com/telagod/safeguard/kernel/orch"
 	"github.com/telagod/safeguard/next/agents"
 	"github.com/telagod/safeguard/next/auth"
+	briefpkg "github.com/telagod/safeguard/next/brief"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
@@ -153,6 +154,7 @@ func New(s *Server) http.Handler {
 	mux.HandleFunc("POST /api/supervisor/instruct", s.handleSupervisorInstruct)
 	// Multi-Bot endpoints
 	mux.HandleFunc("GET /api/bots", s.handleListBots)
+	mux.HandleFunc("GET /api/chat/bootstrap", s.handleChatBootstrap)
 	mux.HandleFunc("GET /api/bots/templates", s.handleListBotTemplates)
 	mux.HandleFunc("POST /api/bots", s.handleCreateBot)
 	mux.HandleFunc("GET /api/bots/{id}", s.handleGetBot)
@@ -251,7 +253,7 @@ func New(s *Server) http.Handler {
 	if s.StaticFS != nil {
 		mux.Handle("/", spaHandler(s.StaticFS))
 	}
-	return s.withAuth(s.corsJSON(mux))
+	return s.withAuth(s.corsJSON(s.gzipAPI(mux)))
 }
 
 // publicPaths are reachable without a bearer token.
@@ -496,7 +498,11 @@ func (s *Server) handleRunStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	list, err := s.Store.ListRuns(r.Context(), 200)
+	limit := queryInt(r, "limit", 200)
+	if limit > 200 {
+		limit = 200
+	}
+	list, err := s.Store.ListRuns(r.Context(), limit)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -506,16 +512,16 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	type runCard struct {
 		*store.Run
-		VerifiedCount        int    `json:"verified_count"`
-		HypTotal             int    `json:"hyp_total"`
-		HypVerified          int    `json:"hyp_verified"`
-		HypActive            int    `json:"hyp_active"`
-		HypOpen              int    `json:"hyp_open"`
-		HypRefuted           int    `json:"hyp_refuted"`
-		ExpansionCycle       int    `json:"expansion_cycle"`
-		CurrentHypothesis    string `json:"current_hypothesis,omitempty"`
-		IsCVEFocused         bool   `json:"is_cve_focused"`
-		QueueBlockedReason   string `json:"queue_blocked_reason,omitempty"`
+		VerifiedCount      int    `json:"verified_count"`
+		HypTotal           int    `json:"hyp_total"`
+		HypVerified        int    `json:"hyp_verified"`
+		HypActive          int    `json:"hyp_active"`
+		HypOpen            int    `json:"hyp_open"`
+		HypRefuted         int    `json:"hyp_refuted"`
+		ExpansionCycle     int    `json:"expansion_cycle"`
+		CurrentHypothesis  string `json:"current_hypothesis,omitempty"`
+		IsCVEFocused       bool   `json:"is_cve_focused"`
+		QueueBlockedReason string `json:"queue_blocked_reason,omitempty"`
 	}
 	// One grouped query for verified-loot counts (this endpoint is polled by the
 	// home, runs and system pages; a per-run ListLoot loop was N+1 round-trips).
@@ -527,13 +533,20 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	// Batch-load Item numbers/titles for all referenced item_ids (avoids N+1 and 32-char hex display).
 	itemNums, itemTitles := s.lookupItemMeta(r.Context(), list)
 	depths := map[string]manager.RunCardDepth{}
+	briefs := map[string]*briefpkg.Card{}
 	if s.Manager != nil {
 		depths = s.Manager.RunCardDepthsBatch(r.Context(), list)
+		briefs = s.Manager.BriefsForBatch(r.Context(), list)
 	}
 	cards := make([]runCard, 0, len(list))
 	for _, run := range list {
 		d := depths[run.ID]
-		bc := s.briefForRun(r.Context(), run)
+		var bc *store.BriefCardData
+		if b := briefs[run.ID]; b != nil {
+			bc = manager.BriefMap(b)
+		} else {
+			bc = s.briefForRun(r.Context(), run)
+		}
 		run.Brief = bc
 		run.ItemNumber = itemNums[run.ItemID]
 		run.ItemTitle = itemTitles[run.ItemID]
@@ -743,7 +756,6 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Manager.ServeSSE(r.Context(), id, after, w, flusher.Flush)
 }
-
 
 func (s *Server) briefForRun(ctx context.Context, run *store.Run) *store.BriefCardData {
 	if s.Manager == nil || run == nil {

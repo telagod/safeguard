@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/telagod/safeguard/next/credvault"
 	"github.com/telagod/safeguard/next/store"
@@ -19,24 +21,26 @@ func (s *Server) vault() *credvault.Service {
 func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	v := s.vault()
 	if v == nil {
-		writeJSON(w, 200, map[string]any{"items": []*store.Credential{}, "total": 0, "counts": map[string]int{}})
+		writeJSON(w, 200, map[string]any{"items": []*store.Credential{}, "total": 0, "counts": map[string]int{}, "class_counts": map[string]int{}})
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	classFilter := strings.TrimSpace(r.URL.Query().Get("status_class"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
-		limit = 20000
+		limit = 200
+	}
+	if limit > 1000 {
+		// Legacy callers may explicitly request a larger page (bounded).
+		if limit > 5000 {
+			limit = 5000
+		}
 	}
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), StatusClass: classFilter, Limit: limit, Offset: offset}
-	if q != "" {
-		// Plaintext secrets are encrypted at rest, so fetch up to a generous window and
-		// filter in memory so searching raw keys works too.
-		f.Query = ""
-		f.Limit = 50000
-		f.Offset = 0
+	if offset < 0 {
+		offset = 0
 	}
+	f := store.CredentialFilter{Status: r.URL.Query().Get("status"), StatusClass: classFilter, Search: q, Limit: limit, Offset: offset}
 	items, total, counts, err := s.Store.ListCredentialsFiltered(r.Context(), f, func(enc string) string {
 		return v.DecryptString(enc)
 	})
@@ -44,33 +48,14 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if q != "" {
-		needle := strings.ToLower(q)
-		filtered := make([]*store.Credential, 0, len(items))
-		for _, c := range items {
-			if strings.Contains(strings.ToLower(c.Secret), needle) || strings.Contains(strings.ToLower(c.Provider), needle) ||
-				strings.Contains(strings.ToLower(c.SourcePath), needle) || strings.Contains(strings.ToLower(c.SourceURL), needle) ||
-				strings.Contains(strings.ToLower(c.BaseURL), needle) || strings.Contains(strings.ToLower(c.Kind), needle) ||
-				strings.Contains(strings.ToLower(c.StatusDetail), needle) {
-				filtered = append(filtered, c)
-			}
-		}
-		total = len(filtered)
-		items = filtered
-	}
 	if items == nil {
 		items = []*store.Credential{}
 	}
+	classCounts := s.credentialClassCountsCached(r)
 	if counts == nil {
 		counts = map[string]int{}
 	}
-	classCounts, _ := s.Store.StatusCountsByClass(r.Context())
-	// Always run backfill once (cheap no-op once all rows classified) so legacy rows carry class.
-	if len(classCounts) == 0 {
-		s.Store.BackfillStatusClasses(r.Context())
-		classCounts, _ = s.Store.StatusCountsByClass(r.Context())
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts, "class_counts": classCounts})
+	writeJSON(w, 200, map[string]any{"items": items, "total": total, "counts": counts, "class_counts": classCounts, "limit": limit, "offset": offset})
 }
 
 func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) {
@@ -142,4 +127,33 @@ func (s *Server) handleDeleteCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+var credCountsCache struct {
+	mu        sync.Mutex
+	class     map[string]int
+	at        time.Time
+	backfillR bool
+}
+
+func (s *Server) credentialClassCountsCached(r *http.Request) map[string]int {
+	credCountsCache.mu.Lock()
+	defer credCountsCache.mu.Unlock()
+	if credCountsCache.class != nil && time.Since(credCountsCache.at) < 10*time.Second {
+		return credCountsCache.class
+	}
+	classCounts, _ := s.Store.StatusCountsByClass(r.Context())
+	if len(classCounts) == 0 {
+		if !credCountsCache.backfillR {
+			credCountsCache.backfillR = true
+			s.Store.BackfillStatusClasses(r.Context())
+			classCounts, _ = s.Store.StatusCountsByClass(r.Context())
+		}
+	}
+	if classCounts == nil {
+		classCounts = map[string]int{}
+	}
+	credCountsCache.class = classCounts
+	credCountsCache.at = time.Now()
+	return classCounts
 }

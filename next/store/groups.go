@@ -164,7 +164,7 @@ func (s *Store) ListGroupChatsWithMembers(ctx context.Context) ([]*Chat, map[str
 		return nil, nil, err
 	}
 	members := map[string][]string{}
-	rows, err := s.pool.Query(ctx, `SELECT chat_id, bot_id FROM v2_chat_members ORDER BY joined_at ASC`)
+	rows, err := s.pool.Query(ctx, `SELECT cm.chat_id, cm.bot_id FROM v2_chat_members cm JOIN v2_chats c ON c.id=cm.chat_id WHERE c.kind='group' AND c.closed_at IS NULL ORDER BY cm.joined_at ASC`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -264,4 +264,25 @@ func (s *Store) refreshLegacyTemplateSouls(ctx context.Context) {
 			_, _ = s.pool.Exec(ctx, `UPDATE v2_bots SET soul=$1, updated_at=now() WHERE id=$2`, t.Soul, it.id)
 		}
 	}
+}
+
+// LastTextsByChatBatch returns the 140-rune truncated last message text per chat
+// in a single DISTINCT ON query (avoids per-group ListRecentChatMessages N+1).
+func (s *Store) LastTextsByChatBatch(ctx context.Context, chatIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(chatIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (chat_id) chat_id, left(text, 140) FROM v2_chat_messages WHERE chat_id = ANY($1) ORDER BY chat_id, id DESC`, chatIDs)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, txt string
+		if rows.Scan(&cid, &txt) == nil {
+			out[cid] = txt
+		}
+	}
+	return out, rows.Err()
 }

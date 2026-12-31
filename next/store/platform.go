@@ -27,6 +27,29 @@ func (s *Store) GetSetting(ctx context.Context, key string) (value []byte, enc s
 	return value, enc, true, nil
 }
 
+// GetSettingsValues batch-reads non-encrypted v2_settings values by key in one
+// round-trip (used by /api/runs to avoid one SELECT per run for briefs).
+func (s *Store) GetSettingsValues(ctx context.Context, keys []string) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT key, value FROM v2_settings WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var v []byte
+		if err := rows.Scan(&k, &v); err != nil {
+			return out, err
+		}
+		out[k] = v
+	}
+	return out, rows.Err()
+}
+
 // SetSetting upserts a JSON value (enc may be empty).
 func (s *Store) SetSetting(ctx context.Context, key string, value any, enc string) error {
 	b, err := json.Marshal(value)

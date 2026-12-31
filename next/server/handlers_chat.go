@@ -198,6 +198,24 @@ func (s *Server) handleResetChat(w http.ResponseWriter, r *http.Request) {
 // --- Items ---
 
 func (s *Server) handleListItems(w http.ResponseWriter, r *http.Request) {
+	if rawIDs := strings.TrimSpace(r.URL.Query().Get("ids")); rawIDs != "" {
+		var nums []int64
+		for _, part := range strings.Split(rawIDs, ",") {
+			if n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(part, "#")), 10, 64); err == nil && n > 0 {
+				nums = append(nums, n)
+			}
+		}
+		items, err := s.Store.ListItemsByNumbers(r.Context(), nums)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if items == nil {
+			items = []*store.Item{}
+		}
+		writeJSON(w, 200, map[string]any{"items": items})
+		return
+	}
 	items, err := s.Store.ListItemsFiltered(r.Context(), r.URL.Query().Get("status"), r.URL.Query().Get("bot_id"), queryInt(r, "limit", 50))
 	if err != nil {
 		writeErr(w, 500, err.Error())

@@ -45,7 +45,8 @@ type Credential struct {
 type CredentialFilter struct {
 	Status      string
 	StatusClass string
-	Query       string
+	Query       string // non-secret metadata SQL filter (legacy)
+	Search      string // case-insensitive search across secret plaintext AND metadata
 	Limit       int
 	Offset      int
 }
@@ -194,14 +195,12 @@ func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter,
 		args = append(args, f.Status)
 		conds = append(conds, `status=$`+itoaSQL(len(args)))
 	}
-	if strings.TrimSpace(f.Query) != "" {
-		// Secrets are encrypted at rest; match provider/kind/source/url in SQL and
-		// also do plaintext secret substring filtering in the handler when asked.
-		args = append(args, "%"+strings.TrimSpace(f.Query)+"%")
-		p := `$` + itoaSQL(len(args))
-		conds = append(conds, `(provider ILIKE `+p+` OR kind ILIKE `+p+` OR source_url ILIKE `+p+` OR source_path ILIKE `+p+` OR base_url ILIKE `+p+` OR status_detail ILIKE `+p+`)`)
-	}
+	// Free-text query (`Search`) may match the decrypted secret plaintext, so it
+	// is applied post-decryption below instead of restricting SQL by ciphertext.
 	where := strings.Join(conds, " AND ")
+	if strings.TrimSpace(f.Search) != "" {
+		return s.listCredentialsSearch(ctx, f, strings.ToLower(strings.TrimSpace(f.Search)), where, args, limit, offset, decryptFn)
+	}
 	var total int
 	countArgs := append([]any(nil), args...)
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_credentials WHERE `+where, countArgs...).Scan(&total); err != nil {
@@ -380,4 +379,69 @@ func (s *Store) BackfillStatusClasses(ctx context.Context) int {
 		}
 	}
 	return updated
+}
+
+// listCredentialsSearch filters by plaintext secret (and metadata) in a single
+// streaming pass, keeping exact `total` and SQL-identical ordering, then returns
+// only the requested [offset, offset+limit) page (decrypting only those rows).
+func (s *Store) listCredentialsSearch(ctx context.Context, f CredentialFilter, needle, where string, args []any, limit, offset int, decryptFn func(string) string) ([]*Credential, int, map[string]int, error) {
+	q := `SELECT ` + credCols + ` FROM v2_credentials WHERE ` + where +
+		` ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer rows.Close()
+	// Keep only matched lightweight IDs + positions so we do not retain 4098
+	// decrypted secrets in memory; re-fetch just the page's secrets below.
+	type ref struct{ id int64 }
+	matched := []ref{}
+	for rows.Next() {
+		c, err := scanCred(rows, decryptFn)
+		if err != nil {
+			continue
+		}
+		if strings.Contains(strings.ToLower(c.Secret), needle) ||
+			strings.Contains(strings.ToLower(c.Provider), needle) ||
+			strings.Contains(strings.ToLower(c.Kind), needle) ||
+			strings.Contains(strings.ToLower(c.SourcePath), needle) ||
+			strings.Contains(strings.ToLower(c.SourceURL), needle) ||
+			strings.Contains(strings.ToLower(c.BaseURL), needle) ||
+			strings.Contains(strings.ToLower(c.StatusDetail), needle) {
+			matched = append(matched, ref{id: c.ID})
+		}
+	}
+	total := len(matched)
+	if offset >= total {
+		counts, _ := s.CountCredentialsByStatus(ctx)
+		return []*Credential{}, total, counts, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	ids := make([]int64, 0, end-offset)
+	for _, m := range matched[offset:end] {
+		ids = append(ids, m.id)
+	}
+	// Batch fetch the page rows (decrypt at most `limit` rows).
+	rows2, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM v2_credentials WHERE id = ANY($1) ORDER BY CASE status WHEN 'live' THEN 0 WHEN 'unverified' THEN 1 ELSE 2 END, updated_at DESC`, ids)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer rows2.Close()
+	byID := make(map[int64]*Credential, len(ids))
+	for rows2.Next() {
+		if c, err := scanCred(rows2, decryptFn); err == nil {
+			byID[c.ID] = c
+		}
+	}
+	out := make([]*Credential, 0, len(ids))
+	for _, id := range ids {
+		if c, ok := byID[id]; ok {
+			out = append(out, c)
+		}
+	}
+	counts, _ := s.CountCredentialsByStatus(ctx)
+	return out, total, counts, nil
 }

@@ -454,3 +454,29 @@ func (s *Store) SetBotState(ctx context.Context, id, state string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE v2_bots SET state=$2, updated_at=now() WHERE id=$1`, id, state)
 	return err
 }
+
+// BotRuntimeCountsBatch returns per-bot [pendingWakeups, activeRuns, needsYouItems]
+// in three grouped queries total (replacing the 3-per-bot N+1 loop in BotInfo).
+func (s *Store) BotRuntimeCountsBatch(ctx context.Context) (map[string][3]int, error) {
+	out := map[string][3]int{}
+	rows, err := s.pool.Query(ctx, `
+        SELECT bot_id, wk, runs, needs_you FROM (
+            SELECT b.id AS bot_id,
+                COALESCE((SELECT count(*) FROM v2_wakeups w WHERE w.agent='bot:'||b.id AND w.status IN ('pending','claimed')),0) AS wk,
+                COALESCE((SELECT count(*) FROM v2_runs r WHERE r.bot_id=b.id AND r.status='running'),0) AS runs,
+                COALESCE((SELECT count(*) FROM v2_items i WHERE i.bot_id=b.id AND i.status='needs_you'),0) AS needs_you
+            FROM v2_bots b
+        ) sub`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var a, b, c int
+		if rows.Scan(&id, &a, &b, &c) == nil {
+			out[id] = [3]int{a, b, c}
+		}
+	}
+	return out, rows.Err()
+}

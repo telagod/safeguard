@@ -14,7 +14,16 @@ func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgents(w) {
 		return
 	}
-	list, chiefID, err := s.Agents.ListBotsInfo(r.Context())
+	var (
+		list    []agents.BotInfo
+		chiefID string
+		err     error
+	)
+	if r.URL.Query().Get("lite") == "1" {
+		list, chiefID, err = s.Agents.ListBotsInfoLite(r.Context())
+	} else {
+		list, chiefID, err = s.Agents.ListBotsInfo(r.Context())
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

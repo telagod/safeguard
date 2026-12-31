@@ -27,6 +27,36 @@ func (m *Manager) BriefFor(ctx context.Context, r *store.Run) *briefpkg.Card {
 	return &c
 }
 
+// BriefsForBatch resolves brief cards for a page of runs with ONE batched
+// v2_settings query instead of N sequential GetSetting round-trips.
+func (m *Manager) BriefsForBatch(ctx context.Context, runs []*store.Run) map[string]*briefpkg.Card {
+	out := make(map[string]*briefpkg.Card, len(runs))
+	if m.store == nil || len(runs) == 0 {
+		return out
+	}
+	keys := make([]string, 0, len(runs))
+	for _, r := range runs {
+		if r != nil {
+			keys = append(keys, "run_brief_v1:"+r.ID)
+		}
+	}
+	raws, err := m.store.GetSettingsValues(ctx, keys)
+	if err != nil {
+		raws = map[string][]byte{}
+	}
+	ref := m.BriefRefiner()
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		raw, found := raws["run_brief_v1:"+r.ID]
+		c, _ := ref.Resolve(ctx, r.ID, r.Objective, r.Target, raw, found, m.refineBriefWithLLM)
+		card := c
+		out[r.ID] = &card
+	}
+	return out
+}
+
 // BriefMap converts brief.Card into store.BriefCardData for Run JSON embedding.
 func BriefMap(c *briefpkg.Card) *store.BriefCardData {
 	if c == nil {

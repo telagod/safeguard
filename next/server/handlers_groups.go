@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"mime"
@@ -19,39 +20,82 @@ import (
 
 // --- Group chats ---
 
-func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAgents(w) {
-		return
-	}
-	chats, members, err := s.Store.ListGroupChatsWithMembers(r.Context())
+type groupView struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Title     string   `json:"title"`
+	BotIDs    []string `json:"bot_ids"`
+	LastText  string   `json:"last_text,omitempty"`
+	UpdatedAt string   `json:"updated_at"`
+}
+
+func (s *Server) listGroupViews(ctx context.Context) ([]groupView, error) {
+	chats, members, err := s.Store.ListGroupChatsWithMembers(ctx)
 	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
+		return nil, err
 	}
-	type groupView struct {
-		ID        string   `json:"id"`
-		Kind      string   `json:"kind"`
-		Title     string   `json:"title"`
-		BotIDs    []string `json:"bot_ids"`
-		LastText  string   `json:"last_text,omitempty"`
-		UpdatedAt string   `json:"updated_at"`
+	chatIDs := make([]string, 0, len(chats))
+	for _, c := range chats {
+		chatIDs = append(chatIDs, c.ID)
 	}
+	lastTexts, _ := s.Store.LastTextsByChatBatch(ctx, chatIDs)
 	out := make([]groupView, 0, len(chats))
 	for _, c := range chats {
-		lastText := ""
-		if msgs, err := s.Store.ListRecentChatMessages(r.Context(), c.ID, 1); err == nil && len(msgs) > 0 {
-			lastText = truncRunesLocal(msgs[0].Text, 140)
-		}
 		ids := members[c.ID]
 		if ids == nil {
 			ids = []string{}
 		}
 		out = append(out, groupView{
 			ID: c.ID, Kind: c.Kind, Title: c.Title, BotIDs: ids,
-			LastText: lastText, UpdatedAt: c.LastActivityAt.Format(time.RFC3339),
+			LastText: lastTexts[c.ID], UpdatedAt: c.LastActivityAt.Format(time.RFC3339),
 		})
 	}
+	return out, nil
+}
+
+func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgents(w) {
+		return
+	}
+	out, err := s.listGroupViews(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	writeJSON(w, 200, map[string]any{"items": out})
+}
+
+// handleChatBootstrap returns the chat page's initial sidebar payload (bots,
+// groups, chief_id) in one fast request with batched count/preview queries.
+func (s *Server) handleChatBootstrap(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAgents(w) {
+		return
+	}
+	lite := r.URL.Query().Get("lite") == "1"
+	_ = lite
+	var (
+		bots    []agents.BotInfo
+		chiefID string
+		err     error
+	)
+	if s.Agents != nil {
+		bots, chiefID, err = s.Agents.ListBotsInfoLite(r.Context())
+	} else {
+		bots, err = nil, nil
+	}
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if bots == nil {
+		bots = []agents.BotInfo{}
+	}
+	groups, err := s.listGroupViews(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"bots": bots, "groups": groups, "chief_id": chiefID})
 }
 
 func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {

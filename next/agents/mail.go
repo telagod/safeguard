@@ -430,9 +430,44 @@ func (s *Service) ListBotsInfo(ctx context.Context) ([]BotInfo, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	counts, _ := s.st.BotRuntimeCountsBatch(ctx)
 	out := make([]BotInfo, 0, len(bots))
 	for _, b := range bots {
-		out = append(out, s.BotInfo(ctx, b))
+		info := BotInfo{Bot: *b}
+		if c, ok := counts[b.ID]; ok {
+			info.PendingWakeups, info.ActiveRuns, info.NeedsYouItems = c[0], c[1], c[2]
+		}
+		out = append(out, info)
 	}
 	return out, chief.ID, nil
+}
+
+// ListBotsInfoLite is the fast path for chat bootstrap and `?lite=1` polling:
+// it skips the per-call EnsureChiefBot home-chat GetChat round-trip when a chief
+// already exists and uses batched GROUP BY counts for all bots.
+func (s *Service) ListBotsInfoLite(ctx context.Context) ([]BotInfo, string, error) {
+	chiefID := ""
+	if c, err := s.st.GetChiefBot(ctx); err == nil {
+		chiefID = c.ID
+	} else {
+		chief, err := s.EnsureChiefBot(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		chiefID = chief.ID
+	}
+	bots, err := s.st.ListBots(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	counts, _ := s.st.BotRuntimeCountsBatch(ctx)
+	out := make([]BotInfo, 0, len(bots))
+	for _, b := range bots {
+		info := BotInfo{Bot: *b}
+		if c, ok := counts[b.ID]; ok {
+			info.PendingWakeups, info.ActiveRuns, info.NeedsYouItems = c[0], c[1], c[2]
+		}
+		out = append(out, info)
+	}
+	return out, chiefID, nil
 }

@@ -950,3 +950,28 @@ func (s *Store) ListRecentWakeups(ctx context.Context, limit int) ([]Wakeup, err
 	}
 	return out, rows.Err()
 }
+
+// ListItemsByNumbers batch-fetches items by their numeric Item number (used by
+// /api/items?ids=1,2,3 so the UI never downloads the whole items list for badges).
+func (s *Store) ListItemsByNumbers(ctx context.Context, nums []int64) ([]*Item, error) {
+	if len(nums) == 0 {
+		return []*Item{}, nil
+	}
+	if len(nums) > 200 {
+		nums = nums[:200]
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+itemCols+` FROM v2_items WHERE number = ANY($1) ORDER BY number DESC`, nums)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Item{}
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
