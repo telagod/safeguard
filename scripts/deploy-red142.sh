@@ -84,6 +84,8 @@ tar -czf - -C "$TMP_BUNDLE" . | remote "set -e
   tar -xzf - -C '$REMOTE_DIR'
   cd '$REMOTE_DIR'
   if [ -d .git ]; then
+    chown -R 0:0 .git 2>/dev/null || true
+    git config --global --add safe.directory '$REMOTE_DIR' >/dev/null 2>&1 || true
     git fetch origin feat/infra-rewrite >/dev/null 2>&1 || true
     # Point HEAD & index at deployed commit WITHOUT clobbering next.env or data/ (untracked).
     git reset --hard '$COMMIT' >/dev/null 2>&1 || true
