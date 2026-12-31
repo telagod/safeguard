@@ -28,3 +28,4 @@ next/web-src/node_modules
 next/web-src/.next
 next/web-src/out
 next/web/dist
+!next/web/dist
