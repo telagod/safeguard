@@ -430,7 +430,7 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
   - `reject` 规则仅对请求形状类 4xx 生效；遇到 `408/429/5xx` 一律按渠道故障 `failover` 处理，且 `recordFailure` 对 408/429/5xx 即使命中 `reject` 规则也照常 `health.Trip` 记入熔断与软降级统计。
   - 回归测试覆盖：429 + `Retries=20` + `retry_same` 规则下失败渠道最多调 3 次即切到健康成员一次成功；`5xx: reject` 规则下仍自动切换且失败成员健康计数增加。
 
-### 14.4 平台默认模型渠道切换立即生效修复（`3426e8c4`）
+### 14.4 平台默认模型渠道切换立即生效修复（`3426e8c4` / `6b205921`）
 
 - **现象**：主人在「模型页」把默认激活渠道切换为新渠道后，平台调用量仍绝大多数打在旧默认渠道上（线上实测 30 分钟内 `a6` profile 8 被调 609 次，`super` profile 13 仅 91 次）。
 - **根因（三处叠加）**：
@@ -440,6 +440,7 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 - **修复**：
   - 未显式指定 `model_config_id` 时 DB 保持存 `0`（仅做存在性校验）；`chainProvider` 每次 LLM 请求都会重新 `resolveMembers` 读取 `is_default`，因此在跑 Worker 任务**下一轮 LLM 请求即切到新默认渠道**，无需重启或重排。
   - `models.Manager.SetDefault` 成功后顺带调用 `Store.UnpinImplicitActiveRuns`：把所有 `status IN ('running','queued')`、`model_config_id` 等于**旧默认渠道 ID** 且 `profile_ids` 为空/`[0]` 的任务清回 `model_config_id=0`（用户显式指定了 `profile_ids` 或多模型链的不动）。
+  - 运行中的 `execute()` 在启动时捕获的 `r.ModelConfigID` 快照原本终生不变，即便事后改库/切默认渠道内存快照仍是旧 ID；为此 `chainProvider` 增加 `WithDynamicPinned` 回调，凡未显式指定 `profile_ids` 链的运行中 Worker 每次 LLM 请求前实时读 `v2_runs.model_config_id` 决定 `pinnedID`（`6b205921`）。实测上线后 30 秒内 Worker 主流量（41 次）全部切到默认 `super(13)`，仅偶发报错时触发池内兜底。
   - Bot 未单独绑定模型时（`pinned==0` 且池开启），构建 `chainIDs` 后强制把**当前健康的默认渠道放到链首**，历史 auto-select 优胜渠道退居第二顺位兜底；若默认渠道熔断打开则仍自动跳过防卡死。
 
 ## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
