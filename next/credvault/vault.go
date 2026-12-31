@@ -24,12 +24,12 @@ import (
 
 // Service wraps Store + SecretBox + DefaultCredentialVerifier.
 type Service struct {
-	st      *store.Store
-	box     *models.SecretBox
+	st       *store.Store
+	box      *models.SecretBox
 	verifier *orch.DefaultCredentialVerifier
 
-	mu       sync.Mutex
-	probing  map[string]bool
+	mu      sync.Mutex
+	probing map[string]bool
 }
 
 func New(st *store.Store, box *models.SecretBox) *Service {
@@ -159,6 +159,11 @@ func (s *Service) ProbeValue(ctx context.Context, c *store.Credential) (*store.C
 	if len([]rune(detail)) > 500 {
 		detail = string([]rune(detail)[:500]) + "…"
 	}
+	// If adaptive verification determined the real provider (e.g. AQ. key bound
+	// to AI Studio vs Vertex Express), correct the stored classification.
+	if prov := strings.TrimSpace(out.Provider); prov != "" && prov != c.Provider {
+		_ = s.st.UpdateCredentialProvider(ctx, c.ID, prov, "")
+	}
 	_ = s.st.UpdateCredentialProbeResult(ctx, c.ID, status, detail, mc, qual.SpendCapacityUSD, qual.SpendCapacityKnown)
 	updated, err := s.st.GetCredential(ctx, c.ID, s.decrypt)
 	if err == nil && updated != nil {
@@ -203,7 +208,7 @@ func (s *Service) tryClaimCredentialLoot(ctx context.Context, c *store.Credentia
 			Kind: "credential", Target: firstNonEmptyStr(c.BaseURL, c.SourceURL, c.Provider), VulnClass: "credential",
 			Title: "可用明文凭据 (" + c.Provider + ")", Category: "credential", Severity: "high", SeveritySource: "auto",
 			Plain: "在目标上提取到的凭据已通过存活验证（完整明文已入库凭据库）",
-			Fix: "立即吊销并轮换该凭据，封堵泄露源头", Verdict: "verified", Qualification: "qualified",
+			Fix:   "立即吊销并轮换该凭据，封堵泄露源头", Verdict: "verified", Qualification: "qualified",
 			SpendUSD: c.SpendUSD, SpendKnown: c.SpendKnown,
 			SecretEnc: enc,
 		})
@@ -246,6 +251,10 @@ func (s *Service) RunJanitorLoop(ctx context.Context, workspaceRoot string) {
 	case <-initT.C:
 		s.harvestWorkspaceFiles(ctx, workspaceRoot)
 		s.probeBatch(ctx)
+		// One-time background re-verification of Google AQ. keys whose stored
+		// provider may be wrong from the old prefix-only classifier (AQ. was
+		// hardcoded to vertex_ai though Google also issues it for AI Studio).
+		s.recheckGoogleAQKeysAsync(ctx)
 	}
 	for {
 		select {
@@ -375,7 +384,9 @@ func (s *Service) probeBatch(ctx context.Context) {
 		return
 	}
 	for _, c := range cands {
-		if full, err := s.st.GetCredential(ctx, c.ID, s.decrypt); err == nil && full != nil { c.Secret = full.Secret }
+		if full, err := s.st.GetCredential(ctx, c.ID, s.decrypt); err == nil && full != nil {
+			c.Secret = full.Secret
+		}
 		_, _ = s.ProbeValue(ctx, c)
 	}
 }
@@ -387,7 +398,9 @@ func guessProvider(secret, contextText string) string {
 	}
 	switch {
 	case strings.HasPrefix(secret, "AIza") || strings.HasPrefix(secret, "AQ."):
-		return "gemini"
+		// AQ. is issued for both AI Studio auth keys and Vertex AI Express; the
+		// verifier resolves the actual surface by probing both endpoints.
+		return "aistudio"
 	case strings.HasPrefix(secret, "sk-ant-"):
 		return "anthropic"
 	case strings.HasPrefix(secret, "ghp_") || strings.HasPrefix(secret, "github_pat_"):
@@ -443,4 +456,46 @@ func (s *Service) GetBySecret(ctx context.Context, secret string) (*store.Creden
 // ProbeResultBySecret fetches a freshly decrypted credential by its plaintext value.
 func (s *Service) ProbeResultBySecret(ctx context.Context, secret string) (*store.Credential, error) {
 	return s.GetBySecret(ctx, secret)
+}
+
+// recheckGoogleAQKeysAsync re-probes every stored AQ.-prefixed credential in the
+// background so adaptive dual-surface verification corrects provider/status.
+func (s *Service) recheckGoogleAQKeysAsync(ctx context.Context) {
+	go func() {
+		// Give startup a few seconds before scanning.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		rows, err := s.st.Pool().Query(ctx, `SELECT id FROM v2_credentials WHERE provider IN ('vertex_ai','aistudio','gemini') OR status_detail ILIKE '%vertex%' OR status_detail ILIKE '%AI Studio%' ORDER BY id ASC LIMIT 2000`)
+		if err != nil {
+			return
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			c, gerr := s.st.GetCredential(ctx, id, s.decrypt)
+			if gerr != nil || c == nil || !strings.HasPrefix(strings.TrimSpace(c.Secret), "AQ.") {
+				continue
+			}
+			pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			_, _ = s.ProbeValue(pctx, c)
+			cancel()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+	}()
 }

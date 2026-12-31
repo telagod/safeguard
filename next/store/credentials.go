@@ -221,6 +221,17 @@ func (s *Store) UpdateCredentialProbeResult(ctx context.Context, id int64, statu
 	return err
 }
 
+// UpdateCredentialProvider corrects a credential's provider/kind after adaptive
+// verification determined the actual surface (e.g. AQ. key bound to AI Studio
+// rather than Vertex Express).
+func (s *Store) UpdateCredentialProvider(ctx context.Context, id int64, provider, kind string) error {
+	if strings.TrimSpace(provider) == "" {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE v2_credentials SET provider=$2, kind=CASE WHEN $3 <> '' THEN $3 ELSE kind END, updated_at=now() WHERE id=$1`, id, provider, strings.TrimSpace(kind))
+	return err
+}
+
 func (s *Store) DeleteCredential(ctx context.Context, id int64) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM v2_credentials WHERE id=$1`, id)
 	return err

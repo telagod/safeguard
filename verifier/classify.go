@@ -212,7 +212,7 @@ var officialPrefixRules = []officialPrefixRule{
 	{[]string{"pcsk_"}, "pinecone", "pinecone", KeyOriginOfficial, "ai-llm"},
 	{[]string{"bce-v3/ALTAK-"}, "qianfan", "qianfan", KeyOriginOfficial, "ai-llm"},
 	{[]string{"AIza"}, "aistudio", "gemini", KeyOriginOfficial, "ai-llm"},
-	{[]string{"AQ."}, "vertex_ai", "vertex_express", KeyOriginOfficial, "ai-llm"},
+	{[]string{"AQ."}, "aistudio", "gemini", KeyOriginOfficial, "ai-llm"},
 	{[]string{"ABSK", "bedrock-api-key-"}, "aws_bedrock", "aws_bedrock_api_key", KeyOriginOfficial, "ai-llm"},
 	{[]string{"ghp_", "github_pat_", "gho_", "ghs_", "ghr_", "ghu_"}, "github", "github_pat", KeyOriginCloudIAM, "cloud-iam"},
 	{[]string{"glpat-", "glrt-", "gldt-", "glcbt-", "gloas-", "glptt-", "glsoat-", "glft-", "glffct-", "glimt-"}, "gitlab", "gitlab_pat", KeyOriginCloudIAM, "cloud-iam"},
@@ -275,6 +275,13 @@ func ClassifySecret(secret, secretKind, baseURL, rawText string) SecretClassific
 					provider, k := r.provider, r.kind
 					if provider == "aws_iam" && strings.Contains(hay, "bedrock") {
 						provider = "aws_bedrock"
+					}
+					// Google AQ. keys are issued for BOTH AI Studio (auth keys) and
+					// Vertex AI Express; the prefix alone cannot distinguish them.
+					// Default to AI Studio; explicit Vertex labels/context/endpoint
+					// override to vertex_ai.
+					if pf == "AQ." && aqHasVertexContext(hay, window, directLabel, host) {
+						provider, k = "vertex_ai", "vertex_express"
 					}
 					return SecretClassification{Provider: provider, Kind: k, Origin: r.origin, Category: r.category, Reason: "official key prefix " + pf}
 				}
@@ -1036,4 +1043,29 @@ func IsOfficialVendorProvider(provider string) bool {
 func IsGatewayProvider(provider string) bool {
 	o := originForProvider(strings.ToLower(strings.TrimSpace(provider)))
 	return o == KeyOriginGateway || o == KeyOriginAgentPlatform
+}
+
+// aqHasVertexContext reports whether nearby labels/context/endpoint explicitly
+// indicate a Vertex AI Express key rather than an AI Studio auth key.
+func aqHasVertexContext(hay, window, directLabel, host string) bool {
+	if directLabel != "" {
+		if p, _ := matchLabel(directLabel, officialLabelPatterns); p == "vertex_ai" {
+			return true
+		}
+		if p, _ := matchLabel(directLabel, gatewayLabelPatterns); p == "vertex_ai" {
+			return true
+		}
+	}
+	if host == "aiplatform.googleapis.com" || host == "vertexai.googleapis.com" || strings.HasSuffix(host, "-aiplatform.googleapis.com") {
+		return true
+	}
+	for _, kw := range []string{"vertex_api_key", "vertex_ai_api_key", "google_vertex", "vertex ai", "vertexai", "aiplatform.googleapis.com", "vertex express", "vertex_express"} {
+		if strings.Contains(window, kw) {
+			return true
+		}
+	}
+	if strings.Contains(hay, "vertex") && !strings.Contains(window, "gemini api") {
+		return true
+	}
+	return false
 }

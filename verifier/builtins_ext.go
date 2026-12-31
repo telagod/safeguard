@@ -93,7 +93,16 @@ func verifyVertexAIKey(ctx context.Context, cand CandidateContext, clientFn HTTP
 			strings.Contains(low, "credentials_missing") || strings.Contains(low, "api keys are not supported") {
 			return makeBuiltinOutcome(started, "vertex_ai_key", "ai-llm", "vertex_ai", LivenessRevoked, "P3", fmt.Sprintf("Vertex AI API key invalid/unsupported (HTTP %d)", st), "POST "+vURL, st, excerpt, nil, nil)
 		}
-		if st == 403 && (strings.Contains(low, "permission") || strings.Contains(low, "has not been used") || strings.Contains(low, "service_disabled")) {
+		if st == 403 && (strings.Contains(low, "service_disabled") || strings.Contains(low, "has not been used") || strings.Contains(low, "api_key_service_blocked") || strings.Contains(low, "api not enabled") || strings.Contains(low, "not enabled")) {
+			// AQ. keys are issued for BOTH AI Studio and Vertex Express. A 403
+			// "API not enabled / blocked" on aiplatform means this key is bound to
+			// the Gemini API (AI Studio) surface: probe the Studio endpoint.
+			if fb, ok := fallbackToAIStudio(ctx, cand, clientFn, allowLoopback, "Vertex AI 403 service-disabled → 该 AQ. key 绑定的是 Gemini API (AI Studio)，已改测 AI Studio 端点"); ok {
+				return fb
+			}
+			return makeBuiltinOutcome(started, "vertex_ai_key", "ai-llm", "vertex_ai", LivenessLimited, "P2", "Vertex AI key authenticated but API/permission restricted (HTTP 403)", "POST "+vURL, st, excerpt, proof, map[string]any{"quota_note": "403 restricted"})
+		}
+		if st == 403 {
 			return makeBuiltinOutcome(started, "vertex_ai_key", "ai-llm", "vertex_ai", LivenessLimited, "P2", "Vertex AI key authenticated but API/permission restricted (HTTP 403)", "POST "+vURL, st, excerpt, proof, map[string]any{"quota_note": "403 restricted"})
 		}
 		return makeBuiltinOutcome(started, "vertex_ai_key", "ai-llm", "vertex_ai", LivenessRevoked, "P3", fmt.Sprintf("Vertex AI API key rejected (HTTP %d)", st), "POST "+vURL, st, excerpt, nil, nil)
@@ -784,4 +793,28 @@ func alibabaCanonicalQuery(params map[string]string) string {
 		parts = append(parts, alibabaPercentEncode(k)+"="+alibabaPercentEncode(params[k]))
 	}
 	return strings.Join(parts, "&")
+}
+
+// fallbackToAIStudio runs the AI Studio (Gemini API) probe for an AQ. key that
+// turned out to be bound to the Gemini API rather than Vertex Express. It keeps
+// the original Vertex attempt note in metadata for auditability.
+func fallbackToAIStudio(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool, note string) (Outcome, bool) {
+	studio := cand
+	// Force the AI Studio host unless this is a loopback test server: an
+	// aiplatform BaseURL contains "googleapis" and would otherwise be reused by
+	// verifyGeminiKey's host matcher.
+	if !(allowLoopback && isLoopbackCandidate(cand)) {
+		studio.BaseURL = ""
+	}
+	out := verifyGeminiKey(ctx, studio, clientFn, allowLoopback)
+	if out.Matched && (out.Liveness == LivenessLive || out.Liveness == LivenessLimited || out.Liveness == LivenessUnverified) {
+		if out.Metadata == nil {
+			out.Metadata = map[string]any{}
+		}
+		out.Metadata["adaptive_fallback"] = note
+		out.VerifierKey = "gemini_key"
+		out.Provider = "aistudio"
+		return out, true
+	}
+	return out, false
 }

@@ -889,7 +889,20 @@ func verifyGeminiKey(ctx context.Context, cand CandidateContext, clientFn HTTPCl
 		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessUnreachable, "P2", "Google AI Studio unreachable: "+err.Error(), "GET "+u, 0, redactSecretsInText(err.Error(), cand.Secret), nil, nil)
 	}
 	excerpt := redactSecretsInText(truncateExcerpt(body, 400), cand.Secret)
+	lowBody := strings.ToLower(body)
+	if st == 400 && (strings.Contains(lowBody, "location is not supported") || strings.Contains(lowBody, "failed_precondition")) {
+		// Auth passed; only this egress region is blocked from calling the Gemini API.
+		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessLimited, "P2", "Google AI Studio key accepted but this egress region is not supported (HTTP 400 FAILED_PRECONDITION)", "GET "+u, st, excerpt, nil, map[string]any{"quota_note": "region blocked (egress location unsupported)"})
+	}
 	if st == 400 || st == 401 || st == 403 {
+		// AQ. keys are issued for both AI Studio and Vertex Express. If the Studio
+		// endpoint rejects an AQ. key, it may be a Vertex-Express-bound key: try the
+		// Vertex surface before declaring it revoked.
+		if strings.HasPrefix(strings.TrimSpace(cand.Secret), "AQ.") {
+			if fb, ok := fallbackToVertexExpress(ctx, cand, clientFn, allowLoopback); ok {
+				return fb
+			}
+		}
 		return makeBuiltinOutcome(started, "gemini_key", "ai-llm", "aistudio", LivenessRevoked, "P3", fmt.Sprintf("Google AI Studio key invalid/Maps-only/rejected (HTTP %d)", st), "GET "+u, st, excerpt, nil, map[string]any{"quota_note": fmt.Sprintf("HTTP %d revoked", st)})
 	}
 	if st == 200 && strings.Contains(body, `"models"`) {
@@ -1325,4 +1338,20 @@ func verifyElasticsearchUnauth(ctx context.Context, cand CandidateContext, clien
 		return makeBuiltinOutcome(started, "elasticsearch_unauth", "data-infra", "elasticsearch", LivenessRevoked, "P3", fmt.Sprintf("Elasticsearch enforces authentication (HTTP %d)", st), "GET "+u, st, excerpt, nil, nil)
 	}
 	return makeBuiltinOutcome(started, "elasticsearch_unauth", "data-infra", "elasticsearch", LivenessUnverified, "P2", fmt.Sprintf("Unexpected Elasticsearch status HTTP %d", st), "GET "+u, st, excerpt, nil, nil)
+}
+
+// fallbackToVertexExpress runs the Vertex Express probe for an AQ. key that the
+// AI Studio endpoint rejected (the key is likely bound to Vertex Express).
+func fallbackToVertexExpress(ctx context.Context, cand CandidateContext, clientFn HTTPClientProvider, allowLoopback bool) (Outcome, bool) {
+	// Pass cand unchanged: verifyVertexAIKey maps non-aiplatform BaseURL to the
+	// official aiplatform host while preserving test loopback servers.
+	out := verifyVertexAIKey(ctx, cand, clientFn, allowLoopback)
+	if out.Matched && (out.Liveness == LivenessLive || out.Liveness == LivenessLimited) {
+		if out.Metadata == nil {
+			out.Metadata = map[string]any{}
+		}
+		out.Metadata["adaptive_fallback"] = "AI Studio 拒绝 AQ. key → 改测 Vertex Express 成功"
+		return out, true
+	}
+	return out, false
 }

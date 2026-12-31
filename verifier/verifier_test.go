@@ -282,7 +282,8 @@ func TestSelectBuiltinVerifierCoversNewCredentialFamilies(t *testing.T) {
 		cand CandidateContext
 		want string
 	}{
-		{"vertex AQ key", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "vertex_ai_key"},
+		{"naked AQ key defaults to Gemini API (AI Studio) with adaptive Vertex fallback", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "gemini_key"},
+		{"AQ key with explicit VERTEX_API_KEY label selects vertex_ai_key", CandidateContext{Secret: "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4", RawText: "VERTEX_API_KEY=AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"}, "vertex_ai_key"},
 		{"bedrock ABSK bearer", CandidateContext{Secret: "ABSKQmVkcm9ja0FQSUtleTo5eEsybVA3cVI0dk44d1ozYlk2Y1QxaEo1ZkQwc0cyYUw5b1g3cE00blE4clQzdlc2eUIxY0U1aEowa0Qyc0Y="}, "bedrock_api_key"},
 		{"bedrock short-lived", CandidateContext{Secret: "bedrock-api-key-YmVkcm9jay5hbWF6b25hd3MuY29tP1gtQW16LURhdGU9MjAyNjEyMjdUMDAwMDAwWiZYLUFtei1FeHBpcmVzPTM2MDAmWC1BbXotU2lnbmF0dXJlPTl4SzJtUDdxUjR2Tjh3WjNiWTZjVDFoSjVmRDBzRzJhTDlvWDdwTTRuUThyVDN2VzZ5QjFjRTVoSjBrRDJzRg=="}, "bedrock_api_key"},
 		{"bedrock IAM key stays STS", CandidateContext{Secret: "AKIAK9M3pQ7vR2nL8wZ", RawText: "bedrock"}, "aws_sts_identity"},
@@ -676,4 +677,83 @@ func TestVerifyAzureXAIDashScopeHuggingFace(t *testing.T) {
 	if hf.Provider != "huggingface" || hf.Liveness != LivenessLive || hf.ValueTier != "P0" {
 		t.Fatalf("huggingface failed: %+v", hf)
 	}
+}
+
+func TestGoogleAQAdaptiveDualSurface(t *testing.T) {
+	const key = "AQ.rT7vB2nM9kL4pW8qZ3xC6hJ1fD5sG9pK2mN8wQ4"
+
+	t.Run("vertex 403 API-not-enabled falls back to AI Studio and reports aistudio", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/v1/publishers/google/models/") {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Agent Platform API has not been used in project 648802207805 before or it is disabled. Enable it by visiting https://console.developers.google.com","status":"PERMISSION_DENIED"}}`))
+				return
+			}
+			if r.URL.Path == "/v1beta/models" {
+				_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}`))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, ":generateContent") {
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "vertex_ai_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Liveness != LivenessLive || out.Provider != "aistudio" || out.VerifierKey != "gemini_key" {
+			t.Fatalf("expected fallback live aistudio, got %+v", out)
+		}
+		if out.Metadata["adaptive_fallback"] == nil {
+			t.Fatalf("expected adaptive_fallback metadata, got %+v", out.Metadata)
+		}
+	})
+
+	t.Run("AI Studio 403 rejected AQ key falls back to Vertex Express", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/v1beta/models" {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"error":{"code":403,"message":"API_KEY_SERVICE_BLOCKED: Requests to this API generativelanguage.googleapis.com are blocked for this key.","status":"PERMISSION_DENIED"}}`))
+				return
+			}
+			if strings.Contains(r.URL.Path, "/v1/publishers/google/models/") && strings.HasSuffix(r.URL.Path, ":generateContent") {
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "gemini_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Liveness != LivenessLive || out.Provider != "vertex_ai" {
+			t.Fatalf("expected fallback live vertex_ai, got %+v", out)
+		}
+	})
+
+	t.Run("AI Studio 400 user location not supported is limited, not revoked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}`))
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "gemini_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Liveness != LivenessLimited || out.Verdict != VerdictConfirmed {
+			t.Fatalf("expected limited confirmed (egress region unsupported), got %+v", out)
+		}
+	})
+
+	t.Run("truly invalid key on both surfaces stays revoked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}`))
+		}))
+		defer srv.Close()
+		out := RunBuiltinVerifier(context.Background(), "gemini_key", CandidateContext{Secret: key, BaseURL: srv.URL}, nil, true, false)
+		if out.Liveness != LivenessRevoked {
+			t.Fatalf("expected revoked, got %+v", out)
+		}
+	})
 }
