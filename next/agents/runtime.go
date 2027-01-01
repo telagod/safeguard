@@ -384,6 +384,8 @@ func (rt *BotRuntime) runChatTurnAsync(botID, chatID, turnID, text string) {
 }
 
 // ResetChat closes a chat segment and creates a successor chat for the same bot.
+// When the reset chat is a bot's home chat, the successor becomes the new home chat
+// (kind=home) and bots.home_chat_id is repointed so the UI/bootstrap immediately target it.
 func (s *Service) ResetChat(ctx context.Context, chatID string) (*store.Chat, error) {
 	old, err := s.st.GetChat(ctx, chatID)
 	if err != nil {
@@ -397,14 +399,24 @@ func (s *Service) ResetChat(ctx context.Context, chatID string) (*store.Chat, er
 		}
 		sb.WriteString(fmt.Sprintf("- [%s] %s\n", m.Role, truncRunes(m.Text, 300)))
 	}
+	kind := "chat"
+	if old.Kind == "home" {
+		kind = "home"
+	}
 	nc := &store.Chat{
-		ID: fmt.Sprintf("chat-%d", time.Now().UnixNano()), Kind: "chat",
+		ID: fmt.Sprintf("chat-%d", time.Now().UnixNano()), Kind: kind,
 		Title: old.Title, ParentID: old.ID, BotID: old.BotID,
 	}
 	if err := s.st.CreateChat(ctx, nc); err != nil {
 		return nil, err
 	}
 	_ = s.st.CloseChat(ctx, chatID)
+	if kind == "home" && old.BotID != "" {
+		if b, berr := s.st.GetBot(ctx, old.BotID); berr == nil && (b.HomeChatID == old.ID || b.HomeChatID == "") {
+			b.HomeChatID = nc.ID
+			_ = s.st.UpdateBot(ctx, b)
+		}
+	}
 	if sb.Len() > 0 {
 		seed := &store.ChatMessage{ChatID: nc.ID, BotID: nc.BotID, Role: "assistant", Author: "bot", Text: "（承接上一段对话的上下文摘要，非新指令）\n" + sb.String()}
 		_ = s.st.AppendChatMessage(ctx, seed)

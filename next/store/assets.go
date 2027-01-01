@@ -46,24 +46,24 @@ type Asset struct {
 
 // HTTPRecord is one recorded HTTP request/response exchange.
 type HTTPRecord struct {
-	ID               int64     `json:"id"`
-	RunID            string    `json:"run_id,omitempty"`
-	TS               time.Time `json:"ts"`
-	Method           string    `json:"method"`
-	URL              string    `json:"url"`
-	Host             string    `json:"host"`
-	Scheme           string    `json:"scheme"`
-	StatusCode       int       `json:"status_code"`
-	ReqHeaders       string    `json:"req_headers,omitempty"`
-	ReqBody          string    `json:"req_body,omitempty"`
-	RespHeaders      string    `json:"resp_headers,omitempty"`
-	RespBody         string    `json:"resp_body,omitempty"`
-	RespBodyTruncated bool     `json:"resp_body_truncated"`
-	ContentType      string    `json:"content_type,omitempty"`
-	BytesOut         int64     `json:"bytes_out"`
-	BytesIn          int64     `json:"bytes_in"`
-	DurationMS       int64     `json:"duration_ms"`
-	Source           string    `json:"source"`
+	ID                int64     `json:"id"`
+	RunID             string    `json:"run_id,omitempty"`
+	TS                time.Time `json:"ts"`
+	Method            string    `json:"method"`
+	URL               string    `json:"url"`
+	Host              string    `json:"host"`
+	Scheme            string    `json:"scheme"`
+	StatusCode        int       `json:"status_code"`
+	ReqHeaders        string    `json:"req_headers,omitempty"`
+	ReqBody           string    `json:"req_body,omitempty"`
+	RespHeaders       string    `json:"resp_headers,omitempty"`
+	RespBody          string    `json:"resp_body,omitempty"`
+	RespBodyTruncated bool      `json:"resp_body_truncated"`
+	ContentType       string    `json:"content_type,omitempty"`
+	BytesOut          int64     `json:"bytes_out"`
+	BytesIn           int64     `json:"bytes_in"`
+	DurationMS        int64     `json:"duration_ms"`
+	Source            string    `json:"source"`
 }
 
 func (s *Store) migrateAssetsAndTraffic(ctx context.Context) error {
@@ -222,6 +222,7 @@ type AssetFilter struct {
 	Type           string
 	Q              string
 	TriageCategory string
+	TriageStatus   string
 	MinScore       int
 	RootDomain     string
 	Limit          int
@@ -236,14 +237,15 @@ func (s *Store) QueryAssets(ctx context.Context, f AssetFilter) ([]*Asset, int64
           AND ($2='' OR domain ILIKE '%'||$2||'%' OR root_domain ILIKE '%'||$2||'%' OR ip ILIKE '%'||$2||'%' OR url ILIKE '%'||$2||'%' OR page_title ILIKE '%'||$2||'%' OR app_name ILIKE '%'||$2||'%' OR notes ILIKE '%'||$2||'%')
           AND ($3='' OR triage_category=$3)
           AND ($4=0 OR triage_score >= $4)
-          AND ($5='' OR root_domain=$5)`
+          AND ($5='' OR root_domain=$5)
+          AND ($6='' OR triage_status=$6)`
 	var total int64
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_assets WHERE `+where, f.Type, f.Q, f.TriageCategory, f.MinScore, f.RootDomain).Scan(&total)
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM v2_assets WHERE `+where, f.Type, f.Q, f.TriageCategory, f.MinScore, f.RootDomain, f.TriageStatus).Scan(&total)
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+assetCols+` FROM v2_assets WHERE `+where+` ORDER BY triage_score DESC, last_seen DESC LIMIT $6 OFFSET $7`,
-		f.Type, f.Q, f.TriageCategory, f.MinScore, f.RootDomain, f.Limit, maxInt(0, f.Offset))
+	rows, err := s.pool.Query(ctx, `SELECT `+assetCols+` FROM v2_assets WHERE `+where+` ORDER BY triage_score DESC, last_seen DESC LIMIT $7 OFFSET $8`,
+		f.Type, f.Q, f.TriageCategory, f.MinScore, f.RootDomain, f.TriageStatus, f.Limit, maxInt(0, f.Offset))
 	if err != nil {
 		return nil, 0, err
 	}

@@ -19,6 +19,13 @@ func (m *Manager) SendRunMessage(ctx context.Context, runID, botID, message, mod
 	if runID == "" || message == "" {
 		return nil, errStr("run_id and message are required")
 	}
+	r, err := m.store.GetRun(ctx, runID)
+	if err != nil {
+		return nil, errStr("run not found")
+	}
+	if r.Status != store.RunStatusQueued && r.Status != store.RunStatusRunning {
+		return nil, errStr("run is not active (status=" + r.Status + "); messages can only be delivered to queued or running runs")
+	}
 	if mode == "" {
 		mode = "append"
 	}

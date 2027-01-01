@@ -21,7 +21,8 @@ func (s *Server) handleListAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	items, total, err := s.Store.QueryAssets(r.Context(), store.AssetFilter{
 		Type: q.Get("type"), Q: strings.TrimSpace(q.Get("q")), TriageCategory: q.Get("triage_category"),
-		RootDomain: q.Get("root_domain"), MinScore: minScore, Limit: limit, Offset: offset,
+		TriageStatus: q.Get("triage_status"),
+		RootDomain:   q.Get("root_domain"), MinScore: minScore, Limit: limit, Offset: offset,
 	})
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -68,9 +69,9 @@ func (s *Server) handlePatchAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Notes       string   `json:"notes"`
-		TriageStatus string  `json:"triage_status"`
-		Tags        []string `json:"tags"`
+		Notes        string   `json:"notes"`
+		TriageStatus string   `json:"triage_status"`
+		Tags         []string `json:"tags"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, 400, "invalid json")
@@ -149,8 +150,9 @@ func (s *Server) handleSendHttp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"record": rec, "warning": errMsg(err)})
 }
 
-
 func errMsg(err error) string {
-	if err == nil { return "" }
+	if err == nil {
+		return ""
+	}
 	return err.Error()
 }

@@ -1096,7 +1096,9 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 }
 
 // Extend extends a run's wall-clock budget by seconds (running runs get their
-// deadline timer pushed out immediately).
+// deadline timer pushed out immediately). Runs with no cap (max_duration_sec=0,
+// unlimited) cannot be extended — converting them to a finite cap would silently
+// impose a deadline on an unlimited DeepLoop run, so it is rejected.
 func (m *Manager) Extend(ctx context.Context, id string, seconds int) (*store.Run, error) {
 	if seconds <= 0 || seconds > 24*3600 {
 		return nil, errors.New("seconds must be between 1 and 86400")
@@ -1104,6 +1106,9 @@ func (m *Manager) Extend(ctx context.Context, id string, seconds int) (*store.Ru
 	r, err := m.store.GetRun(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if r.MaxDurationSec <= 0 {
+		return nil, errors.New("run has no duration cap (unlimited); extend is not needed")
 	}
 	updated, err := m.store.UpdateRunDuration(ctx, id, r.MaxDurationSec+seconds)
 	if err != nil {
