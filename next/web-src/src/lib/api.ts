@@ -49,6 +49,10 @@ import type {
   LLMUsage,
   LoginResponse,
   Loot,
+  LootBatchPatchBody,
+  LootBatchPatchResult,
+  LootListResponse,
+  LootQueryParams,
   MetricsSnapshot,
   NotifyChannel,
   NotifyChannelInput,
@@ -272,17 +276,13 @@ export const api = {
   runStorageGuard: (mode: "compress" | "hard") => post<StorageGuardResult>("/storage/guard", { mode }),
 
   // --- loot ---
-  loot: (
-    params: {
-      verdict?: string;
-      severity?: string;
-      category?: string;
-      disposition?: string;
-      q?: string;
-      limit?: number;
-    } = {},
-    signal?: AbortSignal,
-  ) => get<{ items: Loot[]; severity_counts?: Record<string, number> }>(`/loot${qs(params)}`, signal),
+  loot: (params: LootQueryParams = {}, signal?: AbortSignal) =>
+    get<LootListResponse>(`/loot${qs({ ...params })}`, signal),
+  lootDetailPath: (id: number) => `/loot/${id}`,
+  getLoot: (id: number, signal?: AbortSignal) => get<Loot>(`/loot/${id}`, signal),
+  batchPatchLoot: (body: LootBatchPatchBody) => post<LootBatchPatchResult>("/loot/batch", body),
+  lootExportUrl: (params: Omit<LootQueryParams, "limit" | "offset"> = {}) =>
+    `${API_BASE}/loot/export${qs({ ...params })}`,
   patchLoot: (
     id: number,
     body: {
