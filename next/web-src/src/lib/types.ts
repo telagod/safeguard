@@ -324,6 +324,85 @@ export interface CreateRunInput {
   max_duration_sec?: number;
 }
 
+export type LootScope = "vuln" | "credential" | "all";
+export type LootSort = "default" | "recent" | "severity" | "target";
+
+export interface LootSummary {
+  id: number;
+  run_id: string;
+  kind: string; // credential | vuln
+  target: string;
+  vuln_class?: string;
+  title?: string;
+  category?: string;
+  severity: string;
+  severity_source?: string; // auto | manual
+  plain: string; // clamped to 600 runes in summary mode
+  fix?: string; // clamped to 300 runes in summary mode
+  verdict: string; // verified | sealed | rejected | unverified | out_of_scope | low_value
+  disposition?: string;
+  note?: string;
+  tags?: string[];
+  occurrences: number;
+  updated_at: string;
+  has_poc: boolean;
+  has_baseline: boolean;
+  has_evidence: boolean;
+  has_secret: boolean;
+  secret?: string; // plaintext inline when non-empty
+}
+
+export interface LootFacets {
+  severity: Record<string, number>;
+  category: Record<string, number>;
+  verdict: Record<string, number>;
+  total: number;
+  credential_total: number;
+  vuln_total: number;
+}
+
+export interface LootListResponse {
+  items: LootSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  facets: LootFacets;
+  severity_counts?: Record<string, number>;
+}
+
+export interface LootQueryParams {
+  scope?: LootScope;
+  verdict?: string;
+  severity?: string;
+  category?: string;
+  kind?: string;
+  vuln_class?: string;
+  disposition?: string;
+  target?: string;
+  q?: string;
+  manual?: "true" | "";
+  has_poc?: "true" | "false" | "";
+  has_secret?: "true" | "false" | "";
+  days?: number;
+  from?: string;
+  to?: string;
+  sort?: LootSort;
+  limit?: number;
+  offset?: number;
+}
+
+export interface LootBatchPatchBody {
+  ids: number[];
+  disposition?: string;
+  note?: string;
+  tags?: string[];
+}
+
+export interface LootBatchPatchResult {
+  ok: boolean;
+  updated: number;
+}
+
 export interface Loot {
   id: number;
   run_id: string;
