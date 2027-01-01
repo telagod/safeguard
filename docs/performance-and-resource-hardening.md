@@ -443,6 +443,19 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
   - 运行中的 `execute()` 在启动时捕获的 `r.ModelConfigID` 快照原本终生不变，即便事后改库/切默认渠道内存快照仍是旧 ID；为此 `chainProvider` 增加 `WithDynamicPinned` 回调，凡未显式指定 `profile_ids` 链的运行中 Worker 每次 LLM 请求前实时读 `v2_runs.model_config_id` 决定 `pinnedID`（`6b205921`）。实测上线后 30 秒内 Worker 主流量（41 次）全部切到默认 `super(13)`，仅偶发报错时触发池内兜底。
   - Bot 未单独绑定模型时（`pinned==0` 且池开启），构建 `chainIDs` 后强制把**当前健康的默认渠道放到链首**，历史 auto-select 优胜渠道退居第二顺位兜底；若默认渠道熔断打开则仍自动跳过防卡死。
 
+### 14.5 漏洞发现页服务端分页、高级筛选与轻量化重写（`e1b57ea3` / `b9b440e4`，已上线）
+
+- **卡顿根因**：原 `/findings` 页一次请求 `limit=500` 完整行，实测响应 **3.81MB / 174–243ms**（`v2_loot` 中 `poc_content` 单行最大 105KB、`baseline_content` 104KB 也随行下发）；前端同屏挂载 500 张未 memo 卡片（每张含 2 个 Radix Select 下拉，共 1000 个下拉实例）并平铺大段文本，每 15 秒轮询。且线上 `v2_loot` 9121 条中约 8425 条（92%）是 `credential` 类探针记录，真正的非凭据漏洞/线索仅约 699 条，被噪音淹没。
+- **后端（`e1b57ea3`）**：
+  - `GET /api/loot` 改为返回轻量 `LootSummary`（不含 `poc_content`/`baseline_content`/`evidence`，只给 `has_*` 标记；`plain` 截断 ≤600 字；凭据明文 `secret` 保留）+ 服务端分页（默认 50、上限 200，返回 `total/limit/offset`）+ 10s 缓存的 `facets`（severity/category/verdict 聚合与漏洞/凭据 scope 总量）。实测单页响应 **3.81MB → 34–57KB**（缩 ~99%），接口耗时 48–380ms。
+  - 多维筛选：`scope`（`vuln` 默认排除凭据 / `credential` / `all`）、CSV 多值 `verdict`/`severity`/`category`/`kind`/`vuln_class`/`disposition`（`open` 同时匹配 `''`）、`target`、`q`（转义 LIKE 通配符）、`manual`、`has_poc`、`has_secret`、`days`/`from`/`to`、`sort`（`default`/`recent`/`severity`/`target`）。新增 `v2_loot` 4 个复合/单列索引迁移。
+  - 新增 `GET /api/loot/{id}` 完整详情（实测 ~5ms）、`POST /api/loot/batch`（批量 disposition/note/tags，≤500 条）、`GET /api/loot/export`（服务端按当前筛选导出最多 5000 条 Markdown，`text/markdown` 绕过 gzip 包装）。
+- **前端（worker `gemini-helium`，`b9b440e4`）**：
+  - 一级 Scope 页签「漏洞发现（默认） / 凭据成果 / 全部」；严重度五档卡片改多选；分类、verdict、处置状态多选下拉 + 更多筛选折叠面板 + 可单条移除的筛选 Chips + URL query 全量同步（刷新/分享不丢）。
+  - 服务端分页（30/50/100 页大小切换）+ 页码越界自动收敛；卡片 `React.memo` + 折叠态轻渲染，展开详情才调 `getLoot` 并缓存结果，明文凭据完整显示带一键复制。
+  - 复选框多选后吸顶批量处置条批量更新；Markdown 导出通过 `downloadAuthorizedFile` 携带 Bearer Token 拉取当前筛选的全量报告。
+  - 本地复核 `typecheck` 与 `test:i18n:strict`（1435 keys / 1621 entries）通过；线上实测分页第 2 页 89ms、详情 5ms、批量接口正常。
+
 ## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
