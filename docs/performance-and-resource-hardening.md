@@ -456,6 +456,18 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
   - 复选框多选后吸顶批量处置条批量更新；Markdown 导出通过 `downloadAuthorizedFile` 携带 Bearer Token 拉取当前筛选的全量报告。
   - 本地复核 `typecheck` 与 `test:i18n:strict`（1435 keys / 1621 entries）通过；线上实测分页第 2 页 89ms、详情 5ms、批量接口正常。
 
+### 14.6 DeepLoop 无尽自治的优雅退出看门狗（`14493c2c`，已上线）
+
+- **原则**：DeepLoop 保持「不设总轮次/总时长上限」的设计；只有当**持续没有任何进展信号**或**沙箱卡死**时才优雅退出，把并发槽位还给新任务，绝不无限空转霸槽。
+- **进展信号（任一即重置停滞时钟）**：新假设入账、宿主验证通过的新战果、自动收割到新凭据、bash 非错误非超时且有新输出、假设被证伪结案。`postExecute` 同时统计沙箱健康：连续命令超时与连续后端错误。
+- **三级升级**：
+  1. 空闲 ≥45 分钟（默认）：发出 `stagnation` 事件（写入事件流并转发给负责 Bot 的消息队列），提示 Bot 立刻改方向或 `wrap_up`，每 10 分钟最多一次；任务继续跑不中断。
+  2. 空闲 ≥120 分钟：`stop_reason=stagnation` 优雅退出，任务状态记 `stopped`，保留账本/证据/报告，Bot 收到 `run_finished` 可重新指派方向。
+  3. 沙箱卡死：30 分钟内连续 ≥6 次命令超时，或连续 ≥8 次后端错误 → `stop_reason=sandbox_stalled` 优雅退出（PreStep 每步快速检查，不必等当前段跑完）。
+- **可配置**：`settings.agents.stagnation_no_progress_min / stagnation_hard_exit_min / stagnation_nudge_min / sandbox_stall_timeouts / sandbox_stall_window_min / sandbox_error_burst`（默认 45 / 120 / 10 / 6 / 30 / 8）。
+- **可观测**：`GET /api/runs/{id}/depth` 新增 `stagnation` 快照（`last_progress_at / progress_signals / idle_minutes / consec_timeouts / consec_backend_errors / exit_reason`）。
+- **验证**：5 个看门狗单测 + 全量 `kernel/orch` 测试通过；部署后线上 depth API 已返回实时 `stagnation` 字段（`progress_signals: 2`），13 个运行中任务正常推进。
+
 ## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
