@@ -489,6 +489,30 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
   - 顺带修复两处存量 bug：`scanBot` 未把 `pgx.ErrNoRows` 映射为 `ErrNotFound` 导致 `GetChiefBot`/`GetBot` 找不到记录时报原始错误；`EnqueueWakeup` 在并发插入冲突时同语句快照看不到胜出行会报 `no rows`，现增加二次读兜底。
 - **测试**：`next/credvault/filter_test.go`、`next/agents/credential_tools_test.go`、`scheduler_extra_test.go`、`scheduler_pressure_test.go`（租约绕过、CPU 压力放行验证、凭据明文搜索与合规门禁短路）与全量 `next/agents` 集成测试（本地 PostgreSQL）通过。
 
+### 14.8 前端页面全面优化与审计 57 项修复（2027-01-02，已上线）
+
+基于 1440px/390px 截图与逐页代码审计出的 57 条问题，前端重写由 antigravity `gemini-4-neon` worker 完成（`db73a6f5`），主协调者补了 4 个后端契约修正（`d9674cee`）并审出 4 条低/中危回归后修复（`4475b235`），全部合入 `feat/infra-rewrite`（远端 HEAD `4475b235`）并部署 red142。
+
+- **后端契约修正（`d9674cee`）**
+  - `Service.ResetChat`：重置 home 会话时新会话 `kind=home`，把 `bots.home_chat_id` 指向新会话并写摘要（原先前端重置后永远停在已关闭旧分段）；非 home 会话保持 `kind=chat`。PG 测试 `next/agents/reset_chat_test.go`。
+  - `Manager.Extend`：`max_duration_sec<=0`（不限时长）直接拒绝（`run has no duration cap`），不再把无限 DeepLoop 变成有限上限。
+  - `Manager.SendRunMessage`：仅 `queued/running` 与存在的 run 可投递，否则返回明确 400（`run is not active` / `run not found`），不再出现「已发送」假成功。PG 测试 `next/manager/extend_send_guard_test.go`。
+  - `GET /api/assets` 新增 `triage_status` 过滤。
+- **前端 P0 修复（正确性/规则）**
+  - 设置页：`bot_max_steps` / `bot_turn_timeout_sec` 接受 `0=不限` 且与后端范围一致（0 或 1..10000 / 30..604800），`DEFAULT_AGENTS` 改 0/0/0；新增看门狗 6 字段（`stagnation_no_progress_min/hard_exit_min/nudge_min`、`sandbox_stall_timeouts/window_min/error_burst`）与 `patrol_backoff_*` 输入；移除 full_auto 下无效的 `auto_launch_enabled` / `auto_approve_max_concurrent_runs` / `supervisor_auto_reply` 控件与 patch 字段（省略保留旧值）；修正「凭据绝不泄露/审批」等过时文案。
+  - 自动化设置：范围 hint 改为 `0=不限` 或 `1–256`、cap 默认 128、阈值 40–98/99；客户端严格整数校验（杜绝 `NaN→null`）与 `min<=max`（`min>cap` 不再误拦，随后端校验）；`off` 模式说明纠正。
+  - 系统页：`max_concurrent=0` 显示 `不限/∞`；队列列表补 `queue_blocked_reason`、深度计数（`hyp_verified/hyp_total`、`hyp_active`、`expansion_cycle`、`current_hypothesis`）、`stagnant` 与 `last_progress_at`（`hyp_active` 后缀 i18n 化，`4475b235`）。
+  - 任务详情：`stop_reason` 本地化（`completed/cancelled/timeout/max_rounds/stagnation/sandbox_stalled`），优雅退出用琥珀色 Stop note 而非红色错误框；不限预算显示 `∞ / 不限`、不再画 0% 进度条；队列徽标仅 queued 显示并带 `∞` 与阻塞原因；`Steer` 仅活跃任务、`Extend` 仅 `max_duration_sec>0 && running`；`DenyRulesDialog` 改用 `user_deny_rules` + 规范 kind（`domain_suffix/exact_domain/fuzzy_domain/cidr/exact_ip/fuzzy_ip`），且仅在打开/切换 run 时回填，轮询刷新不再清掉未保存编辑（`4475b235`）；DepthTab/Overview 新增看门狗卡（idle_minutes、last_progress_at/last_nudge_at、progress_signals、consec_timeouts/backend_errors、exit_reason）。
+  - 新建任务/列表：移除 `url_prefix`、`allowPublicEgress` 默认 `true`；轮次列显示 `n / ∞`、running 行显示 `stagnant` 琥珀提示与 `last_progress_at`。
+  - 凭据页：新增 provider 过滤（`provider` 查询参数 + `provider_counts` 下拉 + 点击 badge 过滤），折叠计数不跳变（筛选/全库双计数缓存），KPI 激活态与 `groupOpen` 解耦，group KPI 激活时仍可点表头折叠（`4475b235`），移动端工具栏收紧，长 JSON 明文行 `min-w-0` 不裁切；明文完整展示与一键复制不变。
+  - 漏洞发现页：Verdict Clear 恢复默认 `verified` 而非扩大到 `all`；删除重复快捷 pill、`More filters` 自动展开；加载中总数显示 `—`；未选时不再占位批量条；凭据行折叠/展开不再重复明文；处置状态 `open` 使用独立 key「待处理」；`?focus=<id>` 深链；移动端严重度条压缩。
+  - 用量：导出带 `days`、`resolveRunId` 优先 `row.run_id`、每日趋势副标题与柱口径统一、零值不画 4% 柱、补齐窗口内无数据日期、明细表补 Cache write 列。
+  - 资产/流量：资产加 `min_score` / `triage_category`（`scoreAsset` 的 6 类）/ `triage_status` + 服务端分页 + 鉴权 CSV 导出 + 手动添加解析 `ip:port`/`domain:port`/URL；流量加 method/host/status/run_id 筛选，行点击走 `GET /api/traffic/{id}` 拉完整未截断报文。
+  - 技能/对话/首页/导航/模型：修复桌面端 Skills 详情空面板（`MasterDetailLayout` 仅在无选中时显示 emptyDetail）；重置会话立即切到 `res.id` 并在发送时使用；Bots 侧栏新增 `+` 打开 CreateBotDialog；移除 supervised / 公网审批开关、ItemDetailDialog 审批按钮与「Approval needed」toast、改为全自动只读说明；instructBot 失败保留首页输入并提示；`extractRunIds` 支持 `r`+12 位时间+12 hex 与旧 `r_` 格式、`extractItemNumbers` 扩展；`loadEarlier` 保持滚动位置；首页最新发现 `sort=recent` + 带筛选/`focus` 深链 + 队列状态展示；活动流 16 种 kind 中文化/图标/跳转；移动底栏改为 态势/对话/发现/运行；模型渠道 `max_tokens_field` 仅 openai 可选、Anthropic Base URL 可留空（默认 `https://api.anthropic.com`）。
+- **视觉/主题**：Dialog/Sheet/AlertDialog 遮罩改 `bg-black/50 + backdrop-blur-sm`；Tangerine 主色 `oklch(0.55 0.17 36.44)`（白字对比 5.25:1，原 3.62:1）并抬升侧栏相对背景层次；Soft Pop 浅色 `--secondary` 改浅底深字（13.3:1，原 2.49:1）；默认浅色 `--background` 与白色卡片区分。
+- **mock server**：补齐 13 类端点（loot 分页/facets/batch/export/单条、credentials provider/counts、assets 过滤/CSV/CRUD、traffic 过滤+全量详情、activity+SSE、depth+RunCard 字段、user_deny_rules、extend/steer/reset/settings 行为、skills 写接口、usage by-run `run_id`+`cost_eur`、export `days`），并补 `/chat/bootstrap`、`/runs/{id}/files`、`/storage/stats` 使所有页面 0 404。
+- **验证**：`npm run typecheck`、`npm run test:i18n:strict`（1567 keys / 1780 zh-CN 条目）、`npm run build:static` 通过；Playwright（`/usr/bin/google-chrome`）17 路由 × 1440×900 / 390×844 零 404/500、零 JS 错误、零横向溢出；独立复核 12 页桌面 + 6 页移动端同样干净。7 个只读评审 agent 对 diff 复核后确认 4 条回归并已修（`4475b235`）。
+
 ## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：
