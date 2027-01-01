@@ -66,11 +66,7 @@ export default function UsagePage() {
     30_000,
   );
   // Load run metadata once (no 30s polling or focus refetch) just to resolve run IDs to labels.
-  const runsSnap = useSnapshot(
-    "usage:runs",
-    (signal) => api.runs(signal, 200).catch(() => ({ items: [] })),
-    0,
-  );
+  const runsSnap = useSnapshot("usage:runs", (signal) => api.runs(signal, 200).catch(() => ({ items: [] })), 0);
 
   const data = snap.value;
   const totals = data?.totals;
@@ -292,10 +288,7 @@ export default function UsagePage() {
         render: (u) => {
           const matched = u.run_id ? runMap.get(u.run_id) : undefined;
           return u.run_id ? (
-            <Link
-              href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`}
-              className="text-primary hover:underline"
-            >
+            <Link href={`/runs/detail?id=${encodeURIComponent(u.run_id)}`} className="text-primary hover:underline">
               {matched ? `${matched.target} #${matched.run_seq}` : u.run_id.slice(0, 14)}
             </Link>
           ) : (
@@ -348,9 +341,7 @@ export default function UsagePage() {
                 onClick={() => setDaysStr(d)}
                 className={cn(
                   "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  daysStr === d
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                  daysStr === d ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
                 {t("{days}d", { days: d })}
@@ -359,13 +350,7 @@ export default function UsagePage() {
           </div>
         }
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={exporting}
-            onClick={() => void handleExportCsv()}
-          >
+          <Button type="button" variant="outline" size="sm" disabled={exporting} onClick={() => void handleExportCsv()}>
             {exporting ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
             {t("Export CSV")}
           </Button>

@@ -638,7 +638,9 @@ export default function SystemPage() {
                 <div className="divide-y rounded-lg border">
                   {activeRuns.map((run) => {
                     const blockedReason =
-                      run.status === "queued" ? run.queue_blocked_reason || (queue?.paused ? queue.paused_reason : "") : "";
+                      run.status === "queued"
+                        ? run.queue_blocked_reason || (queue?.paused ? queue.paused_reason : "")
+                        : "";
                     return (
                       <Link
                         key={run.id}

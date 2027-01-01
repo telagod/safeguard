@@ -150,9 +150,7 @@ export function AgentsSection({
     const stallTimeouts = parseNonNegInt(sandboxStallTimeouts);
     const stallWindow = parseNonNegInt(sandboxStallWindow);
     const errorBurst = parseNonNegInt(sandboxErrorBurst);
-    if (
-      [noProg, hardExit, nudge, stallTimeouts, stallWindow, errorBurst].some((v) => Number.isNaN(v) || v < 0)
-    ) {
+    if ([noProg, hardExit, nudge, stallTimeouts, stallWindow, errorBurst].some((v) => Number.isNaN(v) || v < 0)) {
       setError(t("Watchdog thresholds must be 0 (built-in default) or a positive integer"));
       return;
     }
@@ -307,7 +305,9 @@ export function AgentsSection({
                   disabled={saving}
                   onChange={(e) => setBotMaxSteps(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("0 = unlimited, or 1–10000 tool steps per Bot turn")}</p>
+                <p className="text-muted-foreground text-xs">
+                  {t("0 = unlimited, or 1–10000 tool steps per Bot turn")}
+                </p>
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="agents-bot-turn-timeout">{t("Bot turn timeout (seconds)")}</Label>

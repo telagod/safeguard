@@ -201,7 +201,7 @@ export function ItemDetailDialog({
                         return (
                           <Link
                             key={link}
-                                                        href={`/runs/detail?id=${encodeURIComponent(runId)}`}
+                            href={`/runs/detail?id=${encodeURIComponent(runId)}`}
                             className="hover:bg-muted/50 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 font-mono text-[11px] transition-colors"
                           >
                             <span className="truncate">{runId}</span>

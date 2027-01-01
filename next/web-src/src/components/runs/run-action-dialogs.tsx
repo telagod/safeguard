@@ -217,36 +217,41 @@ export function AddScopeDialog({
         </DialogHeader>
         <DialogBody>
           <form id="add-scope-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="scope-domains-input">{t("Domains to append")}</Label>
-            <Textarea
-              id="scope-domains-input"
-              rows={2}
-              value={domainsText}
-              disabled={saving}
-              placeholder="sub.example.com, api.example.com"
-              onChange={(e) => setDomainsText(e.target.value)}
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="scope-cidrs-input">{t("CIDRs to append")}</Label>
-            <Textarea
-              id="scope-cidrs-input"
-              rows={2}
-              value={cidrsText}
-              disabled={saving}
-              placeholder="203.0.113.0/24"
-              onChange={(e) => setCidrsText(e.target.value)}
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-            <Label htmlFor="scope-allow-public" className="cursor-pointer text-xs">
-              {t("Allow public egress")}
-            </Label>
-            <Switch id="scope-allow-public" checked={allowPublic} disabled={saving} onCheckedChange={setAllowPublic} />
-          </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="scope-domains-input">{t("Domains to append")}</Label>
+              <Textarea
+                id="scope-domains-input"
+                rows={2}
+                value={domainsText}
+                disabled={saving}
+                placeholder="sub.example.com, api.example.com"
+                onChange={(e) => setDomainsText(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="scope-cidrs-input">{t("CIDRs to append")}</Label>
+              <Textarea
+                id="scope-cidrs-input"
+                rows={2}
+                value={cidrsText}
+                disabled={saving}
+                placeholder="203.0.113.0/24"
+                onChange={(e) => setCidrsText(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
+              <Label htmlFor="scope-allow-public" className="cursor-pointer text-xs">
+                {t("Allow public egress")}
+              </Label>
+              <Switch
+                id="scope-allow-public"
+                checked={allowPublic}
+                disabled={saving}
+                onCheckedChange={setAllowPublic}
+              />
+            </div>
           </form>
         </DialogBody>
         <DialogFooter>
@@ -338,58 +343,61 @@ export function DenyRulesDialog({
         </DialogHeader>
         <DialogBody>
           <form id="deny-rules-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
-          <div className="flex justify-end">
-            <Button type="button" size="xs" variant="outline" disabled={saving} onClick={addRow}>
-              <PlusIcon className="size-3" />
-              {t("Add deny rule")}
-            </Button>
-          </div>
-          {rows.length === 0 ? (
-            <p className="text-muted-foreground rounded-lg border py-6 text-center text-xs">
-              {t("No egress deny rules added.")}
-            </p>
-          ) : (
-            <div className="grid max-h-64 gap-2 overflow-y-auto">
-              {rows.map((row, idx) => (
-                <div key={row.key} className="grid grid-cols-[minmax(130px,175px)_minmax(0,1fr)_auto] items-center gap-2">
-                  <Select
-                    value={normalizeEgressRuleKind(row.rule.kind)}
-                    disabled={saving}
-                    onValueChange={(v) => updateRow(idx, { kind: v as EgressRule["kind"] })}
-                  >
-                    <SelectTrigger className="w-full text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {CANONICAL_EGRESS_RULE_KINDS.map((k) => (
-                        <SelectItem key={k.value} value={k.value} className="text-xs">
-                          {k.label()}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Input
-                    value={row.rule.pattern}
-                    disabled={saving}
-                    placeholder="billing.example.com"
-                    onChange={(e) => updateRow(idx, { pattern: e.target.value })}
-                    className="font-mono text-xs"
-                  />
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    disabled={saving}
-                    aria-label={t("Remove deny rule")}
-                    onClick={() => removeRow(idx)}
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </div>
-              ))}
+            <div className="flex justify-end">
+              <Button type="button" size="xs" variant="outline" disabled={saving} onClick={addRow}>
+                <PlusIcon className="size-3" />
+                {t("Add deny rule")}
+              </Button>
             </div>
-          )}
+            {rows.length === 0 ? (
+              <p className="text-muted-foreground rounded-lg border py-6 text-center text-xs">
+                {t("No egress deny rules added.")}
+              </p>
+            ) : (
+              <div className="grid max-h-64 gap-2 overflow-y-auto">
+                {rows.map((row, idx) => (
+                  <div
+                    key={row.key}
+                    className="grid grid-cols-[minmax(130px,175px)_minmax(0,1fr)_auto] items-center gap-2"
+                  >
+                    <Select
+                      value={normalizeEgressRuleKind(row.rule.kind)}
+                      disabled={saving}
+                      onValueChange={(v) => updateRow(idx, { kind: v as EgressRule["kind"] })}
+                    >
+                      <SelectTrigger className="w-full text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CANONICAL_EGRESS_RULE_KINDS.map((k) => (
+                          <SelectItem key={k.value} value={k.value} className="text-xs">
+                            {k.label()}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      value={row.rule.pattern}
+                      disabled={saving}
+                      placeholder="billing.example.com"
+                      onChange={(e) => updateRow(idx, { pattern: e.target.value })}
+                      className="font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={saving}
+                      aria-label={t("Remove deny rule")}
+                      onClick={() => removeRow(idx)}
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
           </form>
         </DialogBody>
         <DialogFooter>
@@ -463,40 +471,40 @@ export function ModelChainDialog({
         </DialogHeader>
         <DialogBody>
           <form id="model-chain-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
-          {profiles.length === 0 ? (
-            <p className="text-muted-foreground rounded-lg border py-6 text-center text-xs">
-              {t("No model channels configured")}
-            </p>
-          ) : (
-            <div className="grid max-h-56 gap-1.5 overflow-y-auto rounded-lg border p-2.5">
-              {profiles.map((p) => {
-                const checkId = `chain-profile-${p.id}`;
-                return (
-                  <div
-                    key={p.id}
-                    className="hover:bg-muted/50 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs"
-                  >
-                    <Checkbox
-                      id={checkId}
-                      checked={selectedIds.includes(p.id)}
-                      disabled={saving}
-                      onCheckedChange={(v) => toggle(p.id, v === true)}
-                    />
-                    <Label htmlFor={checkId} className="min-w-0 flex-1 cursor-pointer truncate font-medium">
-                      {p.name}
-                    </Label>
-                    <span className="text-muted-foreground truncate font-mono text-[11px]">{p.model}</span>
-                  </div>
-                );
-              })}
+            {profiles.length === 0 ? (
+              <p className="text-muted-foreground rounded-lg border py-6 text-center text-xs">
+                {t("No model channels configured")}
+              </p>
+            ) : (
+              <div className="grid max-h-56 gap-1.5 overflow-y-auto rounded-lg border p-2.5">
+                {profiles.map((p) => {
+                  const checkId = `chain-profile-${p.id}`;
+                  return (
+                    <div
+                      key={p.id}
+                      className="hover:bg-muted/50 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-xs"
+                    >
+                      <Checkbox
+                        id={checkId}
+                        checked={selectedIds.includes(p.id)}
+                        disabled={saving}
+                        onCheckedChange={(v) => toggle(p.id, v === true)}
+                      />
+                      <Label htmlFor={checkId} className="min-w-0 flex-1 cursor-pointer truncate font-medium">
+                        {p.name}
+                      </Label>
+                      <span className="text-muted-foreground truncate font-mono text-[11px]">{p.model}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
+              <Label htmlFor="model-chain-rotate" className="cursor-pointer text-xs">
+                {t("Rotate / failover across profiles")}
+              </Label>
+              <Switch id="model-chain-rotate" checked={rotate} disabled={saving} onCheckedChange={setRotate} />
             </div>
-          )}
-          <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-            <Label htmlFor="model-chain-rotate" className="cursor-pointer text-xs">
-              {t("Rotate / failover across profiles")}
-            </Label>
-            <Switch id="model-chain-rotate" checked={rotate} disabled={saving} onCheckedChange={setRotate} />
-          </div>
           </form>
         </DialogBody>
         <DialogFooter>
@@ -563,17 +571,17 @@ export function SteerRunDialog({
         </DialogHeader>
         <DialogBody>
           <form id="steer-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="steer-run-text">{t("Instruction")}</Label>
-            <Textarea
-              id="steer-run-text"
-              rows={4}
-              value={text}
-              disabled={sending}
-              placeholder={t("e.g. Focus on /api/v2 auth headers and skip static assets.")}
-              onChange={(e) => setText(e.target.value)}
-            />
-          </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="steer-run-text">{t("Instruction")}</Label>
+              <Textarea
+                id="steer-run-text"
+                rows={4}
+                value={text}
+                disabled={sending}
+                placeholder={t("e.g. Focus on /api/v2 auth headers and skip static assets.")}
+                onChange={(e) => setText(e.target.value)}
+              />
+            </div>
           </form>
         </DialogBody>
         <DialogFooter>

@@ -131,11 +131,7 @@ export function CredentialGroupSection({
   }, [filterKey, filteredTotal]);
 
   const resolvedFilteredTotal =
-    filteredTotal !== undefined
-      ? filteredTotal
-      : cachedFiltered?.key === filterKey
-        ? cachedFiltered.total
-        : undefined;
+    filteredTotal !== undefined ? filteredTotal : cachedFiltered?.key === filterKey ? cachedFiltered.total : undefined;
   const pageCount = Math.max(1, Math.ceil((filteredTotal ?? 0) / GROUP_PAGE_SIZE));
   const rangeStart = (filteredTotal ?? 0) === 0 ? 0 : offset + 1;
   const rangeEnd = (filteredTotal ?? 0) === 0 ? 0 : Math.min(offset + items.length, filteredTotal ?? 0);
@@ -188,7 +184,7 @@ export function CredentialGroupSection({
 
       {/* Group body */}
       {expanded && (
-        <div className="grid gap-1.5 border-t p-2.5">
+        <div className="grid min-w-0 grid-cols-1 gap-1.5 border-t p-2.5 [&>*]:min-w-0">
           {snap.error && (
             <div className="border-destructive/30 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-xs">
               {snap.error.message}
@@ -209,7 +205,7 @@ export function CredentialGroupSection({
           )}
           {!(!data && snap.refreshing) && items.length > 0 && (
             <>
-              <div className="grid gap-1.5">
+              <div className="grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0">
                 {items.map((cred) => (
                   <CredentialRow
                     key={cred.id}

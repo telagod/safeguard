@@ -167,9 +167,7 @@ const COMPLIANCE_DENY_RULES = [
 ];
 
 const userDenyRulesByRun = {
-  "r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33": [
-    { kind: "domain_suffix", pattern: "billing.acme-demo.example" },
-  ],
+  "r_2f8a1c9e-7b3d-4c55-9e10-aa11bb22cc33": [{ kind: "domain_suffix", pattern: "billing.acme-demo.example" }],
 };
 
 let runs = [
@@ -187,10 +185,7 @@ let runs = [
     scope_domains: ["app.acme-demo.example", "api.acme-demo.example"],
     scope_cidrs: ["203.0.113.0/24"],
     allow_public_egress: true,
-    deny_rules: [
-      { kind: "domain_suffix", pattern: "billing.acme-demo.example" },
-      ...COMPLIANCE_DENY_RULES,
-    ],
+    deny_rules: [{ kind: "domain_suffix", pattern: "billing.acme-demo.example" }, ...COMPLIANCE_DENY_RULES],
     policy_revision: 3,
     status: "running",
     model_config_id: 1,
@@ -460,6 +455,9 @@ const lootByRun = {
       run_id: runs[1].id,
       dedup_key: "k6",
       kind: "vuln",
+      title: "Server version header disclosure",
+      category: "other",
+      severity: "low",
       target: "https://git.acme-demo.example/api/v1/version",
       vuln_class: "Version disclosure",
       plain: "Version header returned.",
@@ -476,6 +474,227 @@ const lootByRun = {
     },
   ],
 };
+
+// Seed extra deterministic loot items so /loot has 48+ mixed records for pagination & facets.
+(function seedExtraLoot() {
+  const base0 = lootByRun[runs[0].id];
+  base0[0].title = "Admin panel authentication bypass via ?debug=1";
+  base0[0].category = "unauth";
+  base0[0].severity = "critical";
+  base0[0].poc_content = "curl -sS 'https://app.acme-demo.example/admin/?debug=1' | grep operator-console";
+  base0[0].baseline_content = "curl -sS -o /dev/null -w '%{http_code}' 'https://app.acme-demo.example/admin/' # 302";
+  base0[1].title = "Public .env file leaks API token";
+  base0[1].category = "credential";
+  base0[1].severity = "high";
+  base0[1].secret = "sk-mock-acme-env-token-11223344556677889900";
+  base0[2].title = "Exposed .git/HEAD metadata";
+  base0[2].category = "other";
+  base0[2].severity = "medium";
+  const base1 = lootByRun[runs[1].id];
+  base1[0].title = "Unauthenticated Git backup archive download";
+  base1[0].category = "unauth";
+  base1[0].severity = "high";
+  base1[0].poc_content = "curl -sI 'https://git.acme-demo.example/repos/backup.git'";
+  base1[1].title = "Default admin credentials on Git service";
+  base1[1].category = "credential";
+  base1[1].severity = "critical";
+  base1[1].secret = "admin:mock-default-git-pass-2026";
+
+  const sevs = ["critical", "high", "medium", "low", "info"];
+  const cats = ["rce", "sqli", "unauth", "other"];
+  const verdicts = [
+    "verified",
+    "verified",
+    "verified",
+    "unverified",
+    "sealed",
+    "rejected",
+    "low_value",
+    "out_of_scope",
+  ];
+  const disps = ["open", "open", "confirmed", "reported", "accepted", "fixed", "ignored", "duplicate"];
+  const hosts = [
+    "app.acme-demo.example",
+    "api.acme-demo.example",
+    "git.acme-demo.example",
+    "mail.acme-demo.example",
+    "cdn.acme-demo.example",
+  ];
+  for (let i = 0; i < 42; i++) {
+    const id = 200 + i;
+    const isCred = i % 4 === 0;
+    const run = runs[i % 2];
+    const sev = sevs[i % sevs.length];
+    const cat = isCred ? "credential" : cats[i % cats.length];
+    const verdict = verdicts[i % verdicts.length];
+    const disp = disps[i % disps.length];
+    const host = hosts[i % hosts.length];
+    lootByRun[run.id].push({
+      id,
+      run_id: run.id,
+      dedup_key: `k_extra_${id}`,
+      kind: isCred ? "credential" : "vuln",
+      title: isCred
+        ? `Leaked mock ${cat} token #${id}`
+        : `${cat.toUpperCase()} candidate on /api/v${(i % 3) + 1}/item/${id}`,
+      category: cat,
+      severity: sev,
+      severity_source: i % 5 === 0 ? "manual" : "auto",
+      target: `https://${host}/api/v${(i % 3) + 1}/item/${id}`,
+      vuln_class: isCred ? "Leaked secret" : cat.toUpperCase(),
+      plain: isCred
+        ? `Mock plaintext credential extracted from staging artifact #${id} on ${host}.`
+        : `Automated probe observed ${cat.toUpperCase()} indicator on ${host}/api/v${(i % 3) + 1}/item/${id}.`,
+      fix: isCred
+        ? "Rotate the exposed credential and restrict artifact access."
+        : "Apply input validation and enforce authorization checks.",
+      evidence: i % 2 === 0 ? `HTTP 200 from https://${host}/api/v${(i % 3) + 1}/item/${id}\nmatched_rule=${cat}` : "",
+      verdict,
+      qualification: verdict === "verified" ? "qualified" : verdict,
+      spend_usd: Number((0.05 + (i % 7) * 0.08).toFixed(2)),
+      spend_known: true,
+      reason: verdict === "rejected" ? "Response matched baseline error page." : "",
+      occurrences: 1 + (i % 3),
+      updated_at: minutesAgo(15 + i * 95),
+      disposition: disp,
+      note: i % 6 === 0 ? "Reviewed in triage." : "",
+      tags: isCred ? ["secrets", "mock"] : [cat, "api"],
+      secret: isCred ? `sk-mock-loot-${id}-${"a1b2c3d4e5f6".slice(0, 12)}` : "",
+      poc_content: !isCred && i % 3 === 0 ? `curl -sS 'https://${host}/api/v${(i % 3) + 1}/item/${id}'` : "",
+      baseline_content: !isCred && i % 6 === 0 ? `curl -sS 'https://${host}/api/v${(i % 3) + 1}/health'` : "",
+    });
+  }
+})();
+
+const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+const VERDICT_RANK = { verified: 0, unverified: 1, sealed: 2, low_value: 3, out_of_scope: 4, rejected: 5 };
+
+function lootSummaryView(l) {
+  return {
+    id: l.id,
+    run_id: l.run_id,
+    kind: l.kind,
+    target: l.target,
+    vuln_class: l.vuln_class || "",
+    title: l.title || "",
+    category: l.category || "",
+    severity: l.severity || "medium",
+    severity_source: l.severity_source || "auto",
+    plain: String(l.plain || "").slice(0, 600),
+    fix: String(l.fix || "").slice(0, 300),
+    verdict: l.verdict,
+    disposition: l.disposition || "open",
+    note: l.note || "",
+    tags: l.tags || [],
+    occurrences: l.occurrences || 1,
+    updated_at: l.updated_at,
+    has_poc: Boolean(l.poc_content),
+    has_baseline: Boolean(l.baseline_content),
+    has_evidence: Boolean(l.evidence),
+    has_secret: Boolean(l.secret),
+    ...(l.secret ? { secret: l.secret } : {}),
+  };
+}
+
+function queryLoot(q) {
+  const all = Object.values(lootByRun).flat();
+  const csv = (name) =>
+    String(q.get(name) || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const scope = q.get("scope") || "all";
+  const rawVerdict = String(q.get("verdict") || "").trim();
+  const verdicts = rawVerdict && rawVerdict !== "all" && rawVerdict !== "*" ? csv("verdict") : [];
+  const severities = csv("severity");
+  const categories = csv("category");
+  const dispositions = csv("disposition");
+  const kind = q.get("kind") || "";
+  const vulnClass = (q.get("vuln_class") || "").toLowerCase();
+  const target = (q.get("target") || "").toLowerCase();
+  const kw = (q.get("q") || "").toLowerCase();
+  const manual = q.get("manual") === "true";
+  const hasPoc = q.get("has_poc") || "";
+  const hasSecret = q.get("has_secret") || "";
+  const days = Number(q.get("days") || 0);
+  const since = days > 0 ? Date.now() - days * 86400000 : 0;
+
+  const baseMatch = (l, opts = {}) => {
+    if (!opts.skipScope) {
+      if (scope === "vuln" && l.kind === "credential") return false;
+      if (scope === "credential" && l.kind !== "credential") return false;
+    }
+    if (!opts.skipVerdict && verdicts.length && !verdicts.includes(l.verdict)) return false;
+    if (!opts.skipSeverity && severities.length && !severities.includes(l.severity || "medium")) return false;
+    if (!opts.skipCategory && categories.length && !categories.includes(l.category || "other")) return false;
+    if (dispositions.length && !dispositions.includes(l.disposition || "open")) return false;
+    if (kind && l.kind !== kind) return false;
+    if (vulnClass && !(l.vuln_class || "").toLowerCase().includes(vulnClass)) return false;
+    if (target && !(l.target || "").toLowerCase().includes(target)) return false;
+    if (manual && l.severity_source !== "manual") return false;
+    if (hasPoc === "true" && !l.poc_content) return false;
+    if (hasPoc === "false" && l.poc_content) return false;
+    if (hasSecret === "true" && !l.secret) return false;
+    if (hasSecret === "false" && l.secret) return false;
+    if (since > 0 && Date.parse(l.updated_at) < since) return false;
+    if (kw && !JSON.stringify(l).toLowerCase().includes(kw)) return false;
+    return true;
+  };
+
+  const matched = all.filter((l) => baseMatch(l));
+  const sort = q.get("sort") || "default";
+  matched.sort((a, b) => {
+    if (sort === "recent") return Date.parse(b.updated_at) - Date.parse(a.updated_at);
+    if (sort === "target") return (a.target || "").localeCompare(b.target || "");
+    if (sort === "severity") {
+      return (
+        (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) || Date.parse(b.updated_at) - Date.parse(a.updated_at)
+      );
+    }
+    return (
+      (VERDICT_RANK[a.verdict] ?? 9) - (VERDICT_RANK[b.verdict] ?? 9) ||
+      (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
+      Date.parse(b.updated_at) - Date.parse(a.updated_at)
+    );
+  });
+
+  const sevCounts = {};
+  for (const l of all.filter((x) => baseMatch(x, { skipSeverity: true }))) {
+    const k = l.severity || "medium";
+    sevCounts[k] = (sevCounts[k] || 0) + 1;
+  }
+  const catCounts = {};
+  for (const l of all.filter((x) => baseMatch(x, { skipCategory: true }))) {
+    const k = l.category || "other";
+    catCounts[k] = (catCounts[k] || 0) + 1;
+  }
+  const verdictCounts = {};
+  for (const l of all.filter((x) => baseMatch(x, { skipVerdict: true }))) {
+    verdictCounts[l.verdict] = (verdictCounts[l.verdict] || 0) + 1;
+  }
+  const scopeBase = all.filter((x) => baseMatch(x, { skipScope: true }));
+  const credential_total = scopeBase.filter((x) => x.kind === "credential").length;
+  const vuln_total = scopeBase.length - credential_total;
+
+  const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 30)));
+  const offset = Math.max(0, Number(q.get("offset") || 0));
+  return {
+    items: matched.slice(offset, offset + limit).map(lootSummaryView),
+    allMatched: matched,
+    total: matched.length,
+    limit,
+    offset,
+    facets: {
+      severity: sevCounts,
+      category: catCounts,
+      verdict: verdictCounts,
+      total: matched.length,
+      credential_total,
+      vuln_total,
+    },
+    severity_counts: sevCounts,
+  };
+}
 
 const eventsByRun = {};
 function buildEvents(runId) {
@@ -1870,7 +2089,7 @@ async function handleApi(req, res, url) {
       time: now(),
       version: "next-dev-mock",
       auth_enabled: true,
-      queue: { running: 1, queued: 1, max_concurrent: 3, paused: false },
+      queue: schedulerInfo(),
     });
 
   // --- llm ---
@@ -2024,8 +2243,155 @@ async function handleApi(req, res, url) {
         const loot = lootByRun[id] || [];
         return json(res, 200, {
           run,
+          user_deny_rules: userDenyRulesByRun[id] || [],
           verified: loot.filter((l) => l.verdict === "verified"),
           excluded: loot.filter((l) => l.verdict !== "verified"),
+        });
+      }
+      if (sub === "depth" && method === "GET") {
+        const isFirst = id === runs[0].id;
+        return json(res, 200, {
+          run_id: id,
+          status: run.status,
+          phase: run.status === "running" ? "exploit" : run.status === "queued" ? "queued" : "done",
+          expansion_cycle: run.expansion_cycle || 0,
+          current_hypothesis_id: isFirst ? "hyp-1" : undefined,
+          current_hypothesis_title:
+            run.current_hypothesis || (isFirst ? "Admin debug parameter auth bypass on /admin/login" : undefined),
+          current_hypothesis:
+            run.current_hypothesis || (isFirst ? "Admin debug parameter auth bypass on /admin/login" : undefined),
+          is_cve_focused: Boolean(run.is_cve_focused),
+          queue_blocked_reason: run.queue_blocked_reason || "",
+          max_rounds: run.max_rounds,
+          max_duration_sec: run.max_duration_sec,
+          rounds: run.rounds,
+          tokens_used: run.tokens_used,
+          restarts: run.restarts,
+          stagnation: {
+            last_progress_at: run.last_progress_at || minutesAgo(12),
+            last_nudge_at: isFirst ? minutesAgo(8) : "",
+            progress_signals: isFirst ? 7 : 3,
+            idle_minutes: isFirst ? 36 : 4,
+            consec_timeouts: isFirst ? 3 : 0,
+            consec_backend_errors: isFirst ? 1 : 0,
+            ...(run.stop_reason === "stagnation" || run.stop_reason === "sandbox_stalled"
+              ? { exit_reason: run.stop_reason }
+              : {}),
+          },
+          counts: {
+            hypotheses_total: run.hyp_total || 3,
+            hypotheses_open: run.hyp_open || 1,
+            hypotheses_active: run.hyp_active || (run.status === "running" ? 1 : 0),
+            hypotheses_verified: run.hyp_verified || run.verified_count || 0,
+            hypotheses_refuted: run.hyp_refuted || 1,
+            hypotheses_exhausted: 0,
+            verified_loot: run.verified_count || 0,
+            dead_ends: 2,
+            forks_running: run.status === "running" ? 1 : 0,
+            forks_done: 2,
+            cve_hypotheses: run.is_cve_focused ? 2 : 0,
+          },
+          hypotheses: [
+            {
+              id: "hyp-1",
+              title: "Admin debug parameter auth bypass on /admin/login",
+              target: run.target,
+              kind: "unauth",
+              location: "/admin/?debug=1",
+              priority_score: 94,
+              status: "verified",
+              attempts: 2,
+              best_signal: "HTTP 200 with operator-console DOM without session cookie",
+              verified_keys: ["k1"],
+              evidence: "GET /admin/?debug=1 -> 200 OK",
+              created_at: minutesAgo(50),
+              updated_at: minutesAgo(12),
+            },
+            {
+              id: "hyp-2",
+              title: "CVE-2025-12345 SSRF via webhook preview endpoint",
+              target: run.target,
+              kind: "cve",
+              location: "/api/v2/webhooks/preview",
+              priority_score: 86,
+              status: run.status === "running" ? "active" : "open",
+              attempts: 4,
+              best_signal: "DNS callback observed for external domain",
+              last_error: "Metadata IP blocked by compliance egress rule",
+              created_at: minutesAgo(42),
+              updated_at: minutesAgo(6),
+            },
+            {
+              id: "hyp-3",
+              title: "GraphQL introspection token leak",
+              target: run.target,
+              kind: "info",
+              location: "/graphql",
+              priority_score: 48,
+              status: "refuted",
+              attempts: 2,
+              last_error: "404 Not Found on /graphql and /api/graphql",
+              created_at: minutesAgo(40),
+              updated_at: minutesAgo(30),
+            },
+          ],
+          dead_ends: [
+            "GraphQL endpoint disabled (HTTP 404 across /graphql, /v1/graphql)",
+            "Legacy XML-RPC endpoint not exposed on edge proxy",
+          ],
+          forks: [
+            {
+              id: 1,
+              question: "Enumerate JS chunks for hidden /api/v2 routes",
+              status: "done",
+              summary: "Found /api/v2/webhooks/preview and /api/v2/auth/login.",
+              started_at: minutesAgo(45),
+              ended_at: minutesAgo(38),
+            },
+            {
+              id: 2,
+              question: "Check backup archives under /static/ and /.env",
+              status: run.status === "running" ? "running" : "done",
+              summary: "Discovered /.env exposure.",
+              started_at: minutesAgo(15),
+            },
+          ],
+          updated_at: now(),
+        });
+      }
+      if (sub === "files" && method === "GET") {
+        return json(res, 200, {
+          items: [
+            {
+              path: "report.md",
+              name: "report.md",
+              size: 1024,
+              mtime: minutesAgo(10),
+              tier: "L1",
+              kind: "report",
+              is_text: true,
+            },
+            {
+              path: "notes/recon.txt",
+              name: "recon.txt",
+              size: 320,
+              mtime: minutesAgo(20),
+              tier: "L2",
+              kind: "note",
+              is_text: true,
+            },
+          ],
+          work_dir_bytes: 1344,
+          archive_bytes: 1024,
+        });
+      }
+      if (sub === "files/content" && method === "GET") {
+        const fpath = q.get("path") || "report.md";
+        return json(res, 200, {
+          path: fpath,
+          content: `# Mock file: ${fpath}\n\nCaptured during run ${id}.\n`,
+          truncated: false,
+          size: 64,
         });
       }
       if (!sub && method === "DELETE") {
@@ -2041,7 +2407,10 @@ async function handleApi(req, res, url) {
         }
         return json(res, 200, { ok: true });
       }
-      if (sub === "steer" && method === "POST") {
+      if ((sub === "steer" || sub === "messages") && method === "POST") {
+        if (run.status !== "queued" && run.status !== "running") {
+          return json(res, 400, { error: `run is not active (status=${run.status})` });
+        }
         const b = await readBody(req);
         const text = String(b.text || b.instruction || "").trim();
         if (!text) return json(res, 400, { error: "instruction text is required" });
@@ -2064,6 +2433,9 @@ async function handleApi(req, res, url) {
         return json(res, 200, { ok: true, at: now() });
       }
       if (sub === "extend" && method === "POST") {
+        if (run.max_duration_sec <= 0) {
+          return json(res, 400, { error: "run has no duration cap (unlimited); extend is not needed" });
+        }
         const b = await readBody(req);
         run.max_duration_sec += Number(b.seconds) || 0;
         return json(res, 200, run);
@@ -2078,7 +2450,19 @@ async function handleApi(req, res, url) {
       }
       if (sub === "deny-rules" && method === "POST") {
         const b = await readBody(req);
-        run.deny_rules = b.rules || [];
+        const incoming = Array.isArray(b.rules) ? b.rules : [];
+        const normalized = [];
+        for (const r of incoming) {
+          const k = String(r.kind || "").trim();
+          if (k === "url_prefix") return json(res, 400, { error: "url_prefix deny rule is not supported" });
+          const canon = k === "domain" ? "domain_suffix" : k === "ip" ? "exact_ip" : k;
+          if (!["domain_suffix", "exact_domain", "fuzzy_domain", "cidr", "exact_ip", "fuzzy_ip"].includes(canon)) {
+            return json(res, 400, { error: `unsupported deny rule kind: ${k}` });
+          }
+          if (String(r.pattern || "").trim()) normalized.push({ kind: canon, pattern: String(r.pattern).trim() });
+        }
+        userDenyRulesByRun[id] = normalized;
+        run.deny_rules = [...normalized, ...COMPLIANCE_DENY_RULES];
         run.policy_revision++;
         return json(res, 200, run);
       }
@@ -2202,53 +2586,905 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // --- credentials ---
+  if (!globalThis.__mockCredentials) {
+    const CRED_GROUP_OF = {
+      live_callable: "available",
+      live: "available",
+      region_blocked: "pending",
+      rate_limited: "pending",
+      quota_limited: "pending",
+      permission_403: "pending",
+      unverified: "pending",
+      network_error: "pending",
+      proxy_blocked: "pending",
+      server_error: "pending",
+      revoked: "dead",
+      oauth_revoked: "dead",
+      billing_depleted: "dead",
+      malformed_secret: "dead",
+      incomplete_pair: "dead",
+      unsupported_verifier: "dead",
+    };
+    globalThis.__mockCredSeq = 100;
+    globalThis.__mockCredGroupOf = CRED_GROUP_OF;
+    globalThis.__mockCredentials = [
+      {
+        id: 1,
+        provider: "openai",
+        kind: "api_key",
+        category: "llm_key",
+        secret: "sk-mock-openai-live-000111222333444555666777",
+        status: "live",
+        status_class: "live_callable",
+        http_status: 200,
+        model_callable: true,
+        source_kind: "run_file",
+        source_path: "/tmp/.env",
+        source_url: "https://api.acme-demo.example/.env",
+        run_id: runs[0].id,
+        status_detail: "GET /v1/models -> 200 OK (gpt-5.2 callable)",
+        last_checked_at: minutesAgo(8),
+        created_at: minutesAgo(35),
+        updated_at: minutesAgo(8),
+      },
+      {
+        id: 2,
+        provider: "anthropic",
+        kind: "api_key",
+        category: "llm_key",
+        secret: "sk-ant-api03-mock-live-aaaabbbbccccddddeeee",
+        status: "live",
+        status_class: "live_callable",
+        http_status: 200,
+        model_callable: true,
+        source_kind: "claim",
+        source_url: "https://app.acme-demo.example/config.js",
+        run_id: runs[0].id,
+        status_detail: "POST /v1/messages -> 200 OK",
+        last_checked_at: minutesAgo(12),
+        created_at: minutesAgo(40),
+        updated_at: minutesAgo(12),
+      },
+      {
+        id: 3,
+        provider: "github",
+        kind: "pat",
+        category: "dev_platform",
+        secret: "ghp_mockTokenAlphaBravoCharlieDelta0123456789",
+        identity_hint: "ci-bot@acme-demo.example",
+        status: "live",
+        status_class: "live",
+        http_status: 200,
+        source_kind: "run_file",
+        source_path: ".git-credentials",
+        run_id: runs[1].id,
+        status_detail: "GET /user -> 200 OK (scopes: repo, read:org)",
+        last_checked_at: hoursAgo(2),
+        created_at: hoursAgo(4),
+        updated_at: hoursAgo(2),
+      },
+      {
+        id: 4,
+        provider: "stripe",
+        kind: "secret_key",
+        category: "app_saas",
+        secret: "sk_live_mock_stripe_51AbCdEfGhIjKlMnOpQrStUv",
+        status: "live",
+        status_class: "live",
+        http_status: 200,
+        source_kind: "run_output",
+        source_url: "https://api.acme-demo.example/debug/vars",
+        run_id: runs[0].id,
+        status_detail: "GET /v1/balance -> 200 OK",
+        last_checked_at: minutesAgo(20),
+        created_at: minutesAgo(45),
+        updated_at: minutesAgo(20),
+      },
+      {
+        id: 5,
+        provider: "google_oauth",
+        kind: "service_account",
+        category: "oauth_identity",
+        secret:
+          '{"type":"service_account","project_id":"acme-mock-demo","client_email":"svc@acme-mock-demo.iam.gserviceaccount.com","private_key":"-----BEGIN MOCK KEY-----\\nMOCKDATA\\n-----END MOCK KEY-----"}',
+        identity_hint: "svc@acme-mock-demo.iam.gserviceaccount.com",
+        status: "live",
+        status_class: "live",
+        http_status: 200,
+        source_kind: "run_file",
+        source_path: "gcp-sa.json",
+        run_id: runs[1].id,
+        status_detail: "OAuth2 token exchange succeeded",
+        last_checked_at: hoursAgo(1),
+        created_at: hoursAgo(3),
+        updated_at: hoursAgo(1),
+      },
+      {
+        id: 6,
+        provider: "openai",
+        kind: "api_key",
+        category: "llm_key",
+        secret: "sk-mock-openai-rate-999888777666555444333222",
+        status: "unverified",
+        status_class: "rate_limited",
+        http_status: 429,
+        source_kind: "run_output",
+        run_id: runs[0].id,
+        status_detail: "HTTP 429 rate limit exceeded",
+        last_checked_at: minutesAgo(15),
+        created_at: minutesAgo(50),
+        updated_at: minutesAgo(15),
+      },
+      {
+        id: 7,
+        provider: "anthropic",
+        kind: "api_key",
+        category: "llm_key",
+        secret: "sk-ant-api03-mock-403-ffffeeeeddddccccbbbb",
+        status: "error",
+        status_class: "permission_403",
+        http_status: 403,
+        source_kind: "run_file",
+        run_id: runs[1].id,
+        status_detail: "HTTP 403 organization access denied",
+        last_checked_at: hoursAgo(2),
+        created_at: hoursAgo(5),
+        updated_at: hoursAgo(2),
+      },
+      {
+        id: 8,
+        provider: "google_oauth",
+        kind: "oauth_token",
+        category: "oauth_identity",
+        secret: "ya29.mock-google-oauth-access-token-1234567890",
+        identity_hint: "ops@acme-demo.example",
+        status: "unverified",
+        status_class: "unverified",
+        http_status: 0,
+        source_kind: "run_output",
+        run_id: runs[0].id,
+        status_detail: "Queued for verification",
+        created_at: minutesAgo(18),
+        updated_at: minutesAgo(18),
+      },
+      {
+        id: 9,
+        provider: "github",
+        kind: "pat",
+        category: "dev_platform",
+        secret: "ghp_mockRevokedToken0987654321ZyXwVuTsRqPoNm",
+        status: "invalid",
+        status_class: "revoked",
+        http_status: 401,
+        source_kind: "run_file",
+        run_id: runs[1].id,
+        status_detail: "HTTP 401 Bad credentials",
+        last_checked_at: hoursAgo(3),
+        created_at: daysAgo(1),
+        updated_at: hoursAgo(3),
+      },
+      {
+        id: 10,
+        provider: "openai",
+        kind: "api_key",
+        category: "llm_key",
+        secret: "sk-mock-openai-dead-000011112222333344445555",
+        status: "invalid",
+        status_class: "billing_depleted",
+        http_status: 429,
+        source_kind: "manual",
+        status_detail: "insufficient_quota",
+        last_checked_at: daysAgo(1),
+        created_at: daysAgo(2),
+        updated_at: daysAgo(1),
+      },
+      {
+        id: 11,
+        provider: "stripe",
+        kind: "secret_key",
+        category: "app_saas",
+        secret: "sk_live_mock_stripe_revoked_0099887766554433",
+        status: "invalid",
+        status_class: "revoked",
+        http_status: 401,
+        source_kind: "run_output",
+        run_id: runs[1].id,
+        status_detail: "HTTP 401 Expired API Key provided",
+        last_checked_at: hoursAgo(4),
+        created_at: daysAgo(1),
+        updated_at: hoursAgo(4),
+      },
+      {
+        id: 12,
+        provider: "aws",
+        kind: "iam_key",
+        category: "cloud_iam",
+        secret: "AKIAMOCKDEMO12345678:mockSecretAccessKeyAbCdEfGhIjKlMnOpQrStUv",
+        identity_hint: "arn:aws:iam::123456789012:user/mock-ci",
+        status: "error",
+        status_class: "network_error",
+        http_status: 500,
+        source_kind: "run_file",
+        run_id: runs[0].id,
+        status_detail: "STS probe timeout",
+        last_checked_at: minutesAgo(25),
+        created_at: hoursAgo(2),
+        updated_at: minutesAgo(25),
+      },
+    ];
+  }
+  const mockCreds = globalThis.__mockCredentials;
+  const credGroupOf = (c) =>
+    globalThis.__mockCredGroupOf[c.status_class] ||
+    (c.status === "live" ? "available" : c.status === "invalid" ? "dead" : "pending");
+
+  if (p === "/credentials" && method === "GET") {
+    const fGroup = q.get("group") || "";
+    const fStatus = q.get("status") || "";
+    const fClass = q.get("status_class") || "";
+    const fCat = q.get("category") || "";
+    const fProv = q.get("provider") || "";
+    const fHttp = Number(q.get("http_status") || 0);
+    const fQ = (q.get("q") || "").toLowerCase();
+
+    const counts = {};
+    const class_counts = {};
+    const group_counts = { available: 0, pending: 0, dead: 0 };
+    const provider_counts = {};
+    const category_counts = {};
+
+    for (const c of mockCreds) {
+      counts[c.status] = (counts[c.status] || 0) + 1;
+      if (c.status_class) class_counts[c.status_class] = (class_counts[c.status_class] || 0) + 1;
+      const g = credGroupOf(c);
+      group_counts[g] = (group_counts[g] || 0) + 1;
+      if (c.provider) provider_counts[c.provider] = (provider_counts[c.provider] || 0) + 1;
+      if (!fProv || c.provider === fProv) {
+        const cat = c.category || "other";
+        category_counts[cat] = (category_counts[cat] || 0) + 1;
+      }
+    }
+
+    const filtered = mockCreds.filter((c) => {
+      if (fGroup && credGroupOf(c) !== fGroup) return false;
+      if (fStatus && c.status !== fStatus) return false;
+      if (fClass && c.status_class !== fClass) return false;
+      if (fCat && (c.category || "other") !== fCat) return false;
+      if (fProv && c.provider !== fProv) return false;
+      if (fHttp > 0 && Number(c.http_status || 0) !== fHttp) return false;
+      if (fQ && !JSON.stringify(c).toLowerCase().includes(fQ)) return false;
+      return true;
+    });
+
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 50)));
+    const offset = Math.max(0, Number(q.get("offset") || 0));
+    return json(res, 200, {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      counts,
+      class_counts,
+      group_counts,
+      category_counts,
+      provider_counts,
+      limit,
+      offset,
+    });
+  }
+  if (p === "/credentials" && method === "POST") {
+    const b = await readBody(req);
+    const secret = String(b.secret || "").trim();
+    if (!secret) return json(res, 400, { error: "secret is required" });
+    const item = {
+      id: globalThis.__mockCredSeq++,
+      secret,
+      provider: String(b.provider || "custom").trim() || "custom",
+      kind: String(b.kind || "api_key"),
+      category: "llm_key",
+      base_url: b.base_url || "",
+      source_url: b.source_url || "",
+      source_kind: "manual",
+      status: "unverified",
+      status_class: "unverified",
+      http_status: 0,
+      created_at: now(),
+      updated_at: now(),
+    };
+    mockCreds.unshift(item);
+    return json(res, 201, { item });
+  }
+  {
+    const m = p.match(/^\/credentials\/(\d+)(?:\/(probe))?$/);
+    if (m) {
+      const id = Number(m[1]);
+      const idx = mockCreds.findIndex((c) => c.id === id);
+      if (idx < 0) return json(res, 404, { error: "credential not found" });
+      if (m[2] === "probe" && method === "POST") {
+        const c = mockCreds[idx];
+        c.status = "live";
+        c.status_class = c.category === "llm_key" ? "live_callable" : "live";
+        c.http_status = 200;
+        c.status_detail = "Mock probe HTTP 200 OK";
+        c.last_checked_at = now();
+        c.updated_at = now();
+        return json(res, 200, { item: c });
+      }
+      if (!m[2] && method === "DELETE") {
+        mockCreds.splice(idx, 1);
+        return json(res, 200, { ok: true });
+      }
+    }
+  }
+
+  // --- assets ---
+  if (!globalThis.__mockAssets) {
+    globalThis.__mockAssetSeq = 500;
+    const catDefs = [
+      { cat: "data_storage", score: 88, type: "service", svc: "redis", port: 6379, title: "Redis Cache" },
+      { cat: "admin_panel", score: 78, type: "endpoint", svc: "https", port: 443, title: "Admin Login Portal" },
+      { cat: "api_endpoint", score: 65, type: "endpoint", svc: "https", port: 443, title: "REST API v2" },
+      {
+        cat: "nonstandard_service",
+        score: 60,
+        type: "service",
+        svc: "http-alt",
+        port: 8443,
+        title: "Internal Metrics",
+      },
+      { cat: "subdomain", score: 40, type: "subdomain", svc: "https", port: 443, title: "Staging Web" },
+      { cat: "infrastructure", score: 30, type: "root_domain", svc: "dns", port: 0, title: "Primary Domain" },
+    ];
+    const items = [];
+    for (let i = 0; i < 64; i++) {
+      const def = catDefs[i % catDefs.length];
+      const isIp = i % 9 === 0;
+      const isApp = i % 11 === 0;
+      const aType = isApp ? "app" : isIp ? "ip" : def.type;
+      const sub = i === 0 ? "acme-demo.example" : `svc-${i}.acme-demo.example`;
+      const ip = `203.0.113.${10 + (i % 200)}`;
+      items.push({
+        id: i + 1,
+        type: aType,
+        domain: isIp ? "" : sub,
+        root_domain: "acme-demo.example",
+        ip,
+        port: def.port || (isIp ? 8080 : 0),
+        url:
+          aType === "endpoint"
+            ? `https://${sub}/api/v1/item-${i}`
+            : aType === "service"
+              ? `https://${sub}:${def.port}`
+              : "",
+        service_name: def.svc,
+        app_name: isApp ? `AcmeApp-${i}` : "",
+        status_code: aType === "endpoint" || aType === "subdomain" ? (i % 5 === 0 ? 403 : 200) : 0,
+        page_title: `${def.title} #${i + 1}`,
+        technologies: i % 2 === 0 ? ["Nginx", "Go", "PostgreSQL"] : ["Envoy", "Next.js"],
+        triage_category: def.cat,
+        triage_score: Math.min(95, def.score + (i % 7)),
+        triage_reason: `Matched ${def.cat} heuristic rule`,
+        triage_status: i % 4 === 0 ? "reviewed" : i % 4 === 1 ? "in_progress" : "new",
+        notes: i < 3 ? "High-priority staging surface." : "",
+        tags: [def.cat],
+        run_id: runs[i % 2].id,
+        source: "run_agent",
+        last_seen: minutesAgo(5 + i * 25),
+      });
+    }
+    globalThis.__mockAssets = items;
+  }
+  const mockAssets = globalThis.__mockAssets;
+
+  if (p === "/assets" && method === "GET") {
+    const fType = q.get("type") || "";
+    const fQ = (q.get("q") || "").toLowerCase();
+    const fCat = q.get("triage_category") || "";
+    const fRoot = (q.get("root_domain") || "").toLowerCase();
+    const fMinScore = Number(q.get("min_score") || 0);
+    const fStatus = (q.get("triage_status") || "").toLowerCase();
+
+    const type_counts = {};
+    for (const a of mockAssets) type_counts[a.type] = (type_counts[a.type] || 0) + 1;
+
+    const filtered = mockAssets.filter((a) => {
+      if (fType && a.type !== fType) return false;
+      if (fCat && a.triage_category !== fCat) return false;
+      if (fRoot && (a.root_domain || "").toLowerCase() !== fRoot) return false;
+      if (fMinScore > 0 && a.triage_score < fMinScore) return false;
+      if (fStatus && !(a.triage_status || "").toLowerCase().includes(fStatus)) return false;
+      if (fQ && !JSON.stringify(a).toLowerCase().includes(fQ)) return false;
+      return true;
+    });
+
+    if (q.get("format") === "csv") {
+      const header = "id,type,domain,ip,port,url,triage_category,triage_score,triage_status,last_seen";
+      const rowsCsv = filtered.map((a) =>
+        [
+          a.id,
+          a.type,
+          a.domain || "",
+          a.ip || "",
+          a.port || "",
+          a.url || "",
+          a.triage_category || "",
+          a.triage_score,
+          a.triage_status || "",
+          a.last_seen,
+        ].join(","),
+      );
+      res.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="assets.csv"',
+      });
+      return res.end([header, ...rowsCsv].join("\n"));
+    }
+
+    const limit = Math.min(500, Math.max(1, Number(q.get("limit") || 50)));
+    const offset = Math.max(0, Number(q.get("offset") || 0));
+    return json(res, 200, {
+      items: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      type_counts,
+    });
+  }
+  if (p === "/assets" && method === "POST") {
+    const b = await readBody(req);
+    const list = Array.isArray(b.assets) ? b.assets : [];
+    const created = list.map((raw) => {
+      const item = {
+        id: globalThis.__mockAssetSeq++,
+        type: raw.type || "root_domain",
+        domain: raw.domain || "",
+        root_domain: raw.root_domain || raw.domain || "",
+        ip: raw.ip || "",
+        port: Number(raw.port || 0),
+        url: raw.url || "",
+        triage_category: raw.type === "endpoint" ? "api_endpoint" : raw.port ? "nonstandard_service" : "infrastructure",
+        triage_score: raw.type === "endpoint" ? 65 : 40,
+        triage_status: "new",
+        source: "manual",
+        last_seen: now(),
+      };
+      mockAssets.unshift(item);
+      return item;
+    });
+    return json(res, 201, { items: created, count: created.length });
+  }
+  {
+    const m = p.match(/^\/assets\/(\d+)$/);
+    if (m) {
+      const id = Number(m[1]);
+      const idx = mockAssets.findIndex((a) => a.id === id);
+      if (idx < 0) return json(res, 404, { error: "asset not found" });
+      if (method === "PATCH") {
+        const b = await readBody(req);
+        if (b.notes !== undefined) mockAssets[idx].notes = String(b.notes);
+        if (b.triage_status !== undefined) mockAssets[idx].triage_status = String(b.triage_status);
+        if (Array.isArray(b.tags)) mockAssets[idx].tags = b.tags;
+        return json(res, 200, mockAssets[idx]);
+      }
+      if (method === "DELETE") {
+        mockAssets.splice(idx, 1);
+        return json(res, 200, { ok: true });
+      }
+    }
+  }
+
+  // --- traffic ---
+  if (!globalThis.__mockTraffic) {
+    const longJson = JSON.stringify(
+      {
+        ok: true,
+        note: "Full untruncated response payload fetched via GET /api/traffic/{id}",
+        items: Array.from({ length: 120 }, (_, i) => ({
+          id: i + 1,
+          endpoint: `/api/v2/resource/${i + 1}`,
+          status: i % 3 === 0 ? "public" : "protected",
+          sample_padding: "abcdef0123456789".repeat(3),
+        })),
+      },
+      null,
+      2,
+    );
+    globalThis.__mockTraffic = [
+      {
+        id: 1,
+        run_id: runs[0].id,
+        ts: minutesAgo(10),
+        method: "GET",
+        url: "https://app.acme-demo.example/admin/?debug=1",
+        host: "app.acme-demo.example",
+        status_code: 200,
+        req_headers: "GET /admin/?debug=1 HTTP/1.1\nHost: app.acme-demo.example\nUser-Agent: safeguard-http/1.0",
+        req_body: "",
+        resp_headers: "HTTP/1.1 200 OK\nContent-Type: application/json",
+        resp_body: longJson,
+        content_type: "application/json",
+        bytes_out: 142,
+        bytes_in: longJson.length,
+        duration_ms: 84,
+        source: "orch-platform",
+      },
+      {
+        id: 2,
+        run_id: runs[0].id,
+        ts: minutesAgo(14),
+        method: "POST",
+        url: "https://api.acme-demo.example/v2/auth/login",
+        host: "api.acme-demo.example",
+        status_code: 401,
+        req_headers: "POST /v2/auth/login HTTP/1.1\nHost: api.acme-demo.example\nContent-Type: application/json",
+        req_body: '{"username":"admin","password":"wrong"}',
+        resp_headers: "HTTP/1.1 401 Unauthorized\nContent-Type: application/json",
+        resp_body: '{"error":"invalid_credentials"}',
+        content_type: "application/json",
+        bytes_out: 210,
+        bytes_in: 31,
+        duration_ms: 62,
+        source: "orch-platform",
+      },
+      {
+        id: 3,
+        run_id: runs[0].id,
+        ts: minutesAgo(16),
+        method: "GET",
+        url: "https://api.acme-demo.example/.env",
+        host: "api.acme-demo.example",
+        status_code: 200,
+        req_headers: "GET /.env HTTP/1.1\nHost: api.acme-demo.example",
+        req_body: "",
+        resp_headers: "HTTP/1.1 200 OK\nContent-Type: text/plain",
+        resp_body:
+          "DATABASE_URL=postgres://demo:demo@db.internal:5432/app\nAPI_TOKEN=sk-mock-acme-env-token-11223344556677889900\n",
+        content_type: "text/plain",
+        bytes_out: 98,
+        bytes_in: 108,
+        duration_ms: 41,
+        source: "orch-platform",
+      },
+      {
+        id: 4,
+        run_id: runs[0].id,
+        ts: minutesAgo(22),
+        method: "PUT",
+        url: "https://api.acme-demo.example/v2/users/1",
+        host: "api.acme-demo.example",
+        status_code: 403,
+        req_headers: "PUT /v2/users/1 HTTP/1.1\nHost: api.acme-demo.example",
+        req_body: '{"role":"admin"}',
+        resp_headers: "HTTP/1.1 403 Forbidden\nContent-Type: application/json",
+        resp_body: '{"error":"forbidden"}',
+        content_type: "application/json",
+        bytes_out: 164,
+        bytes_in: 21,
+        duration_ms: 53,
+        source: "orch-platform",
+      },
+      {
+        id: 5,
+        run_id: runs[1].id,
+        ts: hoursAgo(4),
+        method: "GET",
+        url: "https://git.acme-demo.example/repos/backup.git",
+        host: "git.acme-demo.example",
+        status_code: 200,
+        req_headers: "GET /repos/backup.git HTTP/1.1\nHost: git.acme-demo.example",
+        req_body: "",
+        resp_headers: "HTTP/1.1 200 OK\nContent-Type: application/octet-stream",
+        resp_body: longJson,
+        content_type: "application/octet-stream",
+        bytes_out: 112,
+        bytes_in: longJson.length,
+        duration_ms: 195,
+        source: "orch-platform",
+      },
+      {
+        id: 6,
+        run_id: runs[1].id,
+        ts: hoursAgo(4),
+        method: "DELETE",
+        url: "https://git.acme-demo.example/api/v1/hooks/9",
+        host: "git.acme-demo.example",
+        status_code: 500,
+        req_headers: "DELETE /api/v1/hooks/9 HTTP/1.1\nHost: git.acme-demo.example",
+        req_body: "",
+        resp_headers: "HTTP/1.1 500 Internal Server Error\nContent-Type: text/plain",
+        resp_body: "stacktrace: nil pointer dereference in hook handler",
+        content_type: "text/plain",
+        bytes_out: 104,
+        bytes_in: 51,
+        duration_ms: 312,
+        source: "orch-platform",
+      },
+      {
+        id: 7,
+        run_id: runs[1].id,
+        ts: hoursAgo(5),
+        method: "PATCH",
+        url: "https://git.acme-demo.example/api/v1/settings",
+        host: "git.acme-demo.example",
+        status_code: 302,
+        req_headers: "PATCH /api/v1/settings HTTP/1.1\nHost: git.acme-demo.example",
+        req_body: '{"public":true}',
+        resp_headers: "HTTP/1.1 302 Found\nLocation: /login",
+        resp_body: "",
+        content_type: "text/html",
+        bytes_out: 138,
+        bytes_in: 0,
+        duration_ms: 29,
+        source: "orch-platform",
+      },
+    ];
+  }
+  const mockTraffic = globalThis.__mockTraffic;
+
+  if (p === "/traffic" && method === "GET") {
+    const fQ = (q.get("q") || "").toLowerCase();
+    const fHost = (q.get("host") || "").toLowerCase();
+    const fMethod = (q.get("method") || "").toUpperCase();
+    const fRun = q.get("run_id") || "";
+    const fStatus = Number(q.get("status") || 0);
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 100)));
+
+    const filtered = mockTraffic
+      .filter((r) => {
+        if (fHost && !r.host.toLowerCase().includes(fHost)) return false;
+        if (fMethod && r.method.toUpperCase() !== fMethod) return false;
+        if (fRun && !String(r.run_id || "").includes(fRun)) return false;
+        if (fStatus > 0 && r.status_code !== fStatus) return false;
+        if (fQ && !`${r.url} ${r.req_body} ${r.resp_body}`.toLowerCase().includes(fQ)) return false;
+        return true;
+      })
+      .slice(0, limit)
+      .map((r) => {
+        const truncated = (r.resp_body || "").length > 4096;
+        return {
+          ...r,
+          resp_body: truncated ? r.resp_body.slice(0, 4096) : r.resp_body,
+          resp_body_truncated: truncated,
+        };
+      });
+    return json(res, 200, { items: filtered });
+  }
+  {
+    const m = p.match(/^\/traffic\/(\d+)$/);
+    if (m && method === "GET") {
+      const rec = mockTraffic.find((r) => r.id === Number(m[1]));
+      if (!rec) return json(res, 404, { error: "traffic record not found" });
+      return json(res, 200, { ...rec, resp_body_truncated: false });
+    }
+  }
+
   // --- loot ---
   if (p === "/findings/policy" && method === "GET") {
-    return json(res, 200, { policy: {
-      preset: "cvss",
-      levels: [
-        { key: "critical", label: "严重", criteria: "RCE 或核心库泄露", cvss_min: 9, cvss_max: 10 },
-        { key: "high", label: "高危", criteria: "SQL 注入、未授权访问", cvss_min: 7, cvss_max: 8.9 },
-        { key: "medium", label: "中危", criteria: "反射 XSS、CSRF", cvss_min: 4, cvss_max: 6.9 },
-        { key: "low", label: "低危", criteria: "轻微信息泄露", cvss_min: 0.1, cvss_max: 3.9 },
-        { key: "info", label: "提示", criteria: "仅情报参考", cvss_min: 0, cvss_max: 0 },
-      ],
-      categories: [
-        { key: "rce", label: "远程代码执行", group: "代码执行", vuln_classes: ["rce"], default_severity: "critical", enabled: true },
-        { key: "sqli", label: "SQL 注入", group: "注入攻击", vuln_classes: ["sqli"], default_severity: "high", enabled: true },
-        { key: "unauth", label: "未授权访问", group: "身份与访问控制", vuln_classes: ["unauth"], default_severity: "high", enabled: true },
-        { key: "other", label: "其他漏洞", group: "其他", vuln_classes: [], default_severity: "medium", enabled: true },
-      ],
-    }, presets: {} });
+    return json(res, 200, {
+      policy: {
+        preset: "cvss",
+        levels: [
+          { key: "critical", label: "严重", criteria: "RCE 或核心库泄露", cvss_min: 9, cvss_max: 10 },
+          { key: "high", label: "高危", criteria: "SQL 注入、未授权访问", cvss_min: 7, cvss_max: 8.9 },
+          { key: "medium", label: "中危", criteria: "反射 XSS、CSRF", cvss_min: 4, cvss_max: 6.9 },
+          { key: "low", label: "低危", criteria: "轻微信息泄露", cvss_min: 0.1, cvss_max: 3.9 },
+          { key: "info", label: "提示", criteria: "仅情报参考", cvss_min: 0, cvss_max: 0 },
+        ],
+        categories: [
+          {
+            key: "rce",
+            label: "远程代码执行",
+            group: "代码执行",
+            vuln_classes: ["rce"],
+            default_severity: "critical",
+            enabled: true,
+          },
+          {
+            key: "sqli",
+            label: "SQL 注入",
+            group: "注入攻击",
+            vuln_classes: ["sqli"],
+            default_severity: "high",
+            enabled: true,
+          },
+          {
+            key: "unauth",
+            label: "未授权访问",
+            group: "身份与访问控制",
+            vuln_classes: ["unauth"],
+            default_severity: "high",
+            enabled: true,
+          },
+          {
+            key: "other",
+            label: "其他漏洞",
+            group: "其他",
+            vuln_classes: [],
+            default_severity: "medium",
+            enabled: true,
+          },
+        ],
+      },
+      presets: {},
+    });
   }
+  // --- skills ---
+  if (!globalThis.__mockSkills) {
+    globalThis.__mockSkills = [
+      {
+        name: "api-recon",
+        description: "Discover API surface from JS bundles and traffic",
+        group: "侦察测绘",
+        enabled: true,
+        origin: "builtin",
+        files: {
+          "SKILL.md":
+            "---\nname: api-recon\ndescription: Discover API surface from JS bundles and traffic\n---\n\n# API Recon\n\n1. Harvest JS bundles and source maps.\n2. Extract hidden `/api/` routes and parameters.\n3. Feed candidates into the hypothesis board.\n",
+          "scripts/spider.py": "#!/usr/bin/env python3\nprint('mock api spider')\n",
+          "references/notes.md": "# Notes\n\nCheck webpack chunks and OpenAPI specs first.\n",
+        },
+      },
+      {
+        name: "codeaudit",
+        description: "White-box source code audit playbook",
+        group: "代码审计",
+        enabled: true,
+        origin: "builtin",
+        files: {
+          "SKILL.md":
+            "---\nname: codeaudit\ndescription: White-box source code audit playbook\n---\n\n# Code Audit\n\nFocus on auth middleware, SSRF sinks, and deserialization paths.\n",
+        },
+      },
+      {
+        name: "deep-penetration",
+        description: "Post-foothold deep exploitation",
+        group: "后渗透与利用",
+        enabled: false,
+        origin: "builtin",
+        files: {
+          "SKILL.md":
+            "---\nname: deep-penetration\ndescription: Post-foothold deep exploitation\n---\n\n# Deep Penetration\n\nValidate lateral movement paths while respecting compliance deny rules.\n",
+        },
+      },
+    ];
+  }
+  const mockSkills = globalThis.__mockSkills;
+  const skillSummaryView = (s) => {
+    const entries = Object.entries(s.files || {});
+    const size = entries.reduce((acc, [, v]) => acc + String(v || "").length, 0);
+    return {
+      name: s.name,
+      description: s.description,
+      group: s.group || "自定义",
+      enabled: s.enabled !== false,
+      origin: s.origin || "custom",
+      size_bytes: size,
+      file_count: entries.length,
+    };
+  };
+
   if (p === "/skills" && method === "GET") {
-    return json(res, 200, { items: [
-      { name: "api-recon", description: "Discover API surface from JS bundles and traffic", group: "侦察测绘", enabled: true, origin: "builtin", size_bytes: 20100, file_count: 6 },
-      { name: "codeaudit", description: "White-box source code audit playbook", group: "代码审计", enabled: true, origin: "builtin", size_bytes: 6400, file_count: 1 },
-      { name: "deep-penetration", description: "Post-foothold deep exploitation", group: "后渗透与利用", enabled: false, origin: "builtin", size_bytes: 8000, file_count: 1 },
-    ] });
+    return json(res, 200, { items: mockSkills.map(skillSummaryView) });
   }
-  const skillFilesMatch = p.match(/^\/skills\/([^/]+)\/files$/);
-  if (skillFilesMatch && method === "GET") {
-    return json(res, 200, { files: ["SKILL.md", "scripts/spider.py", "references/notes.md"] });
+  if (p === "/skills" && method === "POST") {
+    const b = await readBody(req);
+    const name = String(b.name || "").trim();
+    if (!name) return json(res, 400, { error: "name is required" });
+    if (mockSkills.some((s) => s.name === name)) return json(res, 400, { error: `skill ${name} already exists` });
+    const desc = String(b.description || "").trim();
+    const body = String(b.instructions || "").trim() || `# ${name}\n\n${desc}\n`;
+    mockSkills.push({
+      name,
+      description: desc,
+      group: "自定义",
+      enabled: true,
+      origin: "custom",
+      files: { "SKILL.md": `---\nname: ${name}\ndescription: ${desc}\n---\n\n${body}\n` },
+    });
+    return json(res, 201, { ok: true, name });
   }
-  if (p.match(/^\/skills\/[^/]+\/file$/) && method === "GET") {
-    return json(res, 200, { path: q.get("path") || "SKILL.md", content: "---\nname: api-recon\ndescription: Discover API surface\n---\n\n# API Recon\n\n1. Harvest JS bundles…" });
+  if (p === "/skills/upload" && method === "POST") {
+    await readBody(req);
+    const name = `uploaded-skill-${mockSkills.length + 1}`;
+    mockSkills.push({
+      name,
+      description: "Uploaded ZIP skill",
+      group: "自定义",
+      enabled: true,
+      origin: "custom",
+      files: { "SKILL.md": `---\nname: ${name}\ndescription: Uploaded ZIP skill\n---\n\n# ${name}\n` },
+    });
+    return json(res, 200, { ok: true, name });
+  }
+  {
+    const m = p.match(/^\/skills\/([^/]+)(?:\/(meta|files|file|dirs))?$/);
+    if (m) {
+      const name = decodeURIComponent(m[1]);
+      const sub = m[2] || "";
+      const idx = mockSkills.findIndex((s) => s.name === name);
+      if (idx < 0) return json(res, 404, { error: "skill not found" });
+      const sk = mockSkills[idx];
+      if (!sub && method === "DELETE") {
+        mockSkills.splice(idx, 1);
+        return json(res, 200, { ok: true });
+      }
+      if (sub === "meta" && method === "PATCH") {
+        const b = await readBody(req);
+        if (typeof b.enabled === "boolean") sk.enabled = b.enabled;
+        if (b.description !== undefined) sk.description = String(b.description);
+        return json(res, 200, { ok: true });
+      }
+      if (sub === "files" && method === "GET") {
+        return json(res, 200, { files: Object.keys(sk.files || {}).sort() });
+      }
+      if (sub === "file" && method === "GET") {
+        const fpath = q.get("path") || "SKILL.md";
+        if (!(fpath in (sk.files || {}))) return json(res, 404, { error: "file not found" });
+        return json(res, 200, { path: fpath, content: sk.files[fpath] });
+      }
+      if (sub === "file" && method === "PUT") {
+        const b = await readBody(req);
+        const fpath = String(b.path || "").trim();
+        if (!fpath) return json(res, 400, { error: "path is required" });
+        sk.files[fpath] = String(b.content ?? "");
+        return json(res, 200, { ok: true });
+      }
+      if (sub === "file" && method === "DELETE") {
+        const fpath = q.get("path") || "";
+        if (!fpath || fpath === "SKILL.md") return json(res, 400, { error: "cannot delete SKILL.md" });
+        delete sk.files[fpath];
+        return json(res, 200, { ok: true });
+      }
+      if (sub === "dirs" && method === "POST") {
+        const b = await readBody(req);
+        const dpath = String(b.path || "").replace(/\/+$/, "");
+        if (dpath) sk.files[`${dpath}/`] = "";
+        return json(res, 200, { ok: true });
+      }
+    }
   }
   if (p === "/loot" && method === "GET") {
-    let items = Object.values(lootByRun).flat();
-    if (q.get("verdict")) items = items.filter((l) => l.verdict === q.get("verdict"));
-    if (q.get("disposition")) items = items.filter((l) => l.disposition === q.get("disposition"));
-    if (q.get("q"))
-      items = items.filter((l) =>
-        JSON.stringify(l)
-          .toLowerCase()
-          .includes(String(q.get("q")).toLowerCase()),
-      );
-    return json(res, 200, { items });
+    const { allMatched: _, ...payload } = queryLoot(q);
+    return json(res, 200, payload);
+  }
+  if (p === "/loot/batch" && method === "POST") {
+    const b = await readBody(req);
+    const ids = new Set(Array.isArray(b.ids) ? b.ids.map(Number) : []);
+    let updated = 0;
+    for (const arr of Object.values(lootByRun)) {
+      for (const l of arr) {
+        if (!ids.has(l.id)) continue;
+        if (b.disposition !== undefined) l.disposition = b.disposition;
+        if (b.note !== undefined) l.note = b.note;
+        if (b.tags !== undefined) l.tags = b.tags;
+        updated++;
+      }
+    }
+    return json(res, 200, { ok: true, updated });
+  }
+  if (p === "/loot/export" && method === "GET") {
+    const { allMatched } = queryLoot(q);
+    const lines = [
+      "# Safeguard Findings Export",
+      "",
+      ...allMatched.map(
+        (l) =>
+          `## [${(l.severity || "medium").toUpperCase()}] ${l.title || l.vuln_class || l.kind}\n- Target: ${l.target}\n- Verdict: ${l.verdict}\n- Summary: ${l.plain}\n`,
+      ),
+    ];
+    res.writeHead(200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="safeguard-findings.md"',
+    });
+    return res.end(lines.join("\n"));
   }
   {
     const m = p.match(/^\/loot\/(\d+)$/);
+    if (m && method === "GET") {
+      const id = Number(m[1]);
+      for (const arr of Object.values(lootByRun)) {
+        const l = arr.find((x) => x.id === id);
+        if (l) return json(res, 200, l);
+      }
+      return json(res, 404, { error: "loot not found" });
+    }
     if (m && method === "PATCH") {
       const b = await readBody(req);
       for (const arr of Object.values(lootByRun)) {
@@ -2257,6 +3493,13 @@ async function handleApi(req, res, url) {
           if (b.disposition !== undefined) l.disposition = b.disposition;
           if (b.note !== undefined) l.note = b.note;
           if (b.tags !== undefined) l.tags = b.tags;
+          if (b.severity !== undefined) {
+            l.severity = b.severity;
+            l.severity_source = "manual";
+          }
+          if (b.category !== undefined) l.category = b.category;
+          if (b.title !== undefined) l.title = b.title;
+          l.updated_at = now();
           return json(res, 200, l);
         }
       }
@@ -2294,7 +3537,7 @@ async function handleApi(req, res, url) {
       items: groupUsage(
         rows,
         (u) => u.run_id,
-        (u) => ({ profile_id: u.run_id }),
+        (u) => ({ run_id: u.run_id }),
       ),
     });
   }
@@ -2303,13 +3546,40 @@ async function handleApi(req, res, url) {
       items: [...usageRows].sort((a, b) => b.id - a.id).slice(0, Number(q.get("limit") || 100)),
     });
   if (p === "/usage/export.csv") {
+    const limit = Math.min(10000, Math.max(1, Number(q.get("limit") || 1000)));
+    const daysParam = Number(q.get("days") || 0);
+    const since = daysParam >= 1 && daysParam <= 3650 ? Date.now() - daysParam * 86400000 : 0;
+    const filtered = (since > 0 ? usageRows.filter((u) => Date.parse(u.created_at) >= since) : usageRows).slice(
+      0,
+      limit,
+    );
+    const header =
+      "id,created_at,run_id,round,purpose,profile_id,profile_name,model,format,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,latency_ms,status,error_class";
+    const lines = filtered.map((u) =>
+      [
+        u.id,
+        u.created_at,
+        u.run_id || "",
+        u.round || 0,
+        u.purpose || "main",
+        u.profile_id || 0,
+        u.profile_name || "",
+        u.model || "",
+        u.format || "",
+        u.input_tokens,
+        u.output_tokens,
+        u.cache_read_tokens || 0,
+        u.cache_write_tokens || 0,
+        u.latency_ms,
+        u.status,
+        u.error_class || "",
+      ].join(","),
+    );
     res.writeHead(200, {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": 'attachment; filename="safeguard-usage.csv"',
     });
-    return res.end(
-      "id,created_at,run_id,round,purpose,profile_id,profile_name,model,format,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,latency_ms,status,error_class\n1,2026-01-01T00:00:00Z,r_demo,1,main,1,primary,gpt-5.2,openai,1000,200,0,0,900,ok,\n",
-    );
+    return res.end([header, ...lines].join("\n") + "\n");
   }
 
   // --- settings ---
@@ -2329,11 +3599,14 @@ async function handleApi(req, res, url) {
     }
     if (b.agents) {
       const ag = settings.agents;
-      if (ag.auto_approve_max_concurrent_runs < 1 || ag.auto_approve_max_concurrent_runs > 32) {
-        return json(res, 400, { error: "agents.auto_approve_max_concurrent_runs must be between 1 and 32" });
+      if (ag.auto_approve_max_concurrent_runs < 0 || ag.auto_approve_max_concurrent_runs > 256) {
+        return json(res, 400, { error: "agents.auto_approve_max_concurrent_runs must be 0 or between 1 and 256" });
       }
-      if (ag.daily_token_budget < 0 || ag.auto_approve_max_budget_tokens < 0) {
-        return json(res, 400, { error: "agents token budgets must be >= 0" });
+      if (ag.bot_max_steps < 0 || ag.bot_max_steps > 10000) {
+        return json(res, 400, { error: "agents.bot_max_steps must be 0 or between 1 and 10000" });
+      }
+      if (ag.bot_turn_timeout_sec !== 0 && (ag.bot_turn_timeout_sec < 30 || ag.bot_turn_timeout_sec > 604800)) {
+        return json(res, 400, { error: "agents.bot_turn_timeout_sec must be 0 or between 30 and 604800" });
       }
     }
     // Secret-aware helper: a non-empty value stores the hint; "" (or "__clear__") clears;
@@ -2390,14 +3663,22 @@ async function handleApi(req, res, url) {
       const a = settings.autoscale;
       if (String(a.mode) && !["off", "queue_only", "pressure_aware"].includes(a.mode))
         return json(res, 400, { error: "autoscale.mode must be off, queue_only or pressure_aware" });
-      if (a.max_concurrent_runs < 1 || a.max_concurrent_runs > 64)
-        return json(res, 400, { error: "autoscale.max_concurrent_runs must be between 1 and 64" });
-      if (a.min_concurrent_runs < 1 || a.min_concurrent_runs > a.max_concurrent_runs)
+      if (a.max_concurrent_runs < 0 || a.max_concurrent_runs > 256)
+        return json(res, 400, { error: "autoscale.max_concurrent_runs must be 0 or between 1 and 256" });
+      if (
+        a.max_concurrent_cap < 1 ||
+        a.max_concurrent_cap > 256 ||
+        (a.max_concurrent_runs > 0 && a.max_concurrent_cap < a.max_concurrent_runs)
+      )
+        return json(res, 400, { error: "autoscale.max_concurrent_cap must be >= max_concurrent_runs and <= 256" });
+      if (a.min_concurrent_runs < 1 || (a.max_concurrent_runs > 0 && a.min_concurrent_runs > a.max_concurrent_runs))
         return json(res, 400, { error: "autoscale.min_concurrent_runs must be between 1 and max_concurrent_runs" });
       if (a.pressure_cpu_high < 40 || a.pressure_cpu_high > 98)
         return json(res, 400, { error: "autoscale.pressure_cpu_high must be between 40 and 98" });
       if (a.pressure_mem_high < 40 || a.pressure_mem_high > 98)
         return json(res, 400, { error: "autoscale.pressure_mem_high must be between 40 and 98" });
+      if (a.pressure_disk_high !== undefined && (a.pressure_disk_high < 40 || a.pressure_disk_high > 99))
+        return json(res, 400, { error: "autoscale.pressure_disk_high must be between 40 and 99" });
     }
     auditLog.unshift({
       id: auditLog.length + 1,
@@ -2583,6 +3864,223 @@ async function handleApi(req, res, url) {
   if (p === "/system/queue") return json(res, 200, schedulerInfo());
   if (p === "/audit") return json(res, 200, { items: auditLog.slice(0, Number(q.get("limit") || 200)) });
   if (p === "/egress-events" && method === "DELETE") return json(res, 200, { deleted: 42 });
+
+  // --- storage ---
+  if (p === "/storage/stats" && method === "GET") {
+    return json(res, 200, {
+      disk_total_bytes: 500 * 1024 ** 3,
+      disk_free_bytes: 210 * 1024 ** 3,
+      disk_used_percent: 58,
+      soft_percent: settings.retention.disk_soft_percent || 80,
+      hard_percent: settings.retention.disk_hard_percent || 92,
+      tiers: {
+        l0_db_bytes: 18 * 1024 ** 2,
+        l1_archive_bytes: 64 * 1024 ** 2,
+        l2_work_bytes: 240 * 1024 ** 2,
+        l3_large_bytes: 120 * 1024 ** 2,
+        events_db_bytes: 42 * 1024 ** 2,
+      },
+      protected_summary: {
+        credentials_count: 12,
+        loot_count: 48,
+        poc_archived_count: 14,
+        reports_archived_count: 5,
+        sessions_archives: 2,
+      },
+    });
+  }
+  if (p === "/storage/guard" && method === "POST") {
+    return json(res, 200, {
+      ok: true,
+      freed_bytes: 16 * 1024 ** 2,
+      compressed_files: 4,
+      cleaned_files: 2,
+      note: "Mock storage guard completed",
+    });
+  }
+
+  // --- activity ---
+  const mockActivity = [
+    {
+      id: "act-16",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_loot",
+      summary: "Confirmed Critical auth bypass on app.acme-demo.example/admin/login",
+      detail: JSON.stringify({ loot_id: 101 }),
+      run_id: runs[0].id,
+      created_at: minutesAgo(2),
+    },
+    {
+      id: "act-15",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "verify_launched",
+      summary: "Dispatched sandbox verification worker for /.env token finding",
+      detail: JSON.stringify({ item_number: 1 }),
+      run_id: runs[0].id,
+      item_id: "1",
+      created_at: minutesAgo(4),
+    },
+    {
+      id: "act-14",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_steer",
+      summary: "Steered run #12 to prioritize /api/v2/webhooks/preview",
+      detail: JSON.stringify({}),
+      run_id: runs[0].id,
+      created_at: minutesAgo(6),
+    },
+    {
+      id: "act-13",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_scope",
+      summary: "Appended api.acme-demo.example to run #12 scope",
+      detail: JSON.stringify({}),
+      run_id: runs[0].id,
+      created_at: minutesAgo(8),
+    },
+    {
+      id: "act-12",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_message",
+      summary: "Relayed operator hint into active run #12",
+      detail: JSON.stringify({}),
+      run_id: runs[0].id,
+      created_at: minutesAgo(10),
+    },
+    {
+      id: "act-11",
+      bot_id: RECON_BOT_ID,
+      bot_name: "侦察 Bot",
+      kind: "run_event",
+      summary: "Run #12 entered exploit phase",
+      detail: JSON.stringify({ kind: "run_started" }),
+      run_id: runs[0].id,
+      created_at: minutesAgo(12),
+    },
+    {
+      id: "act-10",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_launched",
+      summary: "Launched run #12 for app.acme-demo.example",
+      detail: JSON.stringify({ item_number: 1 }),
+      run_id: runs[0].id,
+      item_id: "1",
+      created_at: minutesAgo(15),
+    },
+    {
+      id: "act-9",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "chat_reply",
+      summary: "Posted progress summary in Chief Bot home chat",
+      detail: JSON.stringify({ chat_id: HOME_CHAT_ID }),
+      created_at: minutesAgo(18),
+    },
+    {
+      id: "act-8",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "handoff",
+      summary: "Handed off subdomain mapping to 侦察 Bot",
+      detail: JSON.stringify({ to_bot: RECON_BOT_ID, item_number: 1 }),
+      item_id: "1",
+      created_at: minutesAgo(22),
+    },
+    {
+      id: "act-7",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "decision",
+      summary: "Scheduled deep follow-up on discovered admin endpoint",
+      detail: JSON.stringify({ item_number: 1 }),
+      item_id: "1",
+      created_at: minutesAgo(25),
+    },
+    {
+      id: "act-6",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "continue_goal",
+      summary: "Resumed goal #1 after recon handoff completed",
+      detail: JSON.stringify({ item_number: 1 }),
+      item_id: "1",
+      created_at: minutesAgo(28),
+    },
+    {
+      id: "act-5",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "patrol",
+      summary: "Stale-item patrol checked 2 open goals",
+      detail: JSON.stringify({}),
+      created_at: minutesAgo(35),
+    },
+    {
+      id: "act-4",
+      bot_id: RECON_BOT_ID,
+      bot_name: "侦察 Bot",
+      kind: "bot_created",
+      summary: "Created expert bot @recon1",
+      detail: JSON.stringify({ bot_id: RECON_BOT_ID }),
+      created_at: hoursAgo(2),
+    },
+    {
+      id: "act-3",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "run_finished",
+      summary: "Run #11 completed on git.acme-demo.example with 2 verified findings",
+      detail: JSON.stringify({ stop_reason: "completed" }),
+      run_id: runs[1].id,
+      created_at: hoursAgo(4),
+    },
+    {
+      id: "act-2",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "model_error",
+      summary: "Upstream HTTP 429 on claude-fallback; failed over to primary-openai",
+      detail: JSON.stringify({}),
+      created_at: hoursAgo(5),
+    },
+    {
+      id: "act-1",
+      bot_id: CHIEF_BOT_ID,
+      bot_name: "总管 Bot",
+      kind: "circuit_breaker",
+      summary: "Temporarily cooled profile #2 after consecutive 429 responses",
+      detail: JSON.stringify({ profile_id: 2 }),
+      created_at: hoursAgo(5),
+    },
+  ];
+  if (p === "/activity" && method === "GET") {
+    const fBot = q.get("bot_id") || "";
+    const fKind = q.get("kind") || "";
+    const limit = Math.min(200, Math.max(1, Number(q.get("limit") || 40)));
+    const items = mockActivity
+      .filter((a) => (!fBot || a.bot_id === fBot) && (!fKind || a.kind === fKind))
+      .slice(0, limit);
+    return json(res, 200, { items, count: items.length, autonomy_mode: "full_auto" });
+  }
+  if (p === "/activity/stream" && method === "GET") {
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    res.write(`event: message\ndata: ${JSON.stringify({ type: "snapshot", items: mockActivity })}\n\n`);
+    const timer = setInterval(() => {
+      try {
+        res.write(": keepalive\n\n");
+      } catch {
+        clearInterval(timer);
+      }
+    }, 15000);
+    req.on("close", () => clearInterval(timer));
+    return;
+  }
 
   // --- bots ---
   if (p === "/bots" && method === "GET") {
@@ -2777,9 +4275,14 @@ async function handleApi(req, res, url) {
 
       if (!sub && method === "GET") {
         const after = Number(q.get("after") || 0);
+        const before = Number(q.get("before") || 0);
         const limit = Number(q.get("limit") || 100);
-        const list = (chatMessages[chatId] || []).filter((msg) => msg.id > after).slice(-limit);
-        return json(res, 200, { chat, messages: list });
+        let allMsgs = chatMessages[chatId] || [];
+        if (after > 0) allMsgs = allMsgs.filter((msg) => msg.id > after);
+        if (before > 0) allMsgs = allMsgs.filter((msg) => msg.id < before);
+        const hasMore = allMsgs.length > limit;
+        const list = allMsgs.slice(-limit);
+        return json(res, 200, { chat, messages: list, has_more: hasMore });
       }
 
       if (sub === "stream" && method === "GET") {
@@ -2807,15 +4310,21 @@ async function handleApi(req, res, url) {
 
       if (sub === "reset" && method === "POST") {
         chat.closed_at = now();
+        const isHome = chat.kind === "home";
+        const ownerBot = findBotByRef(chat.bot_id || CHIEF_BOT_ID);
         const nc = {
           id: `chat_${chatSeq++}`,
-          kind: "chat",
+          kind: isHome ? "home" : "chat",
           bot_id: chat.bot_id || CHIEF_BOT_ID,
           title: chat.title,
           parent_id: chat.id,
           last_activity_at: now(),
           created_at: now(),
         };
+        if (isHome && ownerBot) {
+          ownerBot.home_chat_id = nc.id;
+          ownerBot.updated_at = now();
+        }
         chats.push(nc);
         chatMessages[nc.id] = [
           {
@@ -2845,18 +4354,27 @@ async function handleApi(req, res, url) {
     }
   }
 
-
   // --- Group chats & uploads (mock for UI verification) ---
   if (!globalThis.__mockGroups) globalThis.__mockGroups = [];
   const groups = globalThis.__mockGroups;
-  if (p === "/groups" && method === "GET") {
-    return json(res, 200, {
-      items: groups.map((g) => {
-        const msgs = chatMessages[g.id] || [];
-        const last = msgs[msgs.length - 1];
-        return { id: g.id, kind: "group", title: g.title, bot_ids: g.bot_ids, last_text: last ? last.text : "", updated_at: g.last_activity_at };
-      }),
+  const groupsView = () =>
+    groups.map((g) => {
+      const msgs = chatMessages[g.id] || [];
+      const last = msgs[msgs.length - 1];
+      return {
+        id: g.id,
+        kind: "group",
+        title: g.title,
+        bot_ids: g.bot_ids,
+        last_text: last ? last.text : "",
+        updated_at: g.last_activity_at,
+      };
     });
+  if (p === "/chat/bootstrap" && method === "GET") {
+    return json(res, 200, { bots: bots.map(botInfoView), groups: groupsView(), chief_id: CHIEF_BOT_ID });
+  }
+  if (p === "/groups" && method === "GET") {
+    return json(res, 200, { items: groupsView() });
   }
   if (p === "/groups" && method === "POST") {
     const b = await readBody(req);
@@ -2869,7 +4387,14 @@ async function handleApi(req, res, url) {
       }
       if (!ids.includes(found.id)) ids.push(found.id);
     }
-    const g = { id: gid, kind: "group", title: b.title || "Bot 群聊", bot_ids: ids, last_activity_at: now(), created_at: now() };
+    const g = {
+      id: gid,
+      kind: "group",
+      title: b.title || "Bot 群聊",
+      bot_ids: ids,
+      last_activity_at: now(),
+      created_at: now(),
+    };
     groups.push(g);
     chats.push({ id: g.id, kind: "group", title: g.title, last_activity_at: now(), created_at: now() });
     chatMessages[g.id] = [];
@@ -2895,25 +4420,68 @@ async function handleApi(req, res, url) {
     if (!g) return json(res, 404, { error: "group not found" });
     const b = await readBody(req);
     const text = String(b.text || "").trim();
-    const um = { id: chatMsgSeq++, chat_id: g.id, role: "user", author: "operator", text, refs: { runs: b.run_ids || [], attachments: b.attachments || [] }, created_at: now() };
+    const um = {
+      id: chatMsgSeq++,
+      chat_id: g.id,
+      role: "user",
+      author: "operator",
+      text,
+      refs: { runs: b.run_ids || [], attachments: b.attachments || [] },
+      created_at: now(),
+    };
     chatMessages[g.id].push(um);
     publishChatEvent(g.id, { type: "chat_message", message: um });
     g.last_activity_at = now();
-    const targets = g.bot_ids.slice(0, 2).map((id) => findBotByRef(id)).filter(Boolean);
+    const targets = g.bot_ids
+      .slice(0, 2)
+      .map((id) => findBotByRef(id))
+      .filter(Boolean);
     targets.forEach((bot, idx) => {
-      setTimeout(() => {
-        const rm = { id: chatMsgSeq++, chat_id: g.id, bot_id: bot.id, role: "assistant", author: "bot", text: `【${bot.title}】收到群消息：${text.slice(0, 60)}\n- 已查看群上下文与引用任务\n- 准备协同推进`, created_at: now() };
-        chatMessages[g.id].push(rm);
-        publishChatEvent(g.id, { type: "chat_message", message: rm, bot_id: bot.id });
-      }, 600 + idx * 900);
+      setTimeout(
+        () => {
+          const rm = {
+            id: chatMsgSeq++,
+            chat_id: g.id,
+            bot_id: bot.id,
+            role: "assistant",
+            author: "bot",
+            text: `【${bot.title}】收到群消息：${text.slice(0, 60)}\n- 已查看群上下文与引用任务\n- 准备协同推进`,
+            created_at: now(),
+          };
+          chatMessages[g.id].push(rm);
+          publishChatEvent(g.id, { type: "chat_message", message: rm, bot_id: bot.id });
+        },
+        600 + idx * 900,
+      );
     });
     return json(res, 202, { chat_id: g.id, turn_id: "gt_" + Date.now(), status: "accepted" });
   }
   if (p === "/chat/uploads" && method === "POST") {
     // Minimal mock response for local verification (real multipart parsing tested against Go server separately)
-    return json(res, 200, { items: [{ name: "sample.txt", mime: "text/plain", size: 42, url: "/api/uploads/sample.txt", is_image: false, text: "demo" }] });
+    return json(res, 200, {
+      items: [
+        {
+          name: "sample.txt",
+          mime: "text/plain",
+          size: 42,
+          url: "/api/uploads/sample.txt",
+          is_image: false,
+          text: "demo",
+        },
+      ],
+    });
   }
   if (p === "/items" && method === "GET") {
+    const idsParam = String(q.get("ids") || "").trim();
+    if (idsParam) {
+      const wanted = new Set(
+        idsParam
+          .split(",")
+          .map((x) => Number(x.trim()))
+          .filter(Number.isFinite),
+      );
+      return json(res, 200, { items: agentItems.filter((it) => wanted.has(it.number)) });
+    }
     const st = q.get("status") || "";
     const botId = String(q.get("bot_id") || "").trim();
     let list = agentItems;

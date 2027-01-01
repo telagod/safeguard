@@ -536,10 +536,7 @@ export default function RunsPage() {
         className: "text-xs",
         render: (run) => (
           <div className="grid gap-0.5">
-            <span
-              className="font-mono whitespace-nowrap"
-              title={formatShortDateTime(run.started_at ?? run.created_at)}
-            >
+            <span className="font-mono whitespace-nowrap" title={formatShortDateTime(run.started_at ?? run.created_at)}>
               {formatRelativeTime(run.started_at ?? run.created_at)}
             </span>
             <span className="text-muted-foreground font-mono text-[11px]">
@@ -647,11 +644,7 @@ export default function RunsPage() {
               const cardTitle = run.title?.trim() || run.brief?.headline?.trim();
               const summaryPreview = getRunSummaryPreview(run);
               return (
-                <Card
-                  size="sm"
-                  className="min-w-0 cursor-pointer overflow-hidden"
-                  onClick={() => openDetail(run.id)}
-                >
+                <Card size="sm" className="min-w-0 cursor-pointer overflow-hidden" onClick={() => openDetail(run.id)}>
                   <CardContent className="grid gap-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">

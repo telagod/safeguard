@@ -166,14 +166,7 @@ export interface LLMListModelsResult {
 export type RunStatus = "queued" | "running" | "done" | "stopped" | "interrupted" | "error";
 
 export type EgressRuleKind =
-  | "domain_suffix"
-  | "exact_domain"
-  | "fuzzy_domain"
-  | "cidr"
-  | "exact_ip"
-  | "fuzzy_ip"
-  | "domain"
-  | "ip";
+  "domain_suffix" | "exact_domain" | "fuzzy_domain" | "cidr" | "exact_ip" | "fuzzy_ip" | "domain" | "ip";
 
 export interface EgressRule {
   kind: EgressRuleKind;

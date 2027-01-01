@@ -14,7 +14,6 @@ import {
   Settings2Icon,
   ShieldAlertIcon,
 } from "lucide-react";
-
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";

@@ -341,7 +341,10 @@ export default function RunDetailPage() {
                       </Badge>
                     )}
                     {run.status === "queued" && queue && (
-                      <Badge variant="outline" className="border-amber-500/35 bg-amber-500/10 font-mono text-[11px] text-amber-800 dark:text-amber-300">
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/35 bg-amber-500/10 font-mono text-[11px] text-amber-800 dark:text-amber-300"
+                      >
                         {t("Queue: {running}/{max} running · {queued} queued", {
                           running: queue.running,
                           max: queue.max_concurrent > 0 ? queue.max_concurrent : "∞",
@@ -349,14 +352,15 @@ export default function RunDetailPage() {
                         })}
                       </Badge>
                     )}
-                    {run.status === "queued" && (depth?.queue_blocked_reason || (queue?.paused && queue.paused_reason)) && (
-                      <Badge
-                        variant="outline"
-                        className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
-                      >
-                        {depth?.queue_blocked_reason || queue?.paused_reason}
-                      </Badge>
-                    )}
+                    {run.status === "queued" &&
+                      (depth?.queue_blocked_reason || (queue?.paused && queue.paused_reason)) && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+                        >
+                          {depth?.queue_blocked_reason || queue?.paused_reason}
+                        </Badge>
+                      )}
                   </div>
                 )}
               </div>

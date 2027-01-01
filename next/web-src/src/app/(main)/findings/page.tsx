@@ -704,15 +704,17 @@ export default function FindingsPage() {
         </div>
         <div className="flex items-center gap-3">
           {items.length > 0 && selectedIds.size === 0 && (
-            <label className="text-muted-foreground hover:text-foreground inline-flex cursor-pointer items-center gap-1.5 text-xs">
+            <div className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs">
               <Checkbox
                 id="findings-select-page-inline"
                 checked={selectAllChecked}
                 onCheckedChange={handleToggleSelectAll}
                 aria-label={t("Select all on this page")}
               />
-              <span>{t("Select page")}</span>
-            </label>
+              <Label htmlFor="findings-select-page-inline" className="cursor-pointer font-normal">
+                {t("Select page")}
+              </Label>
+            </div>
           )}
           <span className="text-muted-foreground text-xs tabular-nums">
             {lootSnap.value ? t("{total} matching", { total }) : "—"}
@@ -990,11 +992,7 @@ export default function FindingsPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground">{t("Set disposition to")}</span>
-            <Select
-              value={batchDisp}
-              onValueChange={(v) => setBatchDisp(v as LootDisposition)}
-              disabled={batchSaving}
-            >
+            <Select value={batchDisp} onValueChange={(v) => setBatchDisp(v as LootDisposition)} disabled={batchSaving}>
               <SelectTrigger className="h-7 w-32 text-xs" aria-label={t("Disposition")}>
                 <SelectValue />
               </SelectTrigger>

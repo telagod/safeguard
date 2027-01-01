@@ -38,7 +38,13 @@ export const workspaceGroup: NavGroup = {
     { id: "chat", title: t("Chat"), url: "/chat", icon: MessageSquare, keywords: [t("Bots"), t("Agent Chat")] },
     { id: "findings", title: t("Findings"), url: "/findings", icon: ShieldAlert, keywords: ["漏洞", "发现", "战果"] },
     { id: "assets", title: "资产库", url: "/assets", icon: Server, keywords: ["Assets", "域名", "IP"] },
-    { id: "credentials", title: t("Credentials"), url: "/credentials", icon: KeyRound, keywords: ["Key", "Token", "密钥", "凭据"] },
+    {
+      id: "credentials",
+      title: t("Credentials"),
+      url: "/credentials",
+      icon: KeyRound,
+      keywords: ["Key", "Token", "密钥", "凭据"],
+    },
     { id: "traffic", title: "流量库", url: "/traffic", icon: Network, keywords: ["Traffic", "HTTP", "抓包"] },
     {
       id: "runs",

@@ -394,10 +394,7 @@ export function MessageFeed({
     if (!el) return;
 
     const prepended =
-      prev.firstId !== null &&
-      firstMsgId !== null &&
-      firstMsgId < prev.firstId &&
-      lastMsgId === prev.lastId;
+      prev.firstId !== null && firstMsgId !== null && firstMsgId < prev.firstId && lastMsgId === prev.lastId;
 
     if (prepended) {
       const delta = el.scrollHeight - prev.scrollHeight;
@@ -407,9 +404,7 @@ export function MessageFeed({
     } else {
       const isInitial = prev.lastId === null && (lastMsgId !== null || optimistic.length > 0 || drafts.length > 0);
       const tailGrew =
-        lastMsgId !== prev.lastId ||
-        optimistic.length > prev.optCount ||
-        drafts.length > prev.draftCount;
+        lastMsgId !== prev.lastId || optimistic.length > prev.optCount || drafts.length > prev.draftCount;
       const distFromBottom = prev.scrollHeight - el.scrollTop - el.clientHeight;
       const wasNearBottom = distFromBottom < 260;
 
@@ -427,7 +422,7 @@ export function MessageFeed({
       draftCount: drafts.length,
       scrollHeight: el.scrollHeight,
     };
-  }, [firstMsgId, lastMsgId, messages.length, optimistic.length, drafts.length]);
+  }, [firstMsgId, lastMsgId, optimistic.length, drafts.length]);
 
   React.useEffect(() => {
     if (loading && scrollContainerRef.current) {

@@ -56,12 +56,12 @@ export function CredentialRow({
   return (
     <div
       className={cn(
-        "bg-card rounded-lg border transition-colors",
+        "bg-card min-w-0 overflow-hidden rounded-lg border transition-colors",
         expanded ? "border-primary/40 shadow-xs" : "hover:border-muted-foreground/30",
       )}
     >
       {/* Collapsed / header bar (~56-64px compact single row; buttons sit outside the toggle button) */}
-      <div className="flex min-h-14 items-center gap-2 px-3 py-2">
+      <div className="flex min-h-14 min-w-0 items-center gap-2 px-3 py-2">
         <button
           type="button"
           onClick={onToggle}

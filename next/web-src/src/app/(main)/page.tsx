@@ -47,7 +47,10 @@ export default function OverviewPage() {
   const runsSnap = useSnapshot(
     "home:runs",
     async (signal) => {
-      const [runsRes, queue] = await Promise.all([api.runs(signal, 200), api.systemQueue(signal).catch(() => undefined)]);
+      const [runsRes, queue] = await Promise.all([
+        api.runs(signal, 200),
+        api.systemQueue(signal).catch(() => undefined),
+      ]);
       return { items: runsRes.items ?? [], queue };
     },
     15_000,
@@ -133,7 +136,7 @@ export default function OverviewPage() {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  sendPrompt(prompt);
+                  void sendPrompt(prompt);
                 }
               }}
               placeholder="直接说你想做什么，例如：对 example.com 做一次深度渗透，重点关注越权和未授权接口，发现漏洞后自动深挖…"
@@ -145,7 +148,7 @@ export default function OverviewPage() {
               className="absolute right-2.5 bottom-2.5 rounded-full"
               aria-label="发送给总管 Bot"
               disabled={!prompt.trim() || instructing}
-              onClick={() => sendPrompt(prompt)}
+              onClick={() => void sendPrompt(prompt)}
             >
               {instructing ? <Loader2Icon className="animate-spin" /> : <ArrowUpIcon />}
             </Button>
@@ -155,7 +158,7 @@ export default function OverviewPage() {
               <button
                 key={q}
                 type="button"
-                onClick={() => sendPrompt(q)}
+                onClick={() => void sendPrompt(q)}
                 disabled={instructing}
                 className="text-muted-foreground hover:text-foreground hover:border-foreground/20 rounded-full border px-2.5 py-1 text-left text-[11px] transition-colors"
               >
@@ -280,7 +283,7 @@ export default function OverviewPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Link
-                                                    href={`/chat?bot=${encodeURIComponent(bot.id)}`}
+                          href={`/chat?bot=${encodeURIComponent(bot.id)}`}
                           className="text-xs font-semibold hover:underline"
                         >
                           {bot.title}
@@ -296,9 +299,7 @@ export default function OverviewPage() {
                         {bot.max_concurrent_runs === 0 ? "并发不限" : `${bot.active_runs}/${bot.max_concurrent_runs}`}
                       </span>
                       <Button asChild variant="outline" size="xs">
-                        <Link href={`/chat?bot=${encodeURIComponent(bot.id)}`}>
-                          对话
-                        </Link>
+                        <Link href={`/chat?bot=${encodeURIComponent(bot.id)}`}>对话</Link>
                       </Button>
                     </div>
                   </div>
@@ -404,15 +405,24 @@ export default function OverviewPage() {
                         {formatTokens(r.tokens_used || 0)} tokens
                       </p>
                       {r.current_hypothesis && (
-                        <p className="text-muted-foreground flex items-center gap-1.5 truncate text-[11px]" title={r.current_hypothesis}>
+                        <p
+                          className="text-muted-foreground flex items-center gap-1.5 truncate text-[11px]"
+                          title={r.current_hypothesis}
+                        >
                           {r.status === "running" && (
-                            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-blue-500" aria-hidden="true" />
+                            <span
+                              className="size-1.5 shrink-0 animate-pulse rounded-full bg-blue-500"
+                              aria-hidden="true"
+                            />
                           )}
                           <span className="truncate">{r.current_hypothesis}</span>
                         </p>
                       )}
                       {r.status === "queued" && r.queue_blocked_reason && (
-                        <p className="truncate text-[11px] text-amber-600 dark:text-amber-400" title={r.queue_blocked_reason}>
+                        <p
+                          className="truncate text-[11px] text-amber-600 dark:text-amber-400"
+                          title={r.queue_blocked_reason}
+                        >
                           {r.queue_blocked_reason}
                         </p>
                       )}

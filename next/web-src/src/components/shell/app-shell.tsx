@@ -296,12 +296,7 @@ function MobileBottomNav() {
             moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
           )}
         >
-          <span
-            className={cn(
-              "flex h-7 w-11 items-center justify-center rounded-full",
-              moreActive && "bg-primary/10",
-            )}
-          >
+          <span className={cn("flex h-7 w-11 items-center justify-center rounded-full", moreActive && "bg-primary/10")}>
             <MenuIcon className="size-[18px]" aria-hidden="true" />
           </span>
           <span className="max-w-full truncate">{t("More")}</span>

@@ -278,14 +278,14 @@ export function OverviewTab({
                     })}
                   </span>
                 </div>
-                {(depth.current_hypothesis_title || depth.current_hypothesis) && (
+                {(depth.current_hypothesis_title ?? depth.current_hypothesis) && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground shrink-0">{t("Active hypothesis")}</span>
                     <span
                       className="truncate text-right font-medium"
-                      title={depth.current_hypothesis_title || depth.current_hypothesis}
+                      title={depth.current_hypothesis_title ?? depth.current_hypothesis}
                     >
-                      {depth.current_hypothesis_title || depth.current_hypothesis}
+                      {depth.current_hypothesis_title ?? depth.current_hypothesis}
                     </span>
                   </div>
                 )}

@@ -368,7 +368,16 @@ export function LiveStreamTab({
               const stopReason = readStringField(ev.data, "stop_reason");
 
               const hasStructuredMeta = Boolean(
-                hypId ?? hypKind ?? attempt ?? target ?? location ?? outcome ?? reason ?? forkId ?? verdictStatus ?? stopReason,
+                hypId ??
+                  hypKind ??
+                  attempt ??
+                  target ??
+                  location ??
+                  outcome ??
+                  reason ??
+                  forkId ??
+                  verdictStatus ??
+                  stopReason,
               );
               const isDepthKind = HYPOTHESIS_KINDS.has(ev.kind) || FORK_KINDS.has(ev.kind) || ev.kind === "verify";
               const isExpandable =

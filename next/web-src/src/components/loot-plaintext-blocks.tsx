@@ -48,13 +48,7 @@ export function LootPlaintextBlocks({ item, hideSecret = false }: { item: Loot; 
       {hasPoc && (
         <div className="grid gap-2">
           <div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="gap-1.5"
-              onClick={() => setPocOpen((v) => !v)}
-            >
+            <Button type="button" size="xs" variant="outline" className="gap-1.5" onClick={() => setPocOpen((v) => !v)}>
               {pocOpen ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
               <Code2Icon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
               {t("View PoC script (archived permanently)")}

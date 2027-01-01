@@ -304,7 +304,7 @@ export default function TrafficPage() {
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <p className="font-medium">{t("Request headers / body")}</p>
                     <CopyButton
-                      text={`${activeRecord.req_headers || ""}\n\n${activeRecord.req_body || ""}`.trim()}
+                      text={`${activeRecord.req_headers ?? ""}\n\n${activeRecord.req_body ?? ""}`.trim()}
                       size="xs"
                       variant="ghost"
                     />
@@ -313,7 +313,7 @@ export default function TrafficPage() {
                     <Skeleton className="h-44 w-full rounded-lg" />
                   ) : (
                     <pre className="bg-muted/50 max-h-96 overflow-auto rounded-lg border p-2.5 font-mono text-[11px] break-all whitespace-pre-wrap select-all">
-                      {activeRecord.req_headers || ""}
+                      {activeRecord.req_headers ?? ""}
                       {activeRecord.req_body ? `\n\n${activeRecord.req_body}` : ""}
                     </pre>
                   )}
@@ -328,7 +328,7 @@ export default function TrafficPage() {
                       })}
                     </p>
                     <CopyButton
-                      text={`${activeRecord.resp_headers || ""}\n\n${activeRecord.resp_body || ""}`.trim()}
+                      text={`${activeRecord.resp_headers ?? ""}\n\n${activeRecord.resp_body ?? ""}`.trim()}
                       size="xs"
                       variant="ghost"
                     />
@@ -337,9 +337,9 @@ export default function TrafficPage() {
                     <Skeleton className="h-44 w-full rounded-lg" />
                   ) : (
                     <pre className="bg-muted/50 max-h-96 overflow-auto rounded-lg border p-2.5 font-mono text-[11px] break-all whitespace-pre-wrap select-all">
-                      {activeRecord.resp_headers || ""}
+                      {activeRecord.resp_headers ?? ""}
                       {"\n\n"}
-                      {activeRecord.resp_body || ""}
+                      {activeRecord.resp_body ?? ""}
                     </pre>
                   )}
                 </div>

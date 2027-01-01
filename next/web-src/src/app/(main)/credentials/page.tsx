@@ -744,7 +744,11 @@ export default function CredentialsPage() {
                 className="h-9 px-2 text-xs sm:px-3"
                 onClick={handleToggleAllGroups}
               >
-                {allExpanded ? <ChevronsDownUpIcon className="size-3.5" /> : <ChevronsUpDownIcon className="size-3.5" />}
+                {allExpanded ? (
+                  <ChevronsDownUpIcon className="size-3.5" />
+                ) : (
+                  <ChevronsUpDownIcon className="size-3.5" />
+                )}
                 <span className="hidden sm:inline">{allExpanded ? t("Collapse all") : t("Expand all")}</span>
               </Button>
             )}
@@ -793,7 +797,7 @@ export default function CredentialsPage() {
 
       {/* Content: Grouped View (default) */}
       {viewMode === "grouped" ? (
-        <div className="grid gap-3">
+        <div className="grid min-w-0 grid-cols-1 gap-3 [&>*]:min-w-0">
           {visibleGroups.map((group) => (
             <CredentialGroupSection
               key={group}
@@ -835,21 +839,24 @@ export default function CredentialsPage() {
               ))}
             </div>
           )}
-          {!(!flatData && flatSnap.refreshing) && flatItems.length === 0 && !hasActiveFilter && activeGroup === "all" && (
-            <Empty className="border py-14">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <KeyRoundIcon />
-                </EmptyMedia>
-                <EmptyTitle>{t("No credentials yet")}</EmptyTitle>
-                <EmptyDescription>
-                  {t(
-                    "Credentials are automatically collected here from sandbox files, run outputs, and CLAIM records, always displayed in plaintext.",
-                  )}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          )}
+          {!(!flatData && flatSnap.refreshing) &&
+            flatItems.length === 0 &&
+            !hasActiveFilter &&
+            activeGroup === "all" && (
+              <Empty className="border py-14">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <KeyRoundIcon />
+                  </EmptyMedia>
+                  <EmptyTitle>{t("No credentials yet")}</EmptyTitle>
+                  <EmptyDescription>
+                    {t(
+                      "Credentials are automatically collected here from sandbox files, run outputs, and CLAIM records, always displayed in plaintext.",
+                    )}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            )}
           {!(!flatData && flatSnap.refreshing) &&
             flatItems.length === 0 &&
             (hasActiveFilter || activeGroup !== "all") && (
@@ -865,7 +872,7 @@ export default function CredentialsPage() {
             )}
           {!(!flatData && flatSnap.refreshing) && flatItems.length > 0 && (
             <>
-              <div className="grid gap-1.5">
+              <div className="grid min-w-0 grid-cols-1 gap-1.5 [&>*]:min-w-0">
                 {flatItems.map((cred) => (
                   <CredentialRow
                     key={cred.id}

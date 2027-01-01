@@ -70,12 +70,6 @@ export function MasterDetailLayout({
 }
 
 /** Convenience wrapper for mobile-only back/header rows inside MasterDetailLayout. */
-export function MasterDetailMobilePane({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
+export function MasterDetailMobilePane({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("min-w-0 lg:hidden", className)}>{children}</div>;
 }

@@ -176,11 +176,7 @@ export default function AssetsPage() {
   }, [items]);
 
   const hasActiveFilter =
-    typeFilter !== "all" ||
-    Boolean(q) ||
-    minScoreNum > 0 ||
-    triageCategory !== "all" ||
-    Boolean(triageStatus);
+    typeFilter !== "all" || Boolean(q) || minScoreNum > 0 || triageCategory !== "all" || Boolean(triageStatus);
 
   function clearFilters() {
     setTypeFilter("all");
@@ -284,7 +280,13 @@ export default function AssetsPage() {
         )}
         actions={
           <>
-            <Button type="button" variant="outline" size="sm" disabled={exporting} onClick={() => void handleExportCsv()}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exporting}
+              onClick={() => void handleExportCsv()}
+            >
               {exporting ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
               {t("Export CSV")}
             </Button>
@@ -461,7 +463,7 @@ export default function AssetsPage() {
         <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle className="font-mono text-sm break-all">
-              {selected?.domain || selected?.ip || selected?.url}
+              {selected ? selected.domain || selected.ip || selected.url : ""}
             </DialogTitle>
           </DialogHeader>
           <DialogBody>
@@ -497,7 +499,12 @@ export default function AssetsPage() {
                 )}
                 <div className="grid gap-1.5">
                   <Label className="text-xs">{t("Notes (readable by Bots via list_assets)")}</Label>
-                  <Textarea rows={3} value={noteText} onChange={(e) => setNoteText(e.target.value)} className="text-xs" />
+                  <Textarea
+                    rows={3}
+                    value={noteText}
+                    onChange={(e) => setNoteText(e.target.value)}
+                    className="text-xs"
+                  />
                 </div>
               </div>
             )}
@@ -561,7 +568,9 @@ export default function AssetsPage() {
           <DialogBody>
             <div className="space-y-2 text-xs">
               <p className="text-muted-foreground">
-                {t("One target per line (domain, URL, domain:port, or IP:port); types and ports are parsed automatically.")}
+                {t(
+                  "One target per line (domain, URL, domain:port, or IP:port); types and ports are parsed automatically.",
+                )}
               </p>
               <Textarea
                 rows={6}

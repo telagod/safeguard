@@ -152,148 +152,150 @@ export function CreateBotDialog({
 
         <DialogBody>
           <form id="create-bot-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-4">
-          {error && (
-            <Alert variant="destructive">
-              <AlertCircleIcon />
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          {/* Template cards */}
-          <div className="grid gap-2">
-            <Label>{t("Role template")}</Label>
-            {loadingTemplates ? (
-              <div className="text-muted-foreground flex items-center gap-2 py-2 text-xs">
-                <Loader2Icon className="size-3.5 animate-spin" />
-                <span>{t("Loading templates…")}</span>
-              </div>
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {templates.map((tpl) => {
-                  const Icon = botRoleIcon(tpl.role_template);
-                  const selected = tpl.role_template === roleTemplate;
-                  return (
-                    <button
-                      key={tpl.role_template}
-                      type="button"
-                      data-template={tpl.role_template}
-                      disabled={submitting}
-                      onClick={() => applyTemplate(tpl)}
-                      className={cn(
-                        "focus-visible:outline-ring flex flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-2",
-                        selected ? "border-primary bg-primary/5 shadow-2xs" : "hover:bg-muted/50 border-border",
-                      )}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <Icon className={cn("size-3.5 shrink-0", botRoleIconColorClass(tpl.role_template))} />
-                        <span className="text-xs font-semibold">{tpl.title}</span>
-                        <span className="text-muted-foreground ml-auto font-mono text-[10px]">{tpl.role_template}</span>
-                      </div>
-                      <p className="text-muted-foreground line-clamp-2 text-[11px] leading-snug">{tpl.description}</p>
-                    </button>
-                  );
-                })}
-              </div>
+            {error && (
+              <Alert variant="destructive">
+                <AlertCircleIcon />
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
             )}
-          </div>
 
-          {/* Handle + Title */}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-name">{t("Handle (@name)")}</Label>
-              <Input
-                id="create-bot-name"
-                value={name}
-                disabled={submitting}
-                required
-                placeholder="e.g. vuln_ui"
-                onChange={(e) => setName(e.target.value)}
-              />
-              <p className="text-muted-foreground text-[11px]">
-                {t("Letters, digits, _ or -, starting with a letter.")}
-              </p>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-title">{t("Display name")}</Label>
-              <Input
-                id="create-bot-title"
-                value={title}
-                disabled={submitting}
-                required
-                placeholder={t("e.g. Recon Bot 2")}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {/* Model profile + Autonomy */}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-model">{t("Model profile")}</Label>
-              <Select value={modelProfileId} disabled={submitting} onValueChange={setModelProfileId}>
-                <SelectTrigger id="create-bot-model" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="0">{t("Default channel (0)")}</SelectItem>
-                  {profiles.map((p) => (
-                    <SelectItem key={p.id} value={String(p.id)}>
-                      {`${p.name} · ${p.model}`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-conc">{t("Max concurrent runs")}</Label>
-              <Input
-                id="create-bot-conc"
-                type="number"
-                min={0}
-                max={256}
-                value={maxConcurrentRuns}
-                disabled={submitting}
-                onChange={(e) => setMaxConcurrentRuns(e.target.value)}
-              />
-              <p className="text-muted-foreground text-[11px]">{t("0 = follow global")}</p>
-            </div>
-          </div>
-
-          {/* Full auto policy note */}
-          <div className="bg-muted/30 rounded-lg border px-3 py-2.5 text-xs">
-            <p className="font-medium">{t("Full auto (bounded)")}</p>
-            <p className="text-muted-foreground mt-0.5 text-[11px]">
-              {t(
-                "Platform enforces full auto with no approval cards; only non-disableable compliance blocklist and sandbox isolation remain.",
+            {/* Template cards */}
+            <div className="grid gap-2">
+              <Label>{t("Role template")}</Label>
+              {loadingTemplates ? (
+                <div className="text-muted-foreground flex items-center gap-2 py-2 text-xs">
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                  <span>{t("Loading templates…")}</span>
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {templates.map((tpl) => {
+                    const Icon = botRoleIcon(tpl.role_template);
+                    const selected = tpl.role_template === roleTemplate;
+                    return (
+                      <button
+                        key={tpl.role_template}
+                        type="button"
+                        data-template={tpl.role_template}
+                        disabled={submitting}
+                        onClick={() => applyTemplate(tpl)}
+                        className={cn(
+                          "focus-visible:outline-ring flex flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-2",
+                          selected ? "border-primary bg-primary/5 shadow-2xs" : "hover:bg-muted/50 border-border",
+                        )}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <Icon className={cn("size-3.5 shrink-0", botRoleIconColorClass(tpl.role_template))} />
+                          <span className="text-xs font-semibold">{tpl.title}</span>
+                          <span className="text-muted-foreground ml-auto font-mono text-[10px]">
+                            {tpl.role_template}
+                          </span>
+                        </div>
+                        <p className="text-muted-foreground line-clamp-2 text-[11px] leading-snug">{tpl.description}</p>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </p>
-          </div>
+            </div>
 
-          {/* Collapsible soul preview/editor */}
-          <Collapsible open={soulOpen} onOpenChange={setSoulOpen}>
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium"
-              >
-                <ChevronDownIcon className={cn("size-3.5 transition-transform", soulOpen && "rotate-180")} />
-                <span>{t("Advanced: Role persona (Soul)")}</span>
-              </button>
-            </CollapsibleTrigger>
-            <CollapsibleContent className="mt-2 grid gap-1.5">
-              <Textarea
-                rows={5}
-                value={soul}
-                disabled={submitting}
-                onChange={(e) => setSoul(e.target.value)}
-                className="text-xs"
-              />
-              <p className="text-muted-foreground text-[11px]">
-                {t("Platform safety floor is enforced in code; customize role style and workflow preferences here.")}
+            {/* Handle + Title */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="create-bot-name">{t("Handle (@name)")}</Label>
+                <Input
+                  id="create-bot-name"
+                  value={name}
+                  disabled={submitting}
+                  required
+                  placeholder="e.g. vuln_ui"
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <p className="text-muted-foreground text-[11px]">
+                  {t("Letters, digits, _ or -, starting with a letter.")}
+                </p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="create-bot-title">{t("Display name")}</Label>
+                <Input
+                  id="create-bot-title"
+                  value={title}
+                  disabled={submitting}
+                  required
+                  placeholder={t("e.g. Recon Bot 2")}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Model profile + Autonomy */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="create-bot-model">{t("Model profile")}</Label>
+                <Select value={modelProfileId} disabled={submitting} onValueChange={setModelProfileId}>
+                  <SelectTrigger id="create-bot-model" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="0">{t("Default channel (0)")}</SelectItem>
+                    {profiles.map((p) => (
+                      <SelectItem key={p.id} value={String(p.id)}>
+                        {`${p.name} · ${p.model}`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="grid gap-1.5">
+                <Label htmlFor="create-bot-conc">{t("Max concurrent runs")}</Label>
+                <Input
+                  id="create-bot-conc"
+                  type="number"
+                  min={0}
+                  max={256}
+                  value={maxConcurrentRuns}
+                  disabled={submitting}
+                  onChange={(e) => setMaxConcurrentRuns(e.target.value)}
+                />
+                <p className="text-muted-foreground text-[11px]">{t("0 = follow global")}</p>
+              </div>
+            </div>
+
+            {/* Full auto policy note */}
+            <div className="bg-muted/30 rounded-lg border px-3 py-2.5 text-xs">
+              <p className="font-medium">{t("Full auto (bounded)")}</p>
+              <p className="text-muted-foreground mt-0.5 text-[11px]">
+                {t(
+                  "Platform enforces full auto with no approval cards; only non-disableable compliance blocklist and sandbox isolation remain.",
+                )}
               </p>
-            </CollapsibleContent>
-          </Collapsible>
+            </div>
+
+            {/* Collapsible soul preview/editor */}
+            <Collapsible open={soulOpen} onOpenChange={setSoulOpen}>
+              <CollapsibleTrigger asChild>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1.5 text-xs font-medium"
+                >
+                  <ChevronDownIcon className={cn("size-3.5 transition-transform", soulOpen && "rotate-180")} />
+                  <span>{t("Advanced: Role persona (Soul)")}</span>
+                </button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-2 grid gap-1.5">
+                <Textarea
+                  rows={5}
+                  value={soul}
+                  disabled={submitting}
+                  onChange={(e) => setSoul(e.target.value)}
+                  className="text-xs"
+                />
+                <p className="text-muted-foreground text-[11px]">
+                  {t("Platform safety floor is enforced in code; customize role style and workflow preferences here.")}
+                </p>
+              </CollapsibleContent>
+            </Collapsible>
           </form>
         </DialogBody>
 
