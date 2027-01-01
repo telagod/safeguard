@@ -30,7 +30,6 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
@@ -65,9 +64,7 @@ export function BotDetailSheet({
   // Settings form state
   const [title, setTitle] = React.useState("");
   const [modelProfileId, setModelProfileId] = React.useState("0");
-  const [autonomy, setAutonomy] = React.useState("bounded");
   const [maxConcurrentRuns, setMaxConcurrentRuns] = React.useState("0");
-  const [publicApproval, setPublicApproval] = React.useState(true);
   const [soul, setSoul] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState("");
@@ -99,9 +96,7 @@ export function BotDetailSheet({
   const syncForm = React.useCallback((b: BotInfo) => {
     setTitle(b.title);
     setModelProfileId(String(b.model_profile_id));
-    setAutonomy(b.autonomy || "bounded");
     setMaxConcurrentRuns(String(b.max_concurrent_runs));
-    setPublicApproval(Boolean(b.public_launch_requires_approval));
     setSoul(b.soul);
     setSaveError("");
   }, []);
@@ -153,9 +148,8 @@ export function BotDetailSheet({
       const updated = await api.updateBot(bot.id, {
         title: trimmedTitle,
         model_profile_id: Number(modelProfileId) || 0,
-        autonomy,
+        autonomy: "bounded",
         max_concurrent_runs: Math.max(0, Math.trunc(Number(maxConcurrentRuns) || 0)),
-        public_launch_requires_approval: publicApproval,
         soul,
       });
       toast.success(t("Saved settings for {title}", { title: updated.title }));
@@ -324,12 +318,12 @@ export function BotDetailSheet({
 
                       <div className="grid gap-1.5">
                         <Label htmlFor="bot-detail-autonomy">{t("Autonomy mode")}</Label>
-                        <Select value="bounded" disabled onValueChange={setAutonomy}>
+                        <Select value="bounded" disabled>
                           <SelectTrigger id="bot-detail-autonomy" className="w-full">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="bounded">{t("Bounded (auto within quotas)")}</SelectItem>
+                            <SelectItem value="bounded">{t("Full auto (bounded)")}</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -342,7 +336,7 @@ export function BotDetailSheet({
                           id="bot-detail-conc"
                           type="number"
                           min={0}
-                          max={32}
+                          max={256}
                           value={maxConcurrentRuns}
                           disabled={saving}
                           onChange={(e) => setMaxConcurrentRuns(e.target.value)}
@@ -350,21 +344,13 @@ export function BotDetailSheet({
                       </div>
                     </FormGrid>
 
-                    <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                      <div className="grid gap-0.5">
-                        <Label htmlFor="bot-detail-public-approval" className="cursor-pointer text-xs font-medium">
-                          {t("Require approval for public egress runs")}
-                        </Label>
-                        <p className="text-muted-foreground text-[11px]">
-                          {t("Always request owner approval before starting public egress runs.")}
-                        </p>
-                      </div>
-                      <Switch
-                        id="bot-detail-public-approval"
-                        checked={publicApproval}
-                        disabled={saving}
-                        onCheckedChange={setPublicApproval}
-                      />
+                    <div className="bg-muted/30 rounded-lg border px-3 py-2.5 text-xs">
+                      <p className="font-medium">{t("Public egress & approval policy")}</p>
+                      <p className="text-muted-foreground mt-0.5 text-[11px]">
+                        {t(
+                          "Platform enforces full auto with no approval cards; only non-disableable compliance blocklist and sandbox isolation remain.",
+                        )}
+                      </p>
                     </div>
 
                     <div className="grid gap-1.5">

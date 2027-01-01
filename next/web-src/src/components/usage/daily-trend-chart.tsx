@@ -28,18 +28,57 @@ function formatMetric(value: number, metric: ChartMetric): string {
   return formatTokens(value);
 }
 
-export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
+function fillMissingDays(rows: UsageSummary[], days?: number): UsageSummary[] {
+  if (rows.length === 0) return [];
+  const byDay = new Map<string, UsageSummary>();
+  for (const r of rows) {
+    if (r.day) byDay.set(r.day, r);
+  }
+  const windowDays = days && days > 0 ? days : rows.length;
+  // Determine end date: max of today (UTC YYYY-MM-DD) and latest row day so mock/future-offset data stays visible.
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const sortedDays = [...byDay.keys()].sort();
+  const latestDay = sortedDays[sortedDays.length - 1] ?? todayStr;
+  const endDateStr = latestDay > todayStr ? latestDay : todayStr;
+  const endMs = Date.parse(`${endDateStr}T00:00:00Z`);
+  if (!Number.isFinite(endMs)) return rows;
+
+  const filled: UsageSummary[] = [];
+  for (let i = windowDays - 1; i >= 0; i--) {
+    const dayStr = new Date(endMs - i * 86400_000).toISOString().slice(0, 10);
+    const existing = byDay.get(dayStr);
+    if (existing) {
+      filled.push(existing);
+    } else {
+      filled.push({
+        day: dayStr,
+        calls: 0,
+        errors: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cost_eur: 0,
+        avg_latency_ms: 0,
+      });
+    }
+  }
+  return filled;
+}
+
+export function DailyTrendChart({ rows, days }: { rows: UsageSummary[]; days?: number }) {
   const [metric, setMetric] = React.useState<ChartMetric>("tokens");
   const [hoveredIdx, setHoveredIdx] = React.useState<number | null>(null);
   const [tableOpen, setTableOpen] = React.useState(false);
 
-  const values = React.useMemo(() => rows.map((r) => metricValue(r, metric)), [rows, metric]);
+  const series = React.useMemo(() => fillMissingDays(rows, days), [rows, days]);
+  const values = React.useMemo(() => series.map((r) => metricValue(r, metric)), [series, metric]);
   const maxVal = React.useMemo(() => Math.max(0, ...values), [values]);
   let activeRow: UsageSummary | null = null;
   if (hoveredIdx !== null) {
-    activeRow = rows[hoveredIdx] ?? null;
-  } else if (rows.length > 0) {
-    activeRow = rows[rows.length - 1] ?? null;
+    activeRow = series[hoveredIdx] ?? null;
+  } else if (series.length > 0) {
+    activeRow = series[series.length - 1] ?? null;
   }
 
   return (
@@ -50,10 +89,11 @@ export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
             <CardTitle className="text-base">{t("Daily trend")}</CardTitle>
             <CardDescription>
               {activeRow
-                ? t("{day} · {calls} calls · {tokens} tokens · {cost}", {
+                ? t("{day} · {calls} calls · {tokens} total tokens (in/out {io}) · {cost}", {
                     day: activeRow.day ?? "—",
                     calls: activeRow.calls,
-                    tokens: formatTokens(activeRow.input_tokens + activeRow.output_tokens),
+                    tokens: formatTokens(metricValue(activeRow, "tokens")),
+                    io: formatTokens(activeRow.input_tokens + activeRow.output_tokens),
                     cost: formatEur(activeRow.cost_eur),
                   })
                 : t("Hover any bar to inspect daily tokens, cost, and calls.")}
@@ -100,18 +140,18 @@ export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
         ) : (
           <>
             <div className="overflow-x-auto pb-1">
-              <div className="bg-muted/20 flex h-44 min-w-[280px] items-end gap-1.5 rounded-lg border px-3 pt-6 pb-2">
-                {rows.map((row, idx) => {
+              <div className="bg-muted/20 flex h-44 min-w-[280px] items-end gap-1 rounded-lg border px-3 pt-6 pb-2">
+                {series.map((row, idx) => {
                   const val = values[idx] ?? 0;
-                  const pct = maxVal > 0 ? Math.max(4, Math.round((val / maxVal) * 100)) : 4;
+                  const pct = val > 0 && maxVal > 0 ? Math.max(4, Math.round((val / maxVal) * 100)) : 0;
                   const isActive = hoveredIdx === idx;
                   const dayLabel = (row.day ?? "").slice(5);
                   const showLabel =
-                    rows.length <= 16 || idx % Math.ceil(rows.length / 10) === 0 || idx === rows.length - 1;
+                    series.length <= 16 || idx % Math.ceil(series.length / 10) === 0 || idx === series.length - 1;
                   return (
                     <div
                       key={row.day ?? idx}
-                      className="group relative flex h-full min-w-[14px] flex-1 flex-col items-center justify-end gap-1.5"
+                      className="group relative flex h-full min-w-[8px] flex-1 flex-col items-center justify-end gap-1.5"
                     >
                       <button
                         type="button"
@@ -122,15 +162,19 @@ export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
                         aria-label={`${row.day ?? ""}: ${formatMetric(val, metric)}`}
                         className="flex h-full w-full items-end justify-center focus:outline-none"
                       >
-                        <div
-                          style={{ height: `${pct}%` }}
-                          className={cn(
-                            "w-full max-w-9 rounded-t-sm transition-all",
-                            isActive ? "bg-primary" : "bg-primary/70 group-hover:bg-primary",
-                          )}
-                        />
+                        {pct > 0 ? (
+                          <div
+                            style={{ height: `${pct}%` }}
+                            className={cn(
+                              "w-full max-w-9 rounded-t-sm transition-all",
+                              isActive ? "bg-primary" : "bg-primary/70 group-hover:bg-primary",
+                            )}
+                          />
+                        ) : (
+                          <div className="bg-border/40 h-px w-full max-w-9" />
+                        )}
                       </button>
-                      <span className="text-muted-foreground h-3.5 font-mono text-[10px] leading-none">
+                      <span className="text-muted-foreground h-3.5 font-mono text-[10px] leading-none whitespace-nowrap">
                         {showLabel ? dayLabel : ""}
                       </span>
                     </div>
@@ -162,6 +206,7 @@ export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
                         <TableHead className="text-right">{t("Input")}</TableHead>
                         <TableHead className="text-right">{t("Output")}</TableHead>
                         <TableHead className="text-right">{t("Cache read")}</TableHead>
+                        <TableHead className="text-right">{t("Cache write")}</TableHead>
                         <TableHead className="text-right">{t("Cost")}</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -179,6 +224,9 @@ export function DailyTrendChart({ rows }: { rows: UsageSummary[] }) {
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs tabular-nums">
                             {formatTokens(row.cache_read_tokens)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {formatTokens(row.cache_write_tokens)}
                           </TableCell>
                           <TableCell className="text-right font-mono text-xs tabular-nums">
                             {formatEur(row.cost_eur)}

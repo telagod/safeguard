@@ -49,8 +49,8 @@ export const THEME_PRESET_OPTIONS = [
     label: "Tangerine",
     value: "tangerine",
     primary: {
-      light: "oklch(0.64 0.17 36.44)",
-      dark: "oklch(0.64 0.17 36.44)",
+      light: "oklch(0.55 0.17 36.44)",
+      dark: "oklch(0.55 0.17 36.44)",
     },
   },
 ] as const;

@@ -16,6 +16,7 @@ export function MasterDetailLayout({
   detailHeader,
   emptyDetail,
   active,
+  hasSelection,
   sidebarWidthClass = "lg:grid-cols-[minmax(240px,300px)_minmax(0,1fr)]",
   className,
   sidebarClassName,
@@ -27,11 +28,14 @@ export function MasterDetailLayout({
   detailHeader?: ReactNode;
   emptyDetail?: ReactNode;
   active: boolean;
+  /** Whether a detail item is selected on desktop (defaults to `active` for backward compatibility). */
+  hasSelection?: boolean;
   sidebarWidthClass?: string;
   className?: string;
   sidebarClassName?: string;
   detailClassName?: string;
 }) {
+  const showDetailContent = hasSelection ?? active;
   return (
     <div
       className={cn(
@@ -59,7 +63,7 @@ export function MasterDetailLayout({
         )}
       >
         {detailHeader && <div className="shrink-0 border-b px-3 py-2.5">{detailHeader}</div>}
-        <div className="min-h-0 flex-1 overflow-y-auto">{active ? detail : (emptyDetail ?? detail)}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto">{showDetailContent ? detail : (emptyDetail ?? detail)}</div>
       </section>
     </div>
   );

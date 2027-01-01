@@ -90,10 +90,10 @@ These serve as the fallback; there is no separate default.css file. */
   /* fonts */
   --font-sans: var(--font-geist);
   --font-mono: var(--font-geist-mono);
-  --background: oklch(1 0 0);
+  --background: oklch(0.975 0 0);
   --foreground: oklch(0.145 0 0);
-  --surface-sunken: oklch(0.97 0 0);
-  --surface-header: oklch(1 0 0 / 85%);
+  --surface-sunken: oklch(0.95 0 0);
+  --surface-header: oklch(0.975 0 0 / 85%);
 }
 
 .dark {

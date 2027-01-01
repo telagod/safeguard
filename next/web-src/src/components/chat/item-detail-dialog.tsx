@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { ItemApprovalActions } from "@/components/chat/approval-cards";
 import { botRoleBadgeClass, botRoleIcon } from "@/components/chat/bot-meta";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -159,7 +158,7 @@ export function ItemDetailDialog({
                         isCreateBot ? "text-violet-900 dark:text-violet-200" : "text-amber-900 dark:text-amber-200",
                       )}
                     >
-                      {isCreateBot ? t("New Bot request") : t("Approval question")}
+                      {isCreateBot ? t("New Bot request") : t("Item note")}
                     </p>
                     {isCreateBot && (
                       <Badge
@@ -179,15 +178,17 @@ export function ItemDetailDialog({
                     </div>
                   )}
                   {!item.question.answer && item.status === "needs_you" && (
-                    <ItemApprovalActions
-                      item={item}
-                      onAnswered={(u) => {
-                        onItemChanged(u);
-                        onOpenChange(false);
-                      }}
-                    />
+                    <p className="text-muted-foreground border-t pt-2 text-[11px]">
+                      {t("Full auto mode requires no manual approval (legacy items are handled automatically).")}
+                    </p>
                   )}
                 </div>
+              )}
+
+              {!item.question.text && item.status === "needs_you" && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                  {t("Full auto mode requires no manual approval (legacy items are handled automatically).")}
+                </p>
               )}
 
               {item.links.length > 0 && (
@@ -225,7 +226,7 @@ export function ItemDetailDialog({
                 </div>
               )}
 
-              {isOpen && item.status !== "needs_you" && (
+              {isOpen && (
                 <div className="flex flex-wrap gap-1.5">
                   <Button
                     type="button"

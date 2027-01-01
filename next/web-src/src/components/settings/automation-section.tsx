@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 function autoscaleModeHelp(mode: string): string {
   switch (mode) {
     case "off":
-      return t("No concurrency queue or host pressure throttling; runs launch directly with backend defaults.");
+      return t("Disables host CPU/memory/disk pressure throttling; queueing still follows max_concurrent_runs.");
     case "queue_only":
       return t("Queue runs above max_concurrent_runs and launch them FIFO as slots free up (default).");
     case "pressure_aware":
@@ -91,18 +91,56 @@ export function AutomationSection({
 
   async function handleSaveAutoscale(e: React.FormEvent) {
     e.preventDefault();
+    const parseIntStrict = (v: string) => {
+      const s = v.trim();
+      if (s === "") return Number.NaN;
+      const n = Number(s);
+      return Number.isFinite(n) && Number.isInteger(n) ? n : Number.NaN;
+    };
+    const maxC = parseIntStrict(maxConc);
+    const minC = parseIntStrict(minConc);
+    const capC = parseIntStrict(capConc);
+    const cpuH = parseIntStrict(cpuHigh);
+    const memH = parseIntStrict(memHigh);
+    const diskH = parseIntStrict(diskHigh);
+
+    if (Number.isNaN(maxC) || maxC < 0 || maxC > 256) {
+      setAutoError(t("Max concurrent runs must be 0 (unlimited) or between 1 and 256"));
+      return;
+    }
+    if (Number.isNaN(capC) || capC < 1 || capC > 256 || (maxC > 0 && capC < maxC)) {
+      setAutoError(t("Max concurrency cap must be between 1 and 256 and >= max concurrent runs"));
+      return;
+    }
+    if (Number.isNaN(minC) || minC < 1 || (maxC > 0 && minC > maxC) || minC > capC) {
+      setAutoError(t("Min concurrent runs must be >= 1 and <= max concurrent runs"));
+      return;
+    }
+    if (Number.isNaN(cpuH) || cpuH < 40 || cpuH > 98) {
+      setAutoError(t("CPU pressure threshold must be between 40 and 98%"));
+      return;
+    }
+    if (Number.isNaN(memH) || memH < 40 || memH > 98) {
+      setAutoError(t("Memory pressure threshold must be between 40 and 98%"));
+      return;
+    }
+    if (Number.isNaN(diskH) || diskH < 40 || diskH > 99) {
+      setAutoError(t("Disk pressure threshold must be between 40 and 99%"));
+      return;
+    }
+
     setSavingAuto(true);
     setAutoError("");
     try {
       await api.putSettings({
         autoscale: {
           mode,
-          max_concurrent_runs: Math.trunc(Number(maxConc)),
-          min_concurrent_runs: Math.trunc(Number(minConc)),
-          max_concurrent_cap: Math.trunc(Number(capConc)),
-          pressure_cpu_high: Math.trunc(Number(cpuHigh)),
-          pressure_mem_high: Math.trunc(Number(memHigh)),
-          pressure_disk_high: Math.trunc(Number(diskHigh)),
+          max_concurrent_runs: maxC,
+          min_concurrent_runs: minC,
+          max_concurrent_cap: capC,
+          pressure_cpu_high: cpuH,
+          pressure_mem_high: memH,
+          pressure_disk_high: diskH,
           target_lease_enabled: targetLease,
         },
       });
@@ -189,17 +227,21 @@ export function AutomationSection({
                 <Input
                   id="auto-max-conc"
                   type="number"
+                  min={0}
+                  max={256}
                   value={maxConc}
                   disabled={savingAuto}
                   onChange={(e) => setMaxConc(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("1–64")}</p>
+                <p className="text-muted-foreground text-xs">{t("0 = unlimited, or 1–256")}</p>
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="auto-min-conc">{t("Min concurrent runs")}</Label>
                 <Input
                   id="auto-min-conc"
                   type="number"
+                  min={1}
+                  max={256}
                   value={minConc}
                   disabled={savingAuto}
                   onChange={(e) => setMinConc(e.target.value)}
@@ -211,11 +253,13 @@ export function AutomationSection({
                 <Input
                   id="auto-cap-conc"
                   type="number"
+                  min={1}
+                  max={256}
                   value={capConc}
                   disabled={savingAuto}
                   onChange={(e) => setCapConc(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("1–64")}</p>
+                <p className="text-muted-foreground text-xs">{t("1–256, default 128")}</p>
               </div>
             </div>
 
@@ -287,7 +331,10 @@ export function AutomationSection({
                 {queue.mode}
               </Badge>
               <span className="font-mono">
-                {t("Running {running}/{max}", { running: queue.running, max: queue.max_concurrent })}
+                {t("Running {running}/{max}", {
+                  running: queue.running,
+                  max: queue.max_concurrent > 0 ? queue.max_concurrent : "∞",
+                })}
               </span>
               <span className="font-mono">{t("Queued {count}", { count: queue.queued })}</span>
               <span

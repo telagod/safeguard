@@ -31,7 +31,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { formatShortDateTime } from "@/lib/format";
-import { type Tone, toneClasses } from "@/lib/status";
+import { stopReasonLabel, type Tone, toneClasses } from "@/lib/status";
 import type { RunDepth, RunEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -365,9 +365,10 @@ export function LiveStreamTab({
               const reason = readStringField(ev.data, "reason");
               const forkId = readStringField(ev.data, "fork_id");
               const verdictStatus = readStringField(ev.data, "verdict_status");
+              const stopReason = readStringField(ev.data, "stop_reason");
 
               const hasStructuredMeta = Boolean(
-                hypId ?? hypKind ?? attempt ?? target ?? location ?? outcome ?? reason ?? forkId ?? verdictStatus,
+                hypId ?? hypKind ?? attempt ?? target ?? location ?? outcome ?? reason ?? forkId ?? verdictStatus ?? stopReason,
               );
               const isDepthKind = HYPOTHESIS_KINDS.has(ev.kind) || FORK_KINDS.has(ev.kind) || ev.kind === "verify";
               const isExpandable =
@@ -438,6 +439,11 @@ export function LiveStreamTab({
                               )}
                             >
                               {outcome}
+                            </Badge>
+                          )}
+                          {stopReason && (
+                            <Badge variant="secondary" className="text-[10px]" title={stopReason}>
+                              {stopReasonLabel(stopReason)}
                             </Badge>
                           )}
                           {target && (

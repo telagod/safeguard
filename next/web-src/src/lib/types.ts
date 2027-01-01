@@ -1,6 +1,7 @@
 // API types for safeguard-next (/api/*). Shapes match the Go handlers in
-// next/server and next/store (JSON tags); secrets are never present here —
-// only has_key/key_hint or masked hints.
+// next/server and next/store (JSON tags). Platform LLM channel API keys are
+// never returned (only has_key/key_hint); discovered target credentials are
+// returned in full plaintext by /api/credentials.
 
 export type LlmFormat = "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
 
@@ -164,8 +165,18 @@ export interface LLMListModelsResult {
 
 export type RunStatus = "queued" | "running" | "done" | "stopped" | "interrupted" | "error";
 
+export type EgressRuleKind =
+  | "domain_suffix"
+  | "exact_domain"
+  | "fuzzy_domain"
+  | "cidr"
+  | "exact_ip"
+  | "fuzzy_ip"
+  | "domain"
+  | "ip";
+
 export interface EgressRule {
-  kind: "domain" | "cidr" | "ip";
+  kind: EgressRuleKind;
   pattern: string;
 }
 
@@ -227,6 +238,8 @@ export interface RunCard extends Run {
   current_hypothesis?: string;
   is_cve_focused?: boolean;
   queue_blocked_reason?: string;
+  last_progress_at?: string;
+  stagnant?: boolean;
 }
 
 export type HypothesisStatus = "open" | "active" | "verified" | "refuted" | "exhausted";
@@ -257,6 +270,16 @@ export interface ForkItem {
   ended_at?: string;
 }
 
+export interface RunStagnation {
+  last_progress_at?: string;
+  last_nudge_at?: string;
+  progress_signals: number;
+  idle_minutes: number;
+  consec_timeouts: number;
+  consec_backend_errors: number;
+  exit_reason?: string;
+}
+
 export interface RunDepth {
   run_id: string;
   status: string; // queued / running / done / stopped / error ...
@@ -264,8 +287,10 @@ export interface RunDepth {
   expansion_cycle: number;
   current_hypothesis_id?: string;
   current_hypothesis_title?: string;
+  current_hypothesis?: string;
   is_cve_focused: boolean;
   queue_blocked_reason?: string;
+  stagnation?: RunStagnation;
   max_rounds: number;
   max_duration_sec: number;
   rounds: number;
@@ -477,6 +502,7 @@ export interface UsageTotals {
 
 export interface UsageSummary {
   day?: string;
+  run_id?: string;
   profile_id?: number;
   profile_name?: string;
   model?: string;
@@ -633,6 +659,12 @@ export interface AgentsSettings {
   patrol_backoff_cap_minutes: number;
   knowledge_retrieval: boolean;
   auto_model_select: boolean;
+  stagnation_no_progress_min?: number;
+  stagnation_hard_exit_min?: number;
+  stagnation_nudge_min?: number;
+  sandbox_stall_timeouts?: number;
+  sandbox_stall_window_min?: number;
+  sandbox_error_burst?: number;
 }
 
 export interface PublicSettings {
@@ -1247,6 +1279,7 @@ export interface CredentialsQuery {
   statusClass?: string;
   group?: string;
   category?: string;
+  provider?: string;
   httpStatus?: number;
   q?: string;
   limit?: number;
@@ -1266,6 +1299,7 @@ export interface CredentialsResponse {
   class_counts?: Record<string, number>;
   group_counts?: CredentialGroupCounts;
   category_counts?: Record<string, number>;
+  provider_counts?: Record<string, number>;
   limit?: number;
   offset?: number;
 }

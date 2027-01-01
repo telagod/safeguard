@@ -20,6 +20,7 @@ export function ChatSidebarPanel({
   busyBotIds,
   onSelectBot,
   onSelectGroup,
+  onCreateBot,
   onOpenGroupDialog,
 }: {
   bots: BotInfo[];
@@ -30,6 +31,7 @@ export function ChatSidebarPanel({
   busyBotIds: Set<string>;
   onSelectBot: (bot: BotInfo) => void;
   onSelectGroup: (group: GroupChatView) => void;
+  onCreateBot?: () => void;
   onOpenGroupDialog: () => void;
 }) {
   const [filter, setFilter] = React.useState("");
@@ -155,8 +157,20 @@ export function ChatSidebarPanel({
         </div>
 
         <div>
-          <div className="px-2.5 pt-1 pb-1.5">
+          <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
             <span className="text-muted-foreground text-xs font-medium">Bots</span>
+            {onCreateBot && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={t("Create Bot")}
+                title={t("Create Bot")}
+                onClick={onCreateBot}
+              >
+                <PlusIcon className="size-3.5" />
+              </Button>
+            )}
           </div>
           <div className="space-y-0.5">
             {sortedBots.map((bot) => {

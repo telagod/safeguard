@@ -10,11 +10,11 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import type { Loot } from "@/lib/types";
 
-export function LootPlaintextBlocks({ item }: { item: Loot }) {
+export function LootPlaintextBlocks({ item, hideSecret = false }: { item: Loot; hideSecret?: boolean }) {
   const [pocOpen, setPocOpen] = React.useState(false);
   const [baselineOpen, setBaselineOpen] = React.useState(false);
 
-  const hasSecret = Boolean(item.secret?.trim());
+  const hasSecret = !hideSecret && Boolean(item.secret?.trim());
   const hasPoc = Boolean(item.poc_content?.trim());
   const hasBaseline = Boolean(item.baseline_content?.trim());
 

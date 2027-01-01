@@ -23,18 +23,32 @@ const DEFAULT_AGENTS: AgentsSettings = {
   supervisor_profile_id: 0,
   auto_launch_enabled: true,
   strict_supervisor_dispatch: false,
-  auto_approve_max_concurrent_runs: 3,
+  auto_approve_max_concurrent_runs: 0,
   supervisor_auto_reply: true,
   soul_overrides: "",
-  bot_max_steps: 40,
-  bot_turn_timeout_sec: 900,
+  bot_max_steps: 0,
+  bot_turn_timeout_sec: 0,
   patrol_minutes: 5,
   patrol_stale_minutes: 30,
   patrol_backoff_minutes: 60,
   patrol_backoff_cap_minutes: 480,
   knowledge_retrieval: true,
   auto_model_select: false,
+  stagnation_no_progress_min: 45,
+  stagnation_hard_exit_min: 120,
+  stagnation_nudge_min: 10,
+  sandbox_stall_timeouts: 6,
+  sandbox_stall_window_min: 30,
+  sandbox_error_burst: 8,
 };
+
+function parseNonNegInt(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") return 0;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return Number.NaN;
+  return n;
+}
 
 export function AgentsSection({
   agents,
@@ -45,72 +59,101 @@ export function AgentsSection({
   profiles: LLMProfile[];
   onSaved: () => Promise<void>;
 }) {
-  const initial = agents ?? DEFAULT_AGENTS;
+  const initial = { ...DEFAULT_AGENTS, ...agents };
   const [chatProfileId, setChatProfileId] = React.useState(String(initial.chat_profile_id));
   const [supervisorProfileId, setSupervisorProfileId] = React.useState(String(initial.supervisor_profile_id));
-  const [autoLaunch, setAutoLaunch] = React.useState(initial.auto_launch_enabled);
   const [strictDispatch, setStrictDispatch] = React.useState(initial.strict_supervisor_dispatch);
   const [autonomyMode, setAutonomyMode] = React.useState(initial.autonomy_mode || "full_auto");
-  const [maxConc, setMaxConc] = React.useState(String(initial.auto_approve_max_concurrent_runs));
   const [botMaxSteps, setBotMaxSteps] = React.useState(String(initial.bot_max_steps));
   const [botTurnTimeout, setBotTurnTimeout] = React.useState(String(initial.bot_turn_timeout_sec));
   const [patrolMinutes, setPatrolMinutes] = React.useState(String(initial.patrol_minutes));
   const [patrolStale, setPatrolStale] = React.useState(String(initial.patrol_stale_minutes));
+  const [patrolBackoff, setPatrolBackoff] = React.useState(String(initial.patrol_backoff_minutes));
+  const [patrolBackoffCap, setPatrolBackoffCap] = React.useState(String(initial.patrol_backoff_cap_minutes));
+  const [stagnationNoProgress, setStagnationNoProgress] = React.useState(
+    String(initial.stagnation_no_progress_min ?? 45),
+  );
+  const [stagnationHardExit, setStagnationHardExit] = React.useState(String(initial.stagnation_hard_exit_min ?? 120));
+  const [stagnationNudge, setStagnationNudge] = React.useState(String(initial.stagnation_nudge_min ?? 10));
+  const [sandboxStallTimeouts, setSandboxStallTimeouts] = React.useState(String(initial.sandbox_stall_timeouts ?? 6));
+  const [sandboxStallWindow, setSandboxStallWindow] = React.useState(String(initial.sandbox_stall_window_min ?? 30));
+  const [sandboxErrorBurst, setSandboxErrorBurst] = React.useState(String(initial.sandbox_error_burst ?? 8));
   const [knowledgeRetrieval, setKnowledgeRetrieval] = React.useState(initial.knowledge_retrieval);
   const [autoModelSelect, setAutoModelSelect] = React.useState(initial.auto_model_select);
-  const [autoReply, setAutoReply] = React.useState(initial.supervisor_auto_reply);
   const [soulOverrides, setSoulOverrides] = React.useState(initial.soul_overrides);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
 
   const lastKeyRef = React.useRef("");
   React.useEffect(() => {
-    const cur = agents ?? DEFAULT_AGENTS;
+    const cur = { ...DEFAULT_AGENTS, ...agents };
     const key = JSON.stringify(cur);
     if (key === lastKeyRef.current) return;
     lastKeyRef.current = key;
     setChatProfileId(String(cur.chat_profile_id));
     setSupervisorProfileId(String(cur.supervisor_profile_id));
-    setAutoLaunch(cur.auto_launch_enabled);
     setStrictDispatch(cur.strict_supervisor_dispatch);
     setAutonomyMode(cur.autonomy_mode || "full_auto");
-    setMaxConc(String(cur.auto_approve_max_concurrent_runs));
     setBotMaxSteps(String(cur.bot_max_steps));
     setBotTurnTimeout(String(cur.bot_turn_timeout_sec));
     setPatrolMinutes(String(cur.patrol_minutes));
     setPatrolStale(String(cur.patrol_stale_minutes));
+    setPatrolBackoff(String(cur.patrol_backoff_minutes));
+    setPatrolBackoffCap(String(cur.patrol_backoff_cap_minutes));
+    setStagnationNoProgress(String(cur.stagnation_no_progress_min ?? 45));
+    setStagnationHardExit(String(cur.stagnation_hard_exit_min ?? 120));
+    setStagnationNudge(String(cur.stagnation_nudge_min ?? 10));
+    setSandboxStallTimeouts(String(cur.sandbox_stall_timeouts ?? 6));
+    setSandboxStallWindow(String(cur.sandbox_stall_window_min ?? 30));
+    setSandboxErrorBurst(String(cur.sandbox_error_burst ?? 8));
     setKnowledgeRetrieval(cur.knowledge_retrieval);
     setAutoModelSelect(cur.auto_model_select);
-    setAutoReply(cur.supervisor_auto_reply);
     setSoulOverrides(cur.soul_overrides);
   }, [agents]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    const conc = Math.trunc(Number(maxConc));
-
-    if (!Number.isFinite(conc) || conc < 1 || conc > 32) {
-      setError(t("Auto-approve max concurrent runs must be between 1 and 32"));
+    const steps = parseNonNegInt(botMaxSteps);
+    const turnTimeout = parseNonNegInt(botTurnTimeout);
+    if (Number.isNaN(steps) || steps < 0 || steps > 10000) {
+      setError(t("Bot max steps must be 0 (unlimited) or between 1 and 10000"));
       return;
     }
-    const steps = Math.trunc(Number(botMaxSteps));
-    const turnTimeout = Math.trunc(Number(botTurnTimeout));
-    if (!Number.isFinite(steps) || steps < 1 || steps > 200) {
-      setError(t("Bot max steps must be between 1 and 200"));
+    if (Number.isNaN(turnTimeout) || (turnTimeout !== 0 && (turnTimeout < 30 || turnTimeout > 604800))) {
+      setError(t("Bot turn timeout must be 0 (unlimited) or between 30 and 604800 seconds"));
       return;
     }
-    if (!Number.isFinite(turnTimeout) || turnTimeout < 30 || turnTimeout > 86400) {
-      setError(t("Bot turn timeout must be between 30 and 86400 seconds"));
-      return;
-    }
-    const patrol = Math.trunc(Number(patrolMinutes));
-    const stale = Math.trunc(Number(patrolStale));
-    if (!Number.isFinite(patrol) || patrol < 1 || patrol > 1440) {
+    const patrol = parseNonNegInt(patrolMinutes);
+    const stale = parseNonNegInt(patrolStale);
+    const backoff = parseNonNegInt(patrolBackoff);
+    const backoffCap = parseNonNegInt(patrolBackoffCap);
+    if (Number.isNaN(patrol) || patrol < 1 || patrol > 1440) {
       setError(t("Patrol interval must be between 1 and 1440 minutes"));
       return;
     }
-    if (!Number.isFinite(stale) || stale < 5 || stale > 43200) {
+    if (Number.isNaN(stale) || stale < 5 || stale > 43200) {
       setError(t("Patrol stale threshold must be between 5 and 43200 minutes"));
+      return;
+    }
+    if (Number.isNaN(backoff) || backoff < 0 || backoff > 43200) {
+      setError(t("Patrol backoff must be 0 (default) or between 1 and 43200 minutes"));
+      return;
+    }
+    if (Number.isNaN(backoffCap) || backoffCap < 0 || backoffCap > 43200) {
+      setError(t("Patrol backoff cap must be 0 (default) or between 1 and 43200 minutes"));
+      return;
+    }
+
+    const noProg = parseNonNegInt(stagnationNoProgress);
+    const hardExit = parseNonNegInt(stagnationHardExit);
+    const nudge = parseNonNegInt(stagnationNudge);
+    const stallTimeouts = parseNonNegInt(sandboxStallTimeouts);
+    const stallWindow = parseNonNegInt(sandboxStallWindow);
+    const errorBurst = parseNonNegInt(sandboxErrorBurst);
+    if (
+      [noProg, hardExit, nudge, stallTimeouts, stallWindow, errorBurst].some((v) => Number.isNaN(v) || v < 0)
+    ) {
+      setError(t("Watchdog thresholds must be 0 (built-in default) or a positive integer"));
       return;
     }
 
@@ -121,16 +164,21 @@ export function AgentsSection({
         agents: {
           chat_profile_id: Number(chatProfileId) || 0,
           supervisor_profile_id: Number(supervisorProfileId) || 0,
-          auto_launch_enabled: autoLaunch,
           autonomy_mode: autonomyMode,
           strict_supervisor_dispatch: strictDispatch,
-          auto_approve_max_concurrent_runs: conc,
-          supervisor_auto_reply: autoReply,
           soul_overrides: soulOverrides,
           bot_max_steps: steps,
           bot_turn_timeout_sec: turnTimeout,
           patrol_minutes: patrol,
           patrol_stale_minutes: stale,
+          patrol_backoff_minutes: backoff,
+          patrol_backoff_cap_minutes: backoffCap,
+          stagnation_no_progress_min: noProg,
+          stagnation_hard_exit_min: hardExit,
+          stagnation_nudge_min: nudge,
+          sandbox_stall_timeouts: stallTimeouts,
+          sandbox_stall_window_min: stallWindow,
+          sandbox_error_burst: errorBurst,
           knowledge_retrieval: knowledgeRetrieval,
           auto_model_select: autoModelSelect,
         },
@@ -224,25 +272,8 @@ export function AgentsSection({
               </p>
             </div>
 
-            {/* Dispatch toggles */}
+            {/* Dispatch toggle */}
             <div className="grid gap-2.5">
-              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <div className="grid gap-0.5">
-                  <Label htmlFor="agents-auto-launch" className="cursor-pointer text-sm">
-                    {t("Allow autonomous run launch")}
-                  </Label>
-                  <p className="text-muted-foreground text-xs">
-                    {t("Permit Bots to launch runs automatically within concurrency and token thresholds.")}
-                  </p>
-                </div>
-                <Switch
-                  id="agents-auto-launch"
-                  checked={autoLaunch}
-                  disabled={saving}
-                  onCheckedChange={setAutoLaunch}
-                />
-              </div>
-
               <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <div className="grid gap-0.5">
                   <Label htmlFor="agents-strict-dispatch" className="cursor-pointer text-sm">
@@ -261,35 +292,6 @@ export function AgentsSection({
                   onCheckedChange={setStrictDispatch}
                 />
               </div>
-
-              <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-                <div className="grid gap-0.5">
-                  <Label htmlFor="agents-auto-reply" className="cursor-pointer text-sm">
-                    {t("Bot chat reports")}
-                  </Label>
-                  <p className="text-muted-foreground text-xs">
-                    {t("Automatically post progress summaries and approval prompts into each Bot conversation.")}
-                  </p>
-                </div>
-                <Switch id="agents-auto-reply" checked={autoReply} disabled={saving} onCheckedChange={setAutoReply} />
-              </div>
-            </div>
-
-            {/* Numeric thresholds */}
-            <div className="grid gap-3 sm:grid-cols-1">
-              <div className="grid gap-1.5">
-                <Label htmlFor="agents-max-conc">{t("Auto-approve max concurrent")}</Label>
-                <Input
-                  id="agents-max-conc"
-                  type="number"
-                  min={1}
-                  max={32}
-                  value={maxConc}
-                  disabled={saving}
-                  onChange={(e) => setMaxConc(e.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t("1–32 runs")}</p>
-              </div>
             </div>
 
             {/* Bot turn depth */}
@@ -299,30 +301,30 @@ export function AgentsSection({
                 <Input
                   id="agents-bot-max-steps"
                   type="number"
-                  min={1}
-                  max={200}
+                  min={0}
+                  max={10000}
                   value={botMaxSteps}
                   disabled={saving}
                   onChange={(e) => setBotMaxSteps(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("1–200 tool steps per Bot turn")}</p>
+                <p className="text-muted-foreground text-xs">{t("0 = unlimited, or 1–10000 tool steps per Bot turn")}</p>
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor="agents-bot-turn-timeout">{t("Bot turn timeout (seconds)")}</Label>
                 <Input
                   id="agents-bot-turn-timeout"
                   type="number"
-                  min={30}
-                  max={86400}
+                  min={0}
+                  max={604800}
                   value={botTurnTimeout}
                   disabled={saving}
                   onChange={(e) => setBotTurnTimeout(e.target.value)}
                 />
-                <p className="text-muted-foreground text-xs">{t("30–86400s per Bot turn")}</p>
+                <p className="text-muted-foreground text-xs">{t("0 = unlimited, or 30–604800s per Bot turn")}</p>
               </div>
             </div>
 
-            {/* Phase 2: patrol + knowledge + auto model selection */}
+            {/* Patrol schedule */}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="agents-patrol-minutes">{t("Stale-item patrol interval (minutes)")}</Label>
@@ -349,6 +351,116 @@ export function AgentsSection({
                   onChange={(e) => setPatrolStale(e.target.value)}
                 />
                 <p className="text-muted-foreground text-xs">{t("5–43200 minutes without activity")}</p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-patrol-backoff">{t("Patrol backoff (minutes)")}</Label>
+                <Input
+                  id="agents-patrol-backoff"
+                  type="number"
+                  min={0}
+                  max={43200}
+                  value={patrolBackoff}
+                  disabled={saving}
+                  onChange={(e) => setPatrolBackoff(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("0 = built-in default (60 min)")}</p>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="agents-patrol-backoff-cap">{t("Patrol backoff cap (minutes)")}</Label>
+                <Input
+                  id="agents-patrol-backoff-cap"
+                  type="number"
+                  min={0}
+                  max={43200}
+                  value={patrolBackoffCap}
+                  disabled={saving}
+                  onChange={(e) => setPatrolBackoffCap(e.target.value)}
+                />
+                <p className="text-muted-foreground text-xs">{t("0 = built-in default (480 min)")}</p>
+              </div>
+            </div>
+
+            {/* Watchdog (graceful exit on stagnation / sandbox stall) */}
+            <div className="grid gap-3 rounded-lg border p-3.5">
+              <div className="grid gap-0.5">
+                <h3 className="text-sm font-medium">{t("Watchdog (stagnation / sandbox stall graceful exit)")}</h3>
+                <p className="text-muted-foreground text-xs">
+                  {t("0 = use built-in defaults (45 / 120 / 10 min; 6 timeouts / 30 min window / 8 error burst).")}
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-stag-no-prog">{t("No-progress threshold (min)")}</Label>
+                  <Input
+                    id="agents-stag-no-prog"
+                    type="number"
+                    min={0}
+                    value={stagnationNoProgress}
+                    disabled={saving}
+                    onChange={(e) => setStagnationNoProgress(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (45 min)")}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-stag-hard-exit">{t("Hard exit threshold (min)")}</Label>
+                  <Input
+                    id="agents-stag-hard-exit"
+                    type="number"
+                    min={0}
+                    value={stagnationHardExit}
+                    disabled={saving}
+                    onChange={(e) => setStagnationHardExit(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (120 min)")}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-stag-nudge">{t("Nudge interval (min)")}</Label>
+                  <Input
+                    id="agents-stag-nudge"
+                    type="number"
+                    min={0}
+                    value={stagnationNudge}
+                    disabled={saving}
+                    onChange={(e) => setStagnationNudge(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (10 min)")}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-sandbox-timeouts">{t("Sandbox stall timeouts")}</Label>
+                  <Input
+                    id="agents-sandbox-timeouts"
+                    type="number"
+                    min={0}
+                    value={sandboxStallTimeouts}
+                    disabled={saving}
+                    onChange={(e) => setSandboxStallTimeouts(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (6)")}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-sandbox-window">{t("Sandbox stall window (min)")}</Label>
+                  <Input
+                    id="agents-sandbox-window"
+                    type="number"
+                    min={0}
+                    value={sandboxStallWindow}
+                    disabled={saving}
+                    onChange={(e) => setSandboxStallWindow(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (30 min)")}</p>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="agents-sandbox-burst">{t("Sandbox error burst")}</Label>
+                  <Input
+                    id="agents-sandbox-burst"
+                    type="number"
+                    min={0}
+                    value={sandboxErrorBurst}
+                    disabled={saving}
+                    onChange={(e) => setSandboxErrorBurst(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">{t("0 = default (8)")}</p>
+                </div>
               </div>
             </div>
 
@@ -411,8 +523,16 @@ export function AgentsSection({
                 </div>
                 <ul className="text-muted-foreground list-disc space-y-1.5 pl-4 leading-relaxed">
                   <li>{t("Strict sandbox runner isolation cannot be bypassed.")}</li>
-                  <li>{t("Stored credentials and secrets are never disclosed.")}</li>
-                  <li>{t("Public egress or over-budget launches always require owner approval.")}</li>
+                  <li>
+                    {t(
+                      "Discovered target credentials are shown in full plaintext in UI and Bot chats; only platform LLM channel API keys show a hint.",
+                    )}
+                  </li>
+                  <li>
+                    {t(
+                      "Platform enforces full auto (full_auto) with no approval cards; only non-disableable compliance blocklist and sandbox isolation remain.",
+                    )}
+                  </li>
                 </ul>
               </div>
             </div>

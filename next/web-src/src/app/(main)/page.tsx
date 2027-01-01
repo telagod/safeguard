@@ -57,10 +57,8 @@ export default function OverviewPage() {
   const lootSnap = useSnapshot(
     "home:recent-loot",
     async (signal) => {
-      const allRes = await api.loot({ verdict: "all", limit: 30 }, signal).catch(() => ({ items: [] }));
-      return [...(allRes.items ?? [])]
-        .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-        .slice(0, 8);
+      const allRes = await api.loot({ verdict: "all", sort: "recent", limit: 8 }, signal).catch(() => ({ items: [] }));
+      return allRes.items ?? [];
     },
     20_000,
   );
@@ -80,15 +78,16 @@ export default function OverviewPage() {
   const policy: FindingsPolicy | undefined = policySnap.value?.policy;
   const bots = metaSnap.value?.bots ?? [];
   const runs = runsSnap.value?.items ?? [];
+  const queue = runsSnap.value?.queue;
   const loot = lootSnap.value ?? [];
   const runningBots = bots.filter((b) => b.enabled && b.state === "thinking").length;
   const activeRuns = runs.filter((r) => r.status === "running").length;
 
-  function sendPrompt(text: string) {
+  async function sendPrompt(text: string) {
     const clean = text.trim();
     if (!clean || instructing) return;
-    void instructBot(clean);
-    setPrompt("");
+    const ok = await instructBot(clean);
+    if (ok) setPrompt("");
   }
 
   return (
@@ -182,13 +181,37 @@ export default function OverviewPage() {
         </Card>
         <Card size="sm" className="shadow-none">
           <CardContent className="flex items-center justify-between px-4 py-3">
-            <div>
-              <p className="text-muted-foreground text-xs">运行中的任务</p>
+            <div className="min-w-0">
+              <p className="text-muted-foreground text-xs">{t("Running tasks / Queue")}</p>
               <p className="mt-0.5 text-xl font-semibold tabular-nums">
-                {activeRuns} <span className="text-muted-foreground text-xs font-normal">执行中</span>
+                {queue ? (
+                  <>
+                    {queue.running}
+                    <span className="text-muted-foreground font-mono text-sm font-normal">
+                      /{queue.max_concurrent > 0 ? queue.max_concurrent : "∞"}
+                    </span>
+                    {queue.queued > 0 && (
+                      <span className="text-muted-foreground ml-1.5 text-xs font-normal">
+                        · {t("{count} queued", { count: queue.queued })}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {activeRuns} <span className="text-muted-foreground text-xs font-normal">{t("active")}</span>
+                  </>
+                )}
               </p>
+              {queue?.paused && (
+                <p
+                  className="mt-0.5 truncate text-[11px] text-amber-600 dark:text-amber-400"
+                  title={queue.paused_reason || t("Scheduler paused")}
+                >
+                  {t("Paused")}: {queue.paused_reason || t("Queue paused")}
+                </p>
+              )}
             </div>
-            <PlayCircleIcon className="size-4 text-emerald-500" />
+            <PlayCircleIcon className="size-4 shrink-0 text-emerald-500" />
           </CardContent>
         </Card>
         <Card size="sm" className="shadow-none">
@@ -293,8 +316,8 @@ export default function OverviewPage() {
             </CardTitle>
             <CardAction>
               <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
-                <Link href="/findings">
-                  全部发现
+                <Link href="/findings?verdict=all&sort=recent">
+                  {t("All findings")}
                   <ArrowRightIcon />
                 </Link>
               </Button>
@@ -307,27 +330,31 @@ export default function OverviewPage() {
               </div>
             ) : (
               <div className="space-y-2">
-                {loot.map((item) => (
-                  <Link
-                    key={item.id}
-                                        href="/findings"
-                    className="hover:bg-muted/40 block rounded-lg border p-2.5 transition-colors"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <SeverityBadge severity={item.severity || "medium"} policy={policy} />
-                      <span className="truncate text-xs font-medium">
-                        {item.title || item.plain.slice(0, 36) || item.vuln_class}
-                      </span>
-                      <Badge variant="outline" className="text-[10px] font-normal">
-                        {categoryLabel(item.category, item.kind, policy)}
-                      </Badge>
-                    </div>
-                    <div className="text-muted-foreground mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
-                      <span className="truncate">{item.target}</span>
-                      <span className="shrink-0 font-sans">{formatRelativeTime(item.updated_at)}</span>
-                    </div>
-                  </Link>
-                ))}
+                {loot.map((item) => {
+                  const scopeParam = item.kind === "credential" ? "credential" : "vuln";
+                  const href = `/findings?verdict=all&sort=recent&scope=${scopeParam}&focus=${item.id}`;
+                  return (
+                    <Link
+                      key={item.id}
+                      href={href}
+                      className="hover:bg-muted/40 block rounded-lg border p-2.5 transition-colors"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <SeverityBadge severity={item.severity || "medium"} policy={policy} />
+                        <span className="truncate text-xs font-medium">
+                          {item.title || item.plain.slice(0, 36) || item.vuln_class}
+                        </span>
+                        <Badge variant="outline" className="text-[10px] font-normal">
+                          {categoryLabel(item.category, item.kind, policy)}
+                        </Badge>
+                      </div>
+                      <div className="text-muted-foreground mt-1 flex items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="truncate">{item.target}</span>
+                        <span className="shrink-0 font-sans">{formatRelativeTime(item.updated_at)}</span>
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </CardContent>

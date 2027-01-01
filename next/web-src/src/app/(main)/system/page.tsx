@@ -419,7 +419,7 @@ export default function SystemPage() {
               {t("Scheduler & queue")}
               {queue && (
                 <Badge variant="secondary" className="ml-1.5 font-mono text-[10px]">
-                  {queue.running}/{queue.max_concurrent}
+                  {queue.running}/{queue.max_concurrent > 0 ? queue.max_concurrent : "∞"}
                 </Badge>
               )}
             </TabsTrigger>
@@ -596,7 +596,9 @@ export default function SystemPage() {
               <Card size="sm">
                 <CardContent>
                   <p className="text-muted-foreground text-xs">{t("Max concurrent")}</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">{queue.max_concurrent}</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums">
+                    {queue.max_concurrent > 0 ? queue.max_concurrent : t("Unlimited")}
+                  </p>
                 </CardContent>
               </Card>
               <Card size="sm">
@@ -634,29 +636,80 @@ export default function SystemPage() {
                 <p className="text-muted-foreground py-6 text-center text-xs">{t("No running or queued runs.")}</p>
               ) : (
                 <div className="divide-y rounded-lg border">
-                  {activeRuns.map((run) => (
-                    <Link
-                      key={run.id}
-                      href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
-                      className="hover:bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs transition-colors"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <StatusBadge
-                          domain="task"
-                          value={run.status}
-                          dot
-                          className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
-                        />
-                        <span className="truncate font-mono font-medium">{run.target}</span>
-                        <span className="text-muted-foreground font-mono">#{run.run_seq}</span>
-                      </div>
-                      <div className="text-muted-foreground flex items-center gap-2 font-mono">
-                        <span>{t("{count} rounds", { count: run.rounds })}</span>
-                        <span>·</span>
-                        <span>{formatTokens(run.tokens_used)}</span>
-                      </div>
-                    </Link>
-                  ))}
+                  {activeRuns.map((run) => {
+                    const blockedReason =
+                      run.status === "queued" ? run.queue_blocked_reason || (queue?.paused ? queue.paused_reason : "") : "";
+                    return (
+                      <Link
+                        key={run.id}
+                        href={`/runs/detail?id=${encodeURIComponent(run.id)}`}
+                        className="hover:bg-muted/40 flex flex-col gap-1.5 px-3.5 py-2.5 text-xs transition-colors"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <StatusBadge
+                              domain="task"
+                              value={run.status}
+                              dot
+                              className={run.status === "running" ? "[&>span:first-child]:animate-pulse" : undefined}
+                            />
+                            <span className="truncate font-mono font-medium">{run.target}</span>
+                            <span className="text-muted-foreground font-mono">#{run.run_seq}</span>
+                            {run.stagnant && run.status === "running" && (
+                              <Badge
+                                variant="outline"
+                                className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                              >
+                                {t("Stagnant")}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="text-muted-foreground flex flex-wrap items-center gap-2 font-mono">
+                            <span>
+                              {run.rounds}
+                              {run.max_rounds > 0 ? ` / ${run.max_rounds}` : " / ∞"}
+                            </span>
+                            <span>·</span>
+                            <span>{formatTokens(run.tokens_used)}</span>
+                            {(run.hyp_total ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span title={t("Hypotheses")}>
+                                  {t("Hyp {verified}/{total}", {
+                                    verified: run.hyp_verified ?? 0,
+                                    total: run.hyp_total ?? 0,
+                                  })}
+                                  {(run.hyp_active ?? 0) > 0 ? ` (${run.hyp_active} active)` : ""}
+                                </span>
+                              </>
+                            )}
+                            {(run.expansion_cycle ?? 0) > 0 && (
+                              <>
+                                <span>·</span>
+                                <span>{t("Cycle {cycle}", { cycle: run.expansion_cycle ?? 0 })}</span>
+                              </>
+                            )}
+                            {run.last_progress_at && (
+                              <>
+                                <span>·</span>
+                                <span title={formatShortDateTime(run.last_progress_at)}>
+                                  {t("Progress {time}", { time: formatRelativeTime(run.last_progress_at) })}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {run.current_hypothesis && (
+                          <p className="text-muted-foreground truncate text-[11px]" title={run.current_hypothesis}>
+                            {t("Active hypothesis")}: {run.current_hypothesis}
+                          </p>
+                        )}
+                        {blockedReason && (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">{blockedReason}</p>
+                        )}
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
             </CardContent>

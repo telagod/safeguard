@@ -327,21 +327,23 @@ export default function RunsPage() {
           )}
           {run.status === "running" && (
             <>
-              <IconTip label={t("Extend")}>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={t("Extend")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setExtendingRun(run);
-                  }}
-                >
-                  <ClockIcon className="size-3.5" />
-                </Button>
-              </IconTip>
+              {run.max_duration_sec > 0 && (
+                <IconTip label={t("Extend")}>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={t("Extend")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExtendingRun(run);
+                    }}
+                  >
+                    <ClockIcon className="size-3.5" />
+                  </Button>
+                </IconTip>
+              )}
               <IconTip label={t("Add scope")}>
                 <Button
                   type="button"
@@ -429,6 +431,16 @@ export default function RunsPage() {
                 {run.queue_blocked_reason}
               </span>
             )}
+            {run.status === "running" && run.stagnant && (
+              <span
+                className="max-w-[180px] truncate text-[11px] leading-snug text-amber-600 dark:text-amber-400"
+                title={run.last_progress_at ? formatShortDateTime(run.last_progress_at) : undefined}
+              >
+                {run.last_progress_at
+                  ? t("No progress · {time}", { time: formatRelativeTime(run.last_progress_at) })
+                  : t("Stagnant (>30m)")}
+              </span>
+            )}
             <RunItemBadge run={run} />
           </div>
         ),
@@ -506,8 +518,7 @@ export default function RunsPage() {
         className: "text-right font-mono text-xs tabular-nums",
         render: (run) => (
           <>
-            {run.rounds}
-            {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
+            {run.rounds} / {run.max_rounds > 0 ? run.max_rounds : "∞"}
           </>
         ),
       },
@@ -534,6 +545,14 @@ export default function RunsPage() {
             <span className="text-muted-foreground font-mono text-[11px]">
               {run.started_at ? formatRunElapsed(run.started_at, run.ended_at) : t("Waiting")}
             </span>
+            {run.status === "running" && run.last_progress_at && !run.stagnant && (
+              <span
+                className="text-muted-foreground font-mono text-[10px]"
+                title={formatShortDateTime(run.last_progress_at)}
+              >
+                {t("Progress {time}", { time: formatRelativeTime(run.last_progress_at) })}
+              </span>
+            )}
           </div>
         ),
       },
@@ -664,6 +683,13 @@ export default function RunsPage() {
                             {run.queue_blocked_reason}
                           </p>
                         )}
+                        {run.status === "running" && run.stagnant && (
+                          <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                            {run.last_progress_at
+                              ? t("No progress · {time}", { time: formatRelativeTime(run.last_progress_at) })
+                              : t("Stagnant (>30m)")}
+                          </p>
+                        )}
                         <div className="flex items-center gap-1.5">
                           <p className={cn("truncate text-sm font-medium", !cardTitle && "font-mono")}>
                             {cardTitle || run.target}
@@ -691,8 +717,7 @@ export default function RunsPage() {
                     )}
                     <div className="text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-[11px]">
                       <span>
-                        {t("{count} rounds", { count: run.rounds })}
-                        {run.max_rounds > 0 ? ` / ${run.max_rounds}` : ""}
+                        {run.rounds} / {run.max_rounds > 0 ? run.max_rounds : "∞"} {t("rounds")}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{formatTokens(run.tokens_used)}</span>
@@ -702,6 +727,12 @@ export default function RunsPage() {
                         <>
                           <span aria-hidden="true">·</span>
                           <span>{formatRunElapsed(run.started_at, run.ended_at)}</span>
+                        </>
+                      )}
+                      {run.status === "running" && run.last_progress_at && !run.stagnant && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{t("Progress {time}", { time: formatRelativeTime(run.last_progress_at) })}</span>
                         </>
                       )}
                     </div>

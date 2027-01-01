@@ -23,6 +23,10 @@ interface MultiSelectPopoverProps {
   options: MultiSelectOption[];
   selected: string[];
   onChange: (next: string[]) => void;
+  /** Optional override for Clear button (e.g. restore a non-empty default instead of []). */
+  onClear?: () => void;
+  /** Optional override for whether the trigger button looks actively filtered. */
+  isActive?: boolean;
   /** Optional text displayed when allMode is active (e.g. "All verdicts"). */
   allMode?: boolean;
   allModeLabel?: string;
@@ -39,6 +43,8 @@ export function MultiSelectPopover({
   options,
   selected,
   onChange,
+  onClear,
+  isActive,
   allMode = false,
   allModeLabel,
   onSelectAllMode,
@@ -85,6 +91,8 @@ export function MultiSelectPopover({
     triggerSummary = label;
   }
 
+  const highlighted = isActive ?? (selected.length > 0 || allMode);
+
   return (
     <Popover
       open={open}
@@ -100,7 +108,7 @@ export function MultiSelectPopover({
           size="sm"
           className={cn(
             "h-9 shrink-0 gap-1.5 text-xs font-normal",
-            (selected.length > 0 || allMode) && "border-primary/40 bg-primary/5 font-medium",
+            highlighted && "border-primary/40 bg-primary/5 font-medium",
             className,
           )}
         >
@@ -187,9 +195,10 @@ export function MultiSelectPopover({
               variant="ghost"
               size="xs"
               className="h-6 text-[11px]"
-              disabled={selected.length === 0 && !allMode}
+              disabled={onClear ? !highlighted : selected.length === 0 && !allMode}
               onClick={() => {
-                onChange([]);
+                if (onClear) onClear();
+                else onChange([]);
                 setOpen(false);
               }}
             >

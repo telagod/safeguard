@@ -15,6 +15,8 @@ import {
   ShieldAlertIcon,
 } from "lucide-react";
 
+import { toast } from "sonner";
+
 import { StatusBadge } from "@/components/status-badge";
 import {
   CommandDialog,
@@ -34,7 +36,7 @@ import { commandNavItems, SETTINGS_TAB_LABELS } from "@/navigation/sidebar-items
 
 interface WorkspaceContextValue {
   openPalette: () => void;
-  instructBot: (text: string, botRef?: string) => Promise<void>;
+  instructBot: (text: string, botRef?: string) => Promise<boolean>;
   instructing: boolean;
 }
 
@@ -63,9 +65,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
 
   const instructBot = React.useCallback(
-    async (text: string, botRef?: string) => {
+    async (text: string, botRef?: string): Promise<boolean> => {
       const clean = text.trim();
-      if (!clean || instructing) return;
+      if (!clean || instructing) return false;
       setInstructing(true);
       try {
         let target = botRef;
@@ -75,12 +77,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
         const detail = await api.botDetail(target).catch(() => null);
         const chatId = detail?.bot.home_chat_id || "";
-        const res = await api.sendBotMessage(target, clean, chatId || undefined);
-        router.push(
-          `/chat?bot=${encodeURIComponent(target)}${res.chat_id ? `&id=${encodeURIComponent(res.chat_id)}` : ""}`,
-        );
-      } catch {
-        router.push("/chat");
+        await api.sendBotMessage(target, clean, chatId || undefined);
+        router.push(`/chat?bot=${encodeURIComponent(target)}`);
+        return true;
+      } catch (err) {
+        toast.error((err as Error).message || t("Failed to send instruction to Bot"));
+        return false;
       } finally {
         setInstructing(false);
       }

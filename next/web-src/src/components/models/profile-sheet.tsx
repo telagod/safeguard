@@ -168,7 +168,7 @@ function validateForm(form: ProfileFormState): string | null {
   if (!form.model.trim()) return t("Model name is required");
 
   const baseUrl = form.base_url.trim();
-  if ((form.format === "anthropic" || form.format === "bedrock-gateway") && !baseUrl) {
+  if (form.format === "bedrock-gateway" && !baseUrl) {
     return t("Base URL is required for {format}", { format: form.format });
   }
   if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
@@ -262,8 +262,7 @@ export function ProfileSheet({
     setFormError("");
   }
 
-  const supportsMaxTokensField =
-    form.format === "openai" || form.format === "openai-responses" || form.format === "bedrock-gateway";
+  const supportsMaxTokensField = form.format === "openai";
   const isCompatFormat = form.format === "openai-responses" || form.format === "bedrock-gateway";
   const routeChanged =
     isEditing &&
@@ -417,8 +416,10 @@ export function ProfileSheet({
   else if (form.format === "anthropic") baseUrlPlaceholder = "https://api.anthropic.com";
 
   let baseUrlHelp = t("Optional for official OpenAI; set a custom base URL for compatible gateways.");
-  if (form.format === "anthropic" || form.format === "bedrock-gateway") {
+  if (form.format === "bedrock-gateway") {
     baseUrlHelp = t("Required. Must start with http:// or https://.");
+  } else if (form.format === "anthropic") {
+    baseUrlHelp = t("Leave empty to default to https://api.anthropic.com.");
   } else if (form.format === "ollama") {
     baseUrlHelp = t("Leave empty to default to http://127.0.0.1:11434/v1.");
   }
@@ -642,9 +643,7 @@ export function ProfileSheet({
                     </SelectContent>
                   </Select>
                   {!supportsMaxTokensField && (
-                    <p className="text-muted-foreground text-xs">
-                      {t("Only applicable to OpenAI-compatible formats.")}
-                    </p>
+                    <p className="text-muted-foreground text-xs">{t("Only effective for OpenAI-compatible format.")}</p>
                   )}
                 </div>
                 <div className="grid gap-1.5">

@@ -32,9 +32,18 @@ interface CredentialRowProps {
   onToggle: () => void;
   onProbe: (cred: CredentialItem) => void;
   onDelete: (cred: CredentialItem) => void;
+  onSelectProvider?: (provider: string) => void;
 }
 
-export function CredentialRow({ cred, expanded, probing, onToggle, onProbe, onDelete }: CredentialRowProps) {
+export function CredentialRow({
+  cred,
+  expanded,
+  probing,
+  onToggle,
+  onProbe,
+  onDelete,
+  onSelectProvider,
+}: CredentialRowProps) {
   const [jsonView, setJsonView] = React.useState<"formatted" | "raw">("formatted");
   const badge = credBadge(cred);
   const provider = cleanProviderLabel(cred.provider);
@@ -69,11 +78,33 @@ export function CredentialRow({ cred, expanded, probing, onToggle, onProbe, onDe
                 <span className="text-muted-foreground font-mono text-[11px] tabular-nums">{badge.httpSuffix}</span>
               )}
             </span>
-            {provider && (
-              <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[11px]">
-                {provider}
-              </Badge>
-            )}
+            {provider &&
+              (onSelectProvider ? (
+                <Badge
+                  variant="secondary"
+                  role="button"
+                  tabIndex={0}
+                  title={t("Filter by provider {provider}", { provider })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectProvider(cred.provider);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onSelectProvider(cred.provider);
+                    }
+                  }}
+                  className="hover:bg-primary/15 hover:text-primary h-5 cursor-pointer px-1.5 font-mono text-[11px] transition-colors"
+                >
+                  {provider}
+                </Badge>
+              ) : (
+                <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[11px]">
+                  {provider}
+                </Badge>
+              ))}
             {typeLabel && (
               <Badge variant="outline" className="text-muted-foreground hidden h-5 px-1.5 text-[11px] sm:inline-flex">
                 {typeLabel}

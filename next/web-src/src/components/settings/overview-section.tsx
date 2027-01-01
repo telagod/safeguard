@@ -185,16 +185,19 @@ export function OverviewSection({
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t("Max concurrent runs")}</span>
               <span className="font-mono text-xs">
-                {settings.autoscale.max_concurrent_runs} (cap {settings.autoscale.max_concurrent_cap})
+                {settings.autoscale.max_concurrent_runs > 0
+                  ? `${settings.autoscale.max_concurrent_runs} (cap ${settings.autoscale.max_concurrent_cap})`
+                  : `${t("Unlimited")} (cap ${settings.autoscale.max_concurrent_cap})`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">{t("Default run budget")}</span>
               <span className="font-mono text-xs">
-                {t("{rounds} rounds · {mins}m", {
-                  rounds: settings.defaults.max_rounds,
-                  mins: Math.round(settings.defaults.max_duration_sec / 60),
-                })}
+                {settings.defaults.max_rounds > 0 ? t("{count} rounds", { count: settings.defaults.max_rounds }) : "∞"}
+                {" · "}
+                {settings.defaults.max_duration_sec > 0
+                  ? `${Math.round(settings.defaults.max_duration_sec / 60)}m`
+                  : "∞"}
               </span>
             </div>
           </CardContent>

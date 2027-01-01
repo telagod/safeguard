@@ -11,8 +11,8 @@ value: soft-pop
   --popover-foreground: oklch(0 0 0);
   --primary: oklch(0.5106 0.2301 276.9656);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.7038 0.123 182.5025);
-  --secondary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.93 0.05 182.5);
+  --secondary-foreground: oklch(0.24 0.05 182.5);
   --muted: oklch(0.9551 0 0);
   --muted-foreground: oklch(0.3211 0 0);
   --accent: oklch(0.7686 0.1647 70.0804);

@@ -102,7 +102,7 @@ export function verdictLabel(v: string): string {
 export function dispositionLabel(d: string): string {
   switch (d || "open") {
     case "open":
-      return t("Open");
+      return t("Open (disposition)");
     case "confirmed":
       return t("Confirmed");
     case "reported":

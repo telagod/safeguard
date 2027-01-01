@@ -24,7 +24,34 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseListInput } from "@/lib/time";
-import type { EgressRule, LLMProfile, Run } from "@/lib/types";
+import type { EgressRule, EgressRuleKind, LLMProfile, Run } from "@/lib/types";
+
+export const CANONICAL_EGRESS_RULE_KINDS: { value: EgressRuleKind; label: () => string }[] = [
+  { value: "domain_suffix", label: () => t("Domain suffix (domain_suffix)") },
+  { value: "exact_domain", label: () => t("Exact domain (exact_domain)") },
+  { value: "fuzzy_domain", label: () => t("Fuzzy domain (fuzzy_domain)") },
+  { value: "cidr", label: () => t("CIDR (cidr)") },
+  { value: "exact_ip", label: () => t("Exact IP (exact_ip)") },
+  { value: "fuzzy_ip", label: () => t("Fuzzy IP (fuzzy_ip)") },
+];
+
+export function normalizeEgressRuleKind(kind?: string): EgressRuleKind {
+  switch (kind) {
+    case "domain":
+    case "domain_suffix":
+      return "domain_suffix";
+    case "ip":
+    case "exact_ip":
+      return "exact_ip";
+    case "exact_domain":
+    case "fuzzy_domain":
+    case "cidr":
+    case "fuzzy_ip":
+      return kind;
+    default:
+      return "domain_suffix";
+  }
+}
 
 export function ExtendRunDialog({
   run,
@@ -44,9 +71,11 @@ export function ExtendRunDialog({
     if (open) setSeconds("1800");
   }, [open]);
 
+  const unlimited = Boolean(run && run.max_duration_sec <= 0);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!run) return;
+    if (!run || unlimited) return;
     const sec = Math.trunc(Number(seconds));
     if (!Number.isFinite(sec) || sec <= 0) {
       toast.error(t("Enter a positive number of seconds"));
@@ -75,44 +104,50 @@ export function ExtendRunDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
-          <form id="extend-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
-          <div className="grid gap-1.5">
-            <Label htmlFor="extend-seconds">{t("Additional seconds")}</Label>
-            <Input
-              id="extend-seconds"
-              type="number"
-              min={60}
-              step={60}
-              value={seconds}
-              disabled={saving}
-              onChange={(e) => setSeconds(e.target.value)}
-            />
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              { label: "+15m", value: 900 },
-              { label: "+30m", value: 1800 },
-              { label: "+1h", value: 3600 },
-            ].map((preset) => (
-              <Button
-                key={preset.value}
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={saving}
-                onClick={() => setSeconds(String(preset.value))}
-              >
-                {preset.label}
-              </Button>
-            ))}
-          </div>
-          </form>
+          {unlimited ? (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              {t("This run has no duration cap (unlimited); extending is not needed.")}
+            </p>
+          ) : (
+            <form id="extend-run-form" onSubmit={(e) => void handleSubmit(e)} className="grid gap-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="extend-seconds">{t("Additional seconds")}</Label>
+                <Input
+                  id="extend-seconds"
+                  type="number"
+                  min={60}
+                  step={60}
+                  value={seconds}
+                  disabled={saving}
+                  onChange={(e) => setSeconds(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: "+15m", value: 900 },
+                  { label: "+30m", value: 1800 },
+                  { label: "+1h", value: 3600 },
+                ].map((preset) => (
+                  <Button
+                    key={preset.value}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() => setSeconds(String(preset.value))}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
+            </form>
+          )}
         </DialogBody>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             {t("Cancel")}
           </Button>
-          <Button type="submit" form="extend-run-form" disabled={saving}>
+          <Button type="submit" form="extend-run-form" disabled={saving || unlimited}>
             {saving && <Loader2Icon className="animate-spin" />}
             {t("Extend")}
           </Button>
@@ -235,11 +270,13 @@ interface KeyedRule {
 
 export function DenyRulesDialog({
   run,
+  userDenyRules,
   open,
   onOpenChange,
   onUpdated,
 }: {
   run: Run | null;
+  userDenyRules?: EgressRule[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onUpdated?: (run: Run) => void;
@@ -250,16 +287,17 @@ export function DenyRulesDialog({
 
   React.useEffect(() => {
     if (!open || !run) return;
+    const sourceRules = userDenyRules ?? run.deny_rules ?? [];
     setRows(
-      (run.deny_rules ?? []).map((rule) => ({
+      sourceRules.map((rule) => ({
         key: `rule-${nextKey.current++}`,
-        rule: { ...rule },
+        rule: { kind: normalizeEgressRuleKind(rule.kind), pattern: rule.pattern },
       })),
     );
-  }, [open, run]);
+  }, [open, run, userDenyRules]);
 
   function addRow() {
-    setRows((prev) => [...prev, { key: `rule-${nextKey.current++}`, rule: { kind: "domain", pattern: "" } }]);
+    setRows((prev) => [...prev, { key: `rule-${nextKey.current++}`, rule: { kind: "domain_suffix", pattern: "" } }]);
   }
 
   function updateRow(idx: number, patch: Partial<EgressRule>) {
@@ -313,9 +351,9 @@ export function DenyRulesDialog({
           ) : (
             <div className="grid max-h-64 gap-2 overflow-y-auto">
               {rows.map((row, idx) => (
-                <div key={row.key} className="grid grid-cols-[minmax(88px,104px)_minmax(0,1fr)_auto] items-center gap-2">
+                <div key={row.key} className="grid grid-cols-[minmax(130px,175px)_minmax(0,1fr)_auto] items-center gap-2">
                   <Select
-                    value={row.rule.kind}
+                    value={normalizeEgressRuleKind(row.rule.kind)}
                     disabled={saving}
                     onValueChange={(v) => updateRow(idx, { kind: v as EgressRule["kind"] })}
                   >
@@ -323,9 +361,11 @@ export function DenyRulesDialog({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="domain">domain</SelectItem>
-                      <SelectItem value="cidr">cidr</SelectItem>
-                      <SelectItem value="ip">ip</SelectItem>
+                      {CANONICAL_EGRESS_RULE_KINDS.map((k) => (
+                        <SelectItem key={k.value} value={k.value} className="text-xs">
+                          {k.label()}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                   <Input

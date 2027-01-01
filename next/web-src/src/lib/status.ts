@@ -152,3 +152,42 @@ export function httpStatusTone(code: number): string {
   if (code >= 200) return "text-emerald-500";
   return "text-muted-foreground";
 }
+
+const GRACEFUL_STOP_REASONS = new Set([
+  "cancelled",
+  "stopped",
+  "timeout",
+  "max_rounds",
+  "stagnation",
+  "sandbox_stalled",
+]);
+
+export function stopReasonLabel(reason?: string): string {
+  const r = (reason ?? "").trim();
+  if (!r) return "";
+  switch (r) {
+    case "completed":
+      return t("Completed normally");
+    case "cancelled":
+    case "stopped":
+      return t("Stopped manually");
+    case "timeout":
+      return t("Duration limit reached");
+    case "max_rounds":
+      return t("Round limit reached");
+    case "stagnation":
+      return t("Watchdog graceful exit: no new progress");
+    case "sandbox_stalled":
+      return t("Watchdog graceful exit: sandbox stalled / backend unavailable");
+    default:
+      return r;
+  }
+}
+
+export function isGracefulStop(status: string, stopReason?: string): boolean {
+  if (status !== "stopped") return false;
+  const r = (stopReason ?? "").trim();
+  if (!r) return true;
+  if (r.startsWith("error:") || r.startsWith("backend_init_error:")) return false;
+  return GRACEFUL_STOP_REASONS.has(r);
+}

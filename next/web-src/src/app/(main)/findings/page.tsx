@@ -7,11 +7,8 @@ import { usePathname } from "next/navigation";
 
 import {
   CheckSquareIcon,
-  ClockIcon,
-  Code2Icon,
   DownloadIcon,
   FilterIcon,
-  KeyRoundIcon,
   Loader2Icon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -19,7 +16,6 @@ import {
   Settings2Icon,
   ShieldAlertIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -178,6 +174,8 @@ export default function FindingsPage() {
 
     const page = parsePositiveInt(sp.get("page"), 1);
     const pageSize = parsePageSize(sp.get("pageSize"));
+    const focusRaw = sp.get("focus")?.trim() ?? "";
+    const focusId = focusRaw ? Number.parseInt(focusRaw, 10) : 0;
 
     return {
       scope,
@@ -196,6 +194,7 @@ export default function FindingsPage() {
       days,
       page,
       pageSize,
+      focusId: Number.isFinite(focusId) && focusId > 0 ? focusId : 0,
     };
   }, [search]);
 
@@ -241,16 +240,16 @@ export default function FindingsPage() {
     return () => clearTimeout(tmr);
   }, [targetInput, parsed.target, setParams]);
 
-  // Auto-open "More filters" if URL already carries an advanced filter on initial load.
+  // Auto-open "More filters" if URL already carries any advanced filter on initial load.
   React.useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
-    const d = sp.get("days")?.trim() ?? "";
     if (
       sp.get("disposition")?.trim() ||
       sp.get("target")?.trim() ||
-      (d !== "" && d !== "7") ||
-      sp.get("has_poc") === "false" ||
-      sp.get("has_secret") === "false"
+      sp.get("days")?.trim() ||
+      sp.get("has_poc")?.trim() ||
+      sp.get("has_secret")?.trim() ||
+      sp.get("manual") === "true"
     ) {
       setMoreOpen(true);
     }
@@ -621,10 +620,14 @@ export default function FindingsPage() {
     (parsed.manual ? 1 : 0);
 
   const scopeCounts: Record<LootScope, number | undefined> = {
-    vuln: facets?.vuln_total,
-    credential: facets?.credential_total,
-    all: facets ? (facets.vuln_total ?? 0) + (facets.credential_total ?? 0) : undefined,
+    vuln: typeof facets?.vuln_total === "number" ? facets.vuln_total : undefined,
+    credential: typeof facets?.credential_total === "number" ? facets.credential_total : undefined,
+    all:
+      typeof facets?.vuln_total === "number" && typeof facets?.credential_total === "number"
+        ? facets.vuln_total + facets.credential_total
+        : undefined,
   };
+  const verdictIsNonDefault = parsed.verdictAll || parsed.verdicts.join(",") !== DEFAULT_VERDICT;
 
   return (
     <div className="grid gap-4">
@@ -635,31 +638,35 @@ export default function FindingsPage() {
         )}
         actions={
           <>
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline" size="sm" className="h-8 px-2.5 text-xs sm:h-9 sm:px-3">
               <Link href="/settings?tab=severity">
-                <Settings2Icon />
-                {t("Rating & category policy")}
+                <Settings2Icon className="size-3.5" />
+                <span className="hidden sm:inline">{t("Rating & category policy")}</span>
+                <span className="sm:hidden">{t("Policy")}</span>
               </Link>
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
+              className="h-8 px-2.5 text-xs sm:h-9 sm:px-3"
               onClick={() => void handleExportMarkdown()}
               disabled={exporting || total === 0}
             >
-              {exporting ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
-              {t("Export Markdown")}
+              {exporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+              <span className="hidden sm:inline">{t("Export Markdown")}</span>
+              <span className="sm:hidden">{t("Export")}</span>
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
+              className="h-8 px-2.5 text-xs sm:h-9 sm:px-3"
               onClick={() => void lootSnap.refresh(true)}
               disabled={lootSnap.refreshing}
             >
-              <RefreshCwIcon className={cn(lootSnap.refreshing && "animate-spin")} />
-              {t("Refresh")}
+              <RefreshCwIcon className={cn("size-3.5", lootSnap.refreshing && "animate-spin")} />
+              <span className="hidden sm:inline">{t("Refresh")}</span>
             </Button>
           </>
         }
@@ -695,11 +702,26 @@ export default function FindingsPage() {
             );
           })}
         </div>
-        <span className="text-muted-foreground text-xs tabular-nums">{t("{total} matching", { total })}</span>
+        <div className="flex items-center gap-3">
+          {items.length > 0 && selectedIds.size === 0 && (
+            <label className="text-muted-foreground hover:text-foreground inline-flex cursor-pointer items-center gap-1.5 text-xs">
+              <Checkbox
+                id="findings-select-page-inline"
+                checked={selectAllChecked}
+                onCheckedChange={handleToggleSelectAll}
+                aria-label={t("Select all on this page")}
+              />
+              <span>{t("Select page")}</span>
+            </label>
+          )}
+          <span className="text-muted-foreground text-xs tabular-nums">
+            {lootSnap.value ? t("{total} matching", { total }) : "—"}
+          </span>
+        </div>
       </div>
 
-      {/* Multi-select severity cards */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      {/* Multi-select severity cards (compact horizontal strip on mobile) */}
+      <div className="flex min-w-0 gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] sm:grid sm:grid-cols-3 sm:gap-2.5 sm:overflow-visible sm:pb-0 lg:grid-cols-5 [&::-webkit-scrollbar]:hidden">
         {SEVERITIES.map((sev) => {
           const active = parsed.severities.includes(sev);
           const cnt = severityCounts?.[sev];
@@ -710,15 +732,15 @@ export default function FindingsPage() {
               aria-pressed={active}
               onClick={() => toggleSeverity(sev)}
               className={cn(
-                "flex items-center justify-between rounded-lg border px-3 py-2.5 text-left transition-all",
+                "flex min-w-[104px] shrink-0 items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition-all sm:min-w-0 sm:px-3 sm:py-2.5",
                 active
                   ? "border-primary bg-primary/5 ring-primary/30 ring-1"
                   : "hover:border-muted-foreground/30 hover:bg-muted/30",
               )}
             >
               <div className="min-w-0">
-                <p className="text-muted-foreground truncate text-xs">{severityLabel(sev, policy)}</p>
-                <p className="mt-0.5 text-xl font-semibold tabular-nums sm:text-2xl">{cnt !== undefined ? cnt : "—"}</p>
+                <p className="text-muted-foreground truncate text-[11px] sm:text-xs">{severityLabel(sev, policy)}</p>
+                <p className="mt-0.5 text-lg font-semibold tabular-nums sm:text-2xl">{cnt !== undefined ? cnt : "—"}</p>
               </div>
               <Badge variant="outline" className={cn("shrink-0 text-[10px]", severityBadgeClass[sev])}>
                 {sev.slice(0, 3).toUpperCase()}
@@ -763,11 +785,11 @@ export default function FindingsPage() {
                 selected={parsed.verdicts}
                 allMode={parsed.verdictAll}
                 allModeLabel={t("All verdicts")}
+                isActive={verdictIsNonDefault}
                 onSelectAllMode={() => setParams({ verdict: "all" })}
+                onClear={() => setParams({ verdict: null })}
                 onChange={(next) => {
-                  if (next.length === 0) {
-                    setParams({ verdict: "all" });
-                  } else if (next.length === 1 && next[0] === DEFAULT_VERDICT) {
+                  if (next.length === 0 || (next.length === 1 && next[0] === DEFAULT_VERDICT)) {
                     setParams({ verdict: null });
                   } else {
                     setParams({ verdict: formatCsv(next) });
@@ -811,63 +833,6 @@ export default function FindingsPage() {
             </>
           }
         />
-
-        {/* Quick toggle pills */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant={parsed.hasPoc === "true" ? "secondary" : "outline"}
-            size="xs"
-            className={cn(
-              "h-7 gap-1 rounded-full px-2.5 text-[11px]",
-              parsed.hasPoc === "true" &&
-                "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-            )}
-            onClick={() => setParams({ has_poc: parsed.hasPoc === "true" ? null : "true" })}
-          >
-            <Code2Icon className="size-3" />
-            {t("Has PoC")}
-          </Button>
-          <Button
-            type="button"
-            variant={parsed.hasSecret === "true" ? "secondary" : "outline"}
-            size="xs"
-            className={cn(
-              "h-7 gap-1 rounded-full px-2.5 text-[11px]",
-              parsed.hasSecret === "true" && "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-            )}
-            onClick={() => setParams({ has_secret: parsed.hasSecret === "true" ? null : "true" })}
-          >
-            <KeyRoundIcon className="size-3" />
-            {t("Has plaintext secret")}
-          </Button>
-          <Button
-            type="button"
-            variant={parsed.manual ? "secondary" : "outline"}
-            size="xs"
-            className={cn(
-              "h-7 gap-1 rounded-full px-2.5 text-[11px]",
-              parsed.manual && "border-primary/40 bg-primary/10 text-primary",
-            )}
-            onClick={() => setParams({ manual: parsed.manual ? null : "true" })}
-          >
-            <SparklesIcon className="size-3" />
-            {t("Manual rating")}
-          </Button>
-          <Button
-            type="button"
-            variant={parsed.days === "7" ? "secondary" : "outline"}
-            size="xs"
-            className={cn(
-              "h-7 gap-1 rounded-full px-2.5 text-[11px]",
-              parsed.days === "7" && "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-            )}
-            onClick={() => setParams({ days: parsed.days === "7" ? null : "7" })}
-          >
-            <ClockIcon className="size-3" />
-            {t("Last 7 days")}
-          </Button>
-        </div>
 
         {/* Collapsible advanced filter panel */}
         <CollapsibleContent>
@@ -1008,16 +973,9 @@ export default function FindingsPage() {
         </div>
       )}
 
-      {/* Batch selection / sticky triage bar */}
-      {items.length > 0 && (
-        <div
-          className={cn(
-            "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors",
-            selectedIds.size > 0
-              ? "border-primary/40 bg-background/95 sticky top-2 z-20 shadow-sm backdrop-blur"
-              : "bg-muted/20",
-          )}
-        >
+      {/* Sticky batch triage bar — only visible when at least one item is selected */}
+      {selectedIds.size > 0 && (
+        <div className="border-primary/40 bg-background/95 sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs shadow-sm backdrop-blur">
           <div className="flex items-center gap-2.5">
             <Checkbox
               id="findings-select-page"
@@ -1025,51 +983,43 @@ export default function FindingsPage() {
               onCheckedChange={handleToggleSelectAll}
               aria-label={t("Select all on this page")}
             />
-            <Label htmlFor="findings-select-page" className="cursor-pointer font-normal">
-              {selectedIds.size > 0 ? (
-                <span className="font-medium tabular-nums">{t("{count} selected", { count: selectedIds.size })}</span>
-              ) : (
-                <span className="text-muted-foreground">
-                  {t("Select all on page ({count})", { count: items.length })}
-                </span>
-              )}
+            <Label htmlFor="findings-select-page" className="cursor-pointer font-medium tabular-nums">
+              {t("{count} selected", { count: selectedIds.size })}
             </Label>
           </div>
 
-          {selectedIds.size > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-muted-foreground">{t("Set disposition to")}</span>
-              <Select
-                value={batchDisp}
-                onValueChange={(v) => setBatchDisp(v as LootDisposition)}
-                disabled={batchSaving}
-              >
-                <SelectTrigger className="h-7 w-32 text-xs" aria-label={t("Disposition")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {DISPOSITIONS.map((d) => (
-                    <SelectItem key={d} value={d} className="text-xs">
-                      {dispositionLabel(d)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Button type="button" size="xs" onClick={() => void handleBatchApply()} disabled={batchSaving}>
-                {batchSaving ? <Loader2Icon className="animate-spin" /> : <CheckSquareIcon />}
-                {t("Apply")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => setSelectedIds(new Set())}
-                disabled={batchSaving}
-              >
-                {t("Clear")}
-              </Button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground">{t("Set disposition to")}</span>
+            <Select
+              value={batchDisp}
+              onValueChange={(v) => setBatchDisp(v as LootDisposition)}
+              disabled={batchSaving}
+            >
+              <SelectTrigger className="h-7 w-32 text-xs" aria-label={t("Disposition")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DISPOSITIONS.map((d) => (
+                  <SelectItem key={d} value={d} className="text-xs">
+                    {dispositionLabel(d)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button type="button" size="xs" onClick={() => void handleBatchApply()} disabled={batchSaving}>
+              {batchSaving ? <Loader2Icon className="animate-spin" /> : <CheckSquareIcon />}
+              {t("Apply")}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setSelectedIds(new Set())}
+              disabled={batchSaving}
+            >
+              {t("Clear")}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -1108,6 +1058,7 @@ export default function FindingsPage() {
               policy={policy}
               categoryOptions={categoryOptions}
               selected={selectedIds.has(item.id)}
+              focused={parsed.focusId === item.id}
               detail={detailCache[item.id]}
               detailLoading={Boolean(detailLoading[item.id])}
               detailError={detailErrors[item.id]}

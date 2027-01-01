@@ -77,8 +77,8 @@ export const sidebarItems: NavItem[] = navGroups.flatMap((g) => g.items);
 export const mobilePrimaryItems: NavItem[] = [
   workspaceGroup.items[0],
   workspaceGroup.items[1],
-  workspaceGroup.items[3],
   workspaceGroup.items[2],
+  workspaceGroup.items[6],
 ];
 
 export const commandNavItems: (NavItem & { group: string })[] = navGroups.flatMap((g) =>

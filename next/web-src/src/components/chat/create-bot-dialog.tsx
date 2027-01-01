@@ -21,7 +21,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -60,9 +59,7 @@ export function CreateBotDialog({
   const [title, setTitle] = React.useState("");
   const [soul, setSoul] = React.useState("");
   const [modelProfileId, setModelProfileId] = React.useState("0");
-  const [autonomy, setAutonomy] = React.useState("bounded");
-  const [maxConcurrentRuns, setMaxConcurrentRuns] = React.useState("2");
-  const [publicApproval, setPublicApproval] = React.useState(true);
+  const [maxConcurrentRuns, setMaxConcurrentRuns] = React.useState("0");
   const [soulOpen, setSoulOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -75,9 +72,7 @@ export function CreateBotDialog({
       setTitle(tpl.title);
       setName(suggestHandle(tpl.role_template, existingNames));
       setSoul(tpl.soul);
-      setAutonomy(tpl.autonomy || "bounded");
       setMaxConcurrentRuns(String(tpl.max_concurrent_runs));
-      setPublicApproval(tpl.public_launch_requires_approval);
       setError("");
     },
     [existingNames],
@@ -130,9 +125,8 @@ export function CreateBotDialog({
         role_template: roleTemplate,
         soul: soul.trim() || undefined,
         model_profile_id: Number(modelProfileId) || 0,
-        autonomy,
+        autonomy: "bounded",
         max_concurrent_runs: Math.max(0, Math.trunc(Number(maxConcurrentRuns) || 0)),
-        public_launch_requires_approval: publicApproval,
       });
       toast.success(t("Created Bot {title} (@{name})", { title: created.title, name: created.name }));
       onOpenChange(false);
@@ -252,28 +246,12 @@ export function CreateBotDialog({
             </div>
 
             <div className="grid gap-1.5">
-              <Label htmlFor="create-bot-autonomy">{t("Autonomy mode")}</Label>
-              <Select value={autonomy} disabled={submitting} onValueChange={setAutonomy}>
-                <SelectTrigger id="create-bot-autonomy" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bounded">{t("Bounded (auto within quotas)")}</SelectItem>
-                  <SelectItem value="supervised">{t("Supervised (approve every run)")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          {/* Quotas */}
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="grid gap-1.5">
               <Label htmlFor="create-bot-conc">{t("Max concurrent runs")}</Label>
               <Input
                 id="create-bot-conc"
                 type="number"
                 min={0}
-                max={32}
+                max={256}
                 value={maxConcurrentRuns}
                 disabled={submitting}
                 onChange={(e) => setMaxConcurrentRuns(e.target.value)}
@@ -282,22 +260,14 @@ export function CreateBotDialog({
             </div>
           </div>
 
-          {/* Public egress approval switch */}
-          <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-            <div className="grid gap-0.5">
-              <Label htmlFor="create-bot-public-approval" className="cursor-pointer text-xs font-medium">
-                {t("Require approval for public egress runs")}
-              </Label>
-              <p className="text-muted-foreground text-[11px]">
-                {t("Always create an approval card before launching a run with public egress enabled.")}
-              </p>
-            </div>
-            <Switch
-              id="create-bot-public-approval"
-              checked={publicApproval}
-              disabled={submitting}
-              onCheckedChange={setPublicApproval}
-            />
+          {/* Full auto policy note */}
+          <div className="bg-muted/30 rounded-lg border px-3 py-2.5 text-xs">
+            <p className="font-medium">{t("Full auto (bounded)")}</p>
+            <p className="text-muted-foreground mt-0.5 text-[11px]">
+              {t(
+                "Platform enforces full auto with no approval cards; only non-disableable compliance blocklist and sandbox isolation remain.",
+              )}
+            </p>
           </div>
 
           {/* Collapsible soul preview/editor */}

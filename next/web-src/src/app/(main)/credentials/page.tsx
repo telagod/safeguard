@@ -56,6 +56,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useSnapshot } from "@/hooks/use-snapshot";
@@ -74,6 +75,7 @@ interface GlobalCredMeta {
   classCounts: Record<string, number>;
   groupCounts?: CredentialGroupCounts;
   categoryCounts: Record<string, number>;
+  providerCounts: Record<string, number>;
 }
 
 function sameNumberMap(a?: Record<string, number>, b?: Record<string, number>): boolean {
@@ -101,8 +103,9 @@ export default function CredentialsPage() {
     pending: true,
     dead: false,
   });
-  const [flatGroup, setFlatGroup] = React.useState<"all" | CredentialGroup>("all");
+  const [activeGroup, setActiveGroup] = React.useState<"all" | CredentialGroup>("all");
   const [category, setCategory] = React.useState<string>("all");
+  const [provider, setProvider] = React.useState<string>("all");
   const [httpStatus, setHttpStatus] = React.useState<number | null>(null);
   const [statusClass, setStatusClass] = React.useState<string>("all");
   const [showClassBar, setShowClassBar] = React.useState(false);
@@ -115,6 +118,7 @@ export default function CredentialsPage() {
   const [globalMeta, setGlobalMeta] = React.useState<GlobalCredMeta>({
     classCounts: {},
     categoryCounts: {},
+    providerCounts: {},
   });
   const [refreshingAll, setRefreshingAll] = React.useState(false);
 
@@ -174,11 +178,13 @@ export default function CredentialsPage() {
       const nextClassCounts = res.class_counts ?? prev.classCounts;
       const nextGroupCounts = res.group_counts ?? prev.groupCounts;
       const nextCategoryCounts = res.category_counts ?? prev.categoryCounts;
+      const nextProviderCounts = res.provider_counts ?? prev.providerCounts;
       if (
         sameNumberMap(prev.counts, nextCounts) &&
         sameNumberMap(prev.classCounts, nextClassCounts) &&
         sameGroupCounts(prev.groupCounts, nextGroupCounts) &&
-        sameNumberMap(prev.categoryCounts, nextCategoryCounts)
+        sameNumberMap(prev.categoryCounts, nextCategoryCounts) &&
+        sameNumberMap(prev.providerCounts, nextProviderCounts)
       ) {
         return prev;
       }
@@ -187,6 +193,7 @@ export default function CredentialsPage() {
         classCounts: nextClassCounts,
         groupCounts: nextGroupCounts,
         categoryCounts: nextCategoryCounts,
+        providerCounts: nextProviderCounts,
       };
     });
   }, []);
@@ -203,15 +210,16 @@ export default function CredentialsPage() {
   const flatOffset = flatPage * FLAT_PAGE_SIZE;
   const flatScope =
     viewMode === "flat"
-      ? `credentials:flat:${flatGroup}:${category}:${httpStatus ?? 0}:${statusClass}:${query}:${flatPage}:${FLAT_PAGE_SIZE}`
+      ? `credentials:flat:${activeGroup}:${category}:${provider}:${httpStatus ?? 0}:${statusClass}:${query}:${flatPage}:${FLAT_PAGE_SIZE}`
       : null;
   const flatSnap = useSnapshot(
     flatScope,
     (signal) =>
       api.credentials(
         {
-          group: flatGroup === "all" ? undefined : flatGroup,
+          group: activeGroup === "all" ? undefined : activeGroup,
           category,
+          provider,
           httpStatus: httpStatus ?? undefined,
           statusClass,
           q: query,
@@ -301,16 +309,30 @@ export default function CredentialsPage() {
     return groupCounts.available + groupCounts.pending + groupCounts.dead;
   }, [globalMeta, groupCounts]);
 
-  const hasActiveFilter = category !== "all" || httpStatus !== null || statusClass !== "all" || Boolean(query);
+  const hasActiveFilter =
+    category !== "all" ||
+    provider !== "all" ||
+    httpStatus !== null ||
+    statusClass !== "all" ||
+    activeGroup !== "all" ||
+    Boolean(query);
 
   const clearAllFilters = React.useCallback(() => {
     setCategory("all");
+    setProvider("all");
     setHttpStatus(null);
     setStatusClass("all");
-    setFlatGroup("all");
+    setActiveGroup("all");
     setSearchInput("");
     prevQueryRef.current = "";
     setQuery("");
+    setFlatPage(0);
+  }, []);
+
+  const handleSelectProvider = React.useCallback((nextProvider: string) => {
+    const clean = nextProvider.trim();
+    if (!clean) return;
+    setProvider((prev) => (prev === clean ? "all" : clean));
     setFlatPage(0);
   }, []);
 
@@ -339,11 +361,13 @@ export default function CredentialsPage() {
       setStatusClass("all");
       setHttpStatus(null);
       setFlatPage(0);
-      if (viewMode === "flat") {
-        setFlatGroup((prev) => (prev === key ? "all" : key));
-      } else {
-        setGroupOpen((prev) => ({ ...prev, [key]: true }));
-      }
+      setActiveGroup((prev) => {
+        const next = prev === key ? "all" : key;
+        if (next !== "all" && viewMode === "grouped") {
+          setGroupOpen((g) => (g[next] ? g : { ...g, [next]: true }));
+        }
+        return next;
+      });
     },
     [viewMode, clearAllFilters],
   );
@@ -462,6 +486,16 @@ export default function CredentialsPage() {
     return base;
   }, [globalMeta.categoryCounts.other]);
 
+  const providerOptions = React.useMemo(() => {
+    const entries = Object.entries(globalMeta.providerCounts).filter(([k]) => Boolean(k));
+    if (provider !== "all" && !entries.some(([k]) => k === provider)) {
+      entries.push([provider, 0]);
+    }
+    return entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [globalMeta.providerCounts, provider]);
+
+  const visibleGroups = activeGroup === "all" ? GROUP_ORDER : [activeGroup];
+
   // Flat view pagination metadata
   const flatData = flatSnap.value;
   const flatItems = flatData?.items ?? [];
@@ -500,23 +534,17 @@ export default function CredentialsPage() {
       />
 
       {/* Top 4 KPI cards */}
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
         {kpis.map((kpi) => {
-          let active = false;
-          if (viewMode === "flat") {
-            active = flatGroup === kpi.key;
-          } else if (kpi.key === "all") {
-            active = !hasActiveFilter;
-          } else {
-            active = groupOpen[kpi.key];
-          }
+          const active = activeGroup === kpi.key;
           return (
             <button
               key={kpi.key}
               type="button"
+              aria-pressed={active}
               onClick={() => handleKpiClick(kpi.key)}
               className={cn(
-                "flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-left transition-all",
+                "flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-all sm:px-3.5 sm:py-2.5",
                 active
                   ? "border-primary/50 bg-primary/5 ring-primary/20 ring-1"
                   : "hover:border-muted-foreground/30 hover:bg-muted/30",
@@ -524,7 +552,7 @@ export default function CredentialsPage() {
             >
               <div className="min-w-0">
                 <p className="text-muted-foreground truncate text-xs">{kpi.label}</p>
-                <p className={cn("mt-0.5 text-xl font-semibold tabular-nums", kpi.accent)}>{kpi.count}</p>
+                <p className={cn("mt-0.5 text-lg font-semibold tabular-nums sm:text-xl", kpi.accent)}>{kpi.count}</p>
               </div>
               {kpi.key === "all" && (
                 <ShieldCheckIcon className="size-4 shrink-0 text-emerald-600/70 dark:text-emerald-400/70" />
@@ -534,8 +562,8 @@ export default function CredentialsPage() {
         })}
       </div>
 
-      {/* Category tabs */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Category tabs (horizontally scrollable on mobile) */}
+      <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0 [&::-webkit-scrollbar]:hidden">
         {categoryTabs.map((tab) => {
           const active = category === tab.key;
           const count = tab.key === "all" ? totalCount : (globalMeta.categoryCounts[tab.key] ?? undefined);
@@ -548,7 +576,7 @@ export default function CredentialsPage() {
                 setFlatPage(0);
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
                 active
                   ? "border-primary bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
@@ -581,6 +609,29 @@ export default function CredentialsPage() {
             className="h-9 pl-8 text-xs"
           />
         </div>
+
+        {/* Provider dropdown */}
+        <Select
+          value={provider}
+          onValueChange={(v) => {
+            setProvider(v);
+            setFlatPage(0);
+          }}
+        >
+          <SelectTrigger className="h-9 w-full shrink-0 text-xs sm:w-44" aria-label={t("Provider")}>
+            <SelectValue placeholder={t("All providers")} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all" className="text-xs">
+              {t("All providers")}
+            </SelectItem>
+            {providerOptions.map(([prov, count]) => (
+              <SelectItem key={prov} value={prov} className="font-mono text-xs">
+                {prov} ({count})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         {/* HTTP status quick pills — scroll horizontally on narrow mobile */}
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-lg border p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -621,70 +672,83 @@ export default function CredentialsPage() {
           })}
         </div>
 
-        {/* Fine-grained status class toggle */}
-        <Button
-          type="button"
-          variant={showClassBar || statusClass !== "all" ? "secondary" : "outline"}
-          size="sm"
-          className="h-9 text-xs"
-          onClick={() => setShowClassBar((v) => !v)}
-        >
-          <FilterIcon className="size-3.5" />
-          {t("Status class")}
-          {statusClass !== "all" && STATUS_CLASS_META[statusClass] && (
-            <Badge
-              variant="outline"
-              className={cn("h-4 px-1.5 text-[10px]", classToneStyle(STATUS_CLASS_META[statusClass].tone))}
-            >
-              {t(STATUS_CLASS_META[statusClass].shortKey)}
-            </Badge>
-          )}
-        </Button>
-
-        {hasActiveFilter && (
-          <Button type="button" variant="ghost" size="sm" className="h-9 text-xs" onClick={clearAllFilters}>
-            <XIcon className="size-3.5" />
-            {t("Clear filters")}
+        {/* Fine-grained status class toggle + view controls row */}
+        <div className="flex flex-wrap items-center gap-1.5 md:ml-auto">
+          <Button
+            type="button"
+            variant={showClassBar || statusClass !== "all" ? "secondary" : "outline"}
+            size="sm"
+            className="h-9 text-xs"
+            onClick={() => setShowClassBar((v) => !v)}
+          >
+            <FilterIcon className="size-3.5" />
+            {t("Status class")}
+            {statusClass !== "all" && STATUS_CLASS_META[statusClass] && (
+              <Badge
+                variant="outline"
+                className={cn("h-4 px-1.5 text-[10px]", classToneStyle(STATUS_CLASS_META[statusClass].tone))}
+              >
+                {t(STATUS_CLASS_META[statusClass].shortKey)}
+              </Badge>
+            )}
           </Button>
-        )}
 
-        {/* Right: view mode toggle + expand/collapse all */}
-        <div className="flex items-center gap-1.5 sm:ml-auto">
-          <div className="flex items-center rounded-lg border p-0.5">
-            <button
-              type="button"
-              onClick={() => changeViewMode("grouped")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                viewMode === "grouped"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <LayoutGridIcon className="size-3.5" />
-              {t("Grouped view")}
-            </button>
-            <button
-              type="button"
-              onClick={() => changeViewMode("flat")}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
-                viewMode === "flat"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <ListIcon className="size-3.5" />
-              {t("Flat list")}
-            </button>
-          </div>
-
-          {viewMode === "grouped" && (
-            <Button type="button" variant="outline" size="sm" className="h-9 text-xs" onClick={handleToggleAllGroups}>
-              {allExpanded ? <ChevronsDownUpIcon className="size-3.5" /> : <ChevronsUpDownIcon className="size-3.5" />}
-              {allExpanded ? t("Collapse all") : t("Expand all")}
+          {hasActiveFilter && (
+            <Button type="button" variant="ghost" size="sm" className="h-9 text-xs" onClick={clearAllFilters}>
+              <XIcon className="size-3.5" />
+              {t("Clear filters")}
             </Button>
           )}
+
+          <div className="ml-auto flex items-center gap-1.5">
+            <div className="flex items-center rounded-lg border p-0.5">
+              <button
+                type="button"
+                title={t("Grouped view")}
+                aria-label={t("Grouped view")}
+                onClick={() => changeViewMode("grouped")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors sm:px-2.5",
+                  viewMode === "grouped"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <LayoutGridIcon className="size-3.5" />
+                <span className="hidden sm:inline">{t("Grouped view")}</span>
+              </button>
+              <button
+                type="button"
+                title={t("Flat list")}
+                aria-label={t("Flat list")}
+                onClick={() => changeViewMode("flat")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors sm:px-2.5",
+                  viewMode === "flat"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <ListIcon className="size-3.5" />
+                <span className="hidden sm:inline">{t("Flat list")}</span>
+              </button>
+            </div>
+
+            {viewMode === "grouped" && activeGroup === "all" && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                title={allExpanded ? t("Collapse all") : t("Expand all")}
+                aria-label={allExpanded ? t("Collapse all") : t("Expand all")}
+                className="h-9 px-2 text-xs sm:px-3"
+                onClick={handleToggleAllGroups}
+              >
+                {allExpanded ? <ChevronsDownUpIcon className="size-3.5" /> : <ChevronsUpDownIcon className="size-3.5" />}
+                <span className="hidden sm:inline">{allExpanded ? t("Collapse all") : t("Expand all")}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -730,13 +794,14 @@ export default function CredentialsPage() {
       {/* Content: Grouped View (default) */}
       {viewMode === "grouped" ? (
         <div className="grid gap-3">
-          {GROUP_ORDER.map((group) => (
+          {visibleGroups.map((group) => (
             <CredentialGroupSection
               key={group}
               group={group}
-              expanded={groupOpen[group]}
+              expanded={activeGroup === group ? true : groupOpen[group]}
               onToggleExpand={() => toggleGroup(group)}
               category={category}
+              provider={provider}
               httpStatus={httpStatus}
               statusClass={statusClass}
               query={query}
@@ -748,6 +813,7 @@ export default function CredentialsPage() {
               probingId={probingId}
               onProbe={(c) => void handleProbe(c)}
               onDelete={requestDelete}
+              onSelectProvider={handleSelectProvider}
               onMeta={handleMeta}
               registerRefresh={registerGroupRefresh}
             />
@@ -769,7 +835,7 @@ export default function CredentialsPage() {
               ))}
             </div>
           )}
-          {!(!flatData && flatSnap.refreshing) && flatItems.length === 0 && !hasActiveFilter && flatGroup === "all" && (
+          {!(!flatData && flatSnap.refreshing) && flatItems.length === 0 && !hasActiveFilter && activeGroup === "all" && (
             <Empty className="border py-14">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
@@ -786,7 +852,7 @@ export default function CredentialsPage() {
           )}
           {!(!flatData && flatSnap.refreshing) &&
             flatItems.length === 0 &&
-            (hasActiveFilter || flatGroup !== "all") && (
+            (hasActiveFilter || activeGroup !== "all") && (
               <Empty className="border py-12">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
@@ -809,6 +875,7 @@ export default function CredentialsPage() {
                     onToggle={() => toggleItem(cred.id)}
                     onProbe={(c) => void handleProbe(c)}
                     onDelete={(c) => requestDelete(c)}
+                    onSelectProvider={handleSelectProvider}
                   />
                 ))}
               </div>

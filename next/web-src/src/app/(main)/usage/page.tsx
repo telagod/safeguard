@@ -31,8 +31,7 @@ const DAY_OPTIONS = ["7", "30", "90"] as const;
 const USAGE_TABS = ["by-profile", "by-run", "recent"] as const;
 
 function resolveRunId(row: UsageSummary): string {
-  const extended = row as UsageSummary & { run_id?: string };
-  if (typeof extended.run_id === "string" && extended.run_id) return extended.run_id;
+  if (typeof row.run_id === "string" && row.run_id) return row.run_id;
   if (typeof row.profile_id === "string" && row.profile_id) return row.profile_id;
   if (row.profile_name) return row.profile_name;
   return "";
@@ -95,7 +94,7 @@ export default function UsagePage() {
   async function handleExportCsv() {
     setExporting(true);
     try {
-      await downloadAuthorizedFile(api.usageExportUrl(1000), `safeguard-usage-${days}d.csv`);
+      await downloadAuthorizedFile(api.usageExportUrl(1000, days), `safeguard-usage-${days}d.csv`);
       toast.success(t("Exported CSV"));
     } catch (err) {
       toast.error((err as Error).message);
@@ -450,7 +449,7 @@ export default function UsagePage() {
       )}
 
       {/* Daily trend bar chart */}
-      {data ? <DailyTrendChart rows={data.byDay} /> : <Skeleton className="h-64 rounded-xl" />}
+      {data ? <DailyTrendChart rows={data.byDay} days={days} /> : <Skeleton className="h-64 rounded-xl" />}
 
       {/* Breakdown Tabs */}
       <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">

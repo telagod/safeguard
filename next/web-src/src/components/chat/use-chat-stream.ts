@@ -393,7 +393,7 @@ export function useChatStream(
         const item = parsed.item as AgentItem;
         callbacksRef.current.onItemUpdated(item);
         if (item.status === "needs_you") {
-          toast.info(t("Approval needed: #{num} {title}", { num: item.number, title: item.title }));
+          toast.info(t("Item #{num} needs attention: {title}", { num: item.number, title: item.title }));
         }
         return;
       }

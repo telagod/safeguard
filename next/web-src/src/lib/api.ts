@@ -1,6 +1,7 @@
 // API client for safeguard-next. Every call goes through apiFetch (Bearer token,
-// 401 → /login). Secrets are never sent back by the server: profiles return
-// has_key/key_hint and settings return *_set/*_hint.
+// 401 → /login). Platform LLM channel secrets are never sent back (profiles return
+// has_key/key_hint and settings return *_set/*_hint); target credentials discovered
+// during runs are returned in full plaintext by /api/credentials.
 
 import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, isCurrentSession, publicFetch } from "@/lib/api-fetch";
@@ -214,6 +215,7 @@ export const api = {
   run: (id: string, signal?: AbortSignal) =>
     get<{
       run: Run;
+      user_deny_rules?: EgressRule[];
       brief?: BriefCardData;
       item_number?: number;
       item_title?: string;
@@ -259,6 +261,7 @@ export const api = {
         status_class: query.statusClass && query.statusClass !== "all" ? query.statusClass : undefined,
         group: query.group && query.group !== "all" ? query.group : undefined,
         category: query.category && query.category !== "all" ? query.category : undefined,
+        provider: query.provider && query.provider !== "all" ? query.provider : undefined,
         http_status: query.httpStatus && query.httpStatus > 0 ? query.httpStatus : undefined,
         q: query.q || undefined,
         limit: query.limit,
@@ -303,9 +306,28 @@ export const api = {
 
   // --- skills ---
   assets: (
-    params: { type?: string; q?: string; min_score?: number; limit?: number; offset?: number } = {},
+    params: {
+      type?: string;
+      q?: string;
+      triage_category?: string;
+      root_domain?: string;
+      min_score?: number;
+      triage_status?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
     signal?: AbortSignal,
   ) => get<{ items: AssetItem[]; total: number; type_counts?: Record<string, number> }>(`/assets${qs(params)}`, signal),
+  assetsExportUrl: (
+    params: {
+      type?: string;
+      q?: string;
+      triage_category?: string;
+      root_domain?: string;
+      min_score?: number;
+      triage_status?: string;
+    } = {},
+  ) => `${API_BASE}/assets${qs({ ...params, format: "csv" })}`,
   createAssets: (assets: Array<Record<string, string | number | undefined>>) =>
     post<{ items: AssetItem[]; count: number }>("/assets", { assets }),
   patchAsset: (id: number, body: { notes?: string; triage_status?: string; tags?: string[] }) =>
@@ -518,7 +540,7 @@ export const api = {
     }),
 
 // --- exports ---
-  usageExportUrl: (limit = 1000) => `${API_BASE}/usage/export.csv${qs({ limit })}`,
+  usageExportUrl: (limit = 1000, days?: number) => `${API_BASE}/usage/export.csv${qs({ limit, days })}`,
   runReportUrl: (id: string) => `${API_BASE}/runs/${encodeURIComponent(id)}/report`,
 };
 

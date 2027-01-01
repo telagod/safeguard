@@ -70,6 +70,7 @@ export default function ChatPage() {
   const [queryBotId, setQueryBotId] = useQueryState("bot", "");
   const [queryGroupId, setQueryGroupId] = useQueryState("group", "");
   const [queryItem] = useQueryState("item", "");
+  const [chatOverrideByBot, setChatOverrideByBot] = React.useState<Record<string, string>>({});
   const [draftText, setDraftText] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [switchingModel, setSwitchingModel] = React.useState(false);
@@ -157,7 +158,22 @@ export default function ChatPage() {
   }, [activeKind, groups, queryGroupId]);
 
   const botHomeChatId = selectedBot?.home_chat_id ?? "";
-  const activeChatId = activeKind === "group" ? (selectedGroup?.id ?? null) : botHomeChatId || null;
+  const effectiveBotChatId = (selectedBot && chatOverrideByBot[selectedBot.id]) || botHomeChatId;
+  const activeChatId = activeKind === "group" ? (selectedGroup?.id ?? null) : effectiveBotChatId || null;
+
+  // Clear local override once bootstrap home_chat_id catches up to it.
+  React.useEffect(() => {
+    if (!selectedBot) return;
+    const override = chatOverrideByBot[selectedBot.id];
+    if (override && selectedBot.home_chat_id === override) {
+      setChatOverrideByBot((prev) => {
+        if (prev[selectedBot.id] !== override) return prev;
+        const next = { ...prev };
+        delete next[selectedBot.id];
+        return next;
+      });
+    }
+  }, [selectedBot, chatOverrideByBot]);
 
   const stream = useChatStream(activeChatId, {
     onItemUpdated: (updated) => {
@@ -361,7 +377,10 @@ export default function ChatPage() {
   async function handleResetChat() {
     if (!activeChatId || activeKind === "group") return;
     try {
-      await api.resetChat(activeChatId);
+      const nextChat = await api.resetChat(activeChatId);
+      if (selectedBot && nextChat?.id) {
+        setChatOverrideByBot((prev) => ({ ...prev, [selectedBot.id]: nextChat.id }));
+      }
       await bootstrapSnap.refresh(true);
       toast.success(t("已开启新的对话分段"));
     } catch (err) {
@@ -397,12 +416,13 @@ export default function ChatPage() {
 
     try {
       if (activeKind === "bot" && selectedBot) {
-        const res = await api.sendBotMessage(selectedBot.id, serverText, botHomeChatId || undefined, {
+        const res = await api.sendBotMessage(selectedBot.id, serverText, effectiveBotChatId || undefined, {
           run_ids: runIds,
           attachments: atts,
         });
         if (res.chat_id && res.chat_id !== activeChatId) {
           stream.removeOptimistic(clientId);
+          setChatOverrideByBot((prev) => ({ ...prev, [selectedBot.id]: res.chat_id }));
         } else {
           stream.bindOptimisticTurn(clientId, res.turn_id);
         }
@@ -456,6 +476,10 @@ export default function ChatPage() {
         busyBotIds={busyBotIds}
         onSelectBot={selectBot}
         onSelectGroup={selectGroup}
+        onCreateBot={() => {
+          setMobileLeftOpen(false);
+          setCreateBotOpen(true);
+        }}
         onOpenGroupDialog={() => {
           setGroupDialogAddTarget(null);
           setGroupDialogOpen(true);

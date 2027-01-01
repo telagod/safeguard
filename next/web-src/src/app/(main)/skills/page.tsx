@@ -191,12 +191,19 @@ export default function SkillsPage() {
     });
   }, [all, query, groupFilter]);
 
-  // Auto-select first skill on desktop when list loads.
+  // Keep selection synced with visible filtered list on desktop.
   React.useEffect(() => {
-    if (!selectedName && all.length > 0) {
-      setSelectedName(all[0].name);
+    if (filtered.length === 0) {
+      if (selectedName !== null) {
+        setSelectedName(null);
+      }
+      return;
     }
-  }, [all, selectedName]);
+    if (!selectedName || !filtered.some((s) => s.name === selectedName)) {
+      setSelectedName(filtered[0].name);
+      setSelectedFile("SKILL.md");
+    }
+  }, [filtered, selectedName]);
 
   // Load selected file content whenever skill or file path changes.
   React.useEffect(() => {
@@ -570,6 +577,7 @@ export default function SkillsPage() {
 
       <MasterDetailLayout
         active={mobilePane !== "list" && Boolean(selectedName)}
+        hasSelection={Boolean(selectedName)}
         sidebarHeader={skillListHeader}
         sidebar={skillListBody}
         detail={detailContent}

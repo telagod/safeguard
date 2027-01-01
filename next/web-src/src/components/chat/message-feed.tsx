@@ -41,14 +41,17 @@ function parseToolCalls(raw: unknown): ChatToolCall[] {
 
 export function extractItemNumbers(text: string): number[] {
   const nums = new Set<number>();
-  for (const m of text.matchAll(/(?:Item|事项|审批卡|审批)\s*#(\d{1,5})/gi)) {
+  for (const m of text.matchAll(/(?:Item|事项|任务)\s*#(\d{1,5})\b/gi)) {
+    if (m[1]) nums.add(Number(m[1]));
+  }
+  for (const m of text.matchAll(/(?:^|[\s(（[【,，。:：;；])#(\d{1,5})(?![0-9a-fA-F])/g)) {
     if (m[1]) nums.add(Number(m[1]));
   }
   return [...nums].slice(0, 5);
 }
 
 function extractRunIds(text: string): string[] {
-  const matches = text.match(/\br_[a-zA-Z0-9_-]{6,}\b/g);
+  const matches = text.match(/\br(?:\d{12}[0-9a-f]{12}|[_-][a-zA-Z0-9_-]{4,})\b/g);
   if (!matches) return [];
   return [...new Set(matches)].slice(0, 4);
 }
@@ -354,7 +357,15 @@ export function MessageFeed({
   const [showJumpLatest, setShowJumpLatest] = React.useState(false);
   const [activeRailKey, setActiveRailKey] = React.useState<string | null>(null);
 
-  const tailKey = `${messages.length}:${optimistic.length}:${drafts.length}`;
+  const firstMsgId = messages[0]?.id ?? null;
+  const lastMsgId = messages[messages.length - 1]?.id ?? null;
+  const prevScrollMetaRef = React.useRef<{
+    firstId: number | null;
+    lastId: number | null;
+    optCount: number;
+    draftCount: number;
+    scrollHeight: number;
+  }>({ firstId: null, lastId: null, optCount: 0, draftCount: 0, scrollHeight: 0 });
   const streamKey = drafts.map((d) => `${d.turnId}:${d.text.length}:${d.tools.length}`).join(",");
 
   const botLookup = React.useMemo(() => {
@@ -377,11 +388,46 @@ export function MessageFeed({
     [items],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll when the conversation tail changes
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const el = scrollContainerRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [tailKey]);
+    const prev = prevScrollMetaRef.current;
+    if (!el) return;
+
+    const prepended =
+      prev.firstId !== null &&
+      firstMsgId !== null &&
+      firstMsgId < prev.firstId &&
+      lastMsgId === prev.lastId;
+
+    if (prepended) {
+      const delta = el.scrollHeight - prev.scrollHeight;
+      if (delta > 0) {
+        el.scrollTop += delta;
+      }
+    } else {
+      const isInitial = prev.lastId === null && (lastMsgId !== null || optimistic.length > 0 || drafts.length > 0);
+      const tailGrew =
+        lastMsgId !== prev.lastId ||
+        optimistic.length > prev.optCount ||
+        drafts.length > prev.draftCount;
+      const distFromBottom = prev.scrollHeight - el.scrollTop - el.clientHeight;
+      const wasNearBottom = distFromBottom < 260;
+
+      if (isInitial) {
+        el.scrollTop = el.scrollHeight;
+      } else if (tailGrew && (wasNearBottom || optimistic.length > prev.optCount)) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      }
+    }
+
+    prevScrollMetaRef.current = {
+      firstId: firstMsgId,
+      lastId: lastMsgId,
+      optCount: optimistic.length,
+      draftCount: drafts.length,
+      scrollHeight: el.scrollHeight,
+    };
+  }, [firstMsgId, lastMsgId, messages.length, optimistic.length, drafts.length]);
 
   React.useEffect(() => {
     if (loading && scrollContainerRef.current) {

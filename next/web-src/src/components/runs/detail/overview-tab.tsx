@@ -11,6 +11,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { t } from "@/i18n";
 import { formatRunElapsed } from "@/lib/download";
 import { formatDurationMs, formatShortDateTime, formatTokens } from "@/lib/format";
+import { isGracefulStop, stopReasonLabel } from "@/lib/status";
 import type { BriefCardData, LLMProfile, Loot, Run, RunDepth } from "@/lib/types";
 
 const DENY_RULES_COLLAPSE_THRESHOLD = 12;
@@ -107,7 +108,7 @@ export function OverviewTab({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <p className="text-muted-foreground text-xs font-medium">{t("Deny rules")}</p>
-                  {shouldCollapseDenyRules && (
+                  {denyRules.length > 0 && (
                     <Badge variant="secondary" className="font-mono text-[10px]">
                       {t("{count} rules (incl. compliance blocklist)", { count: denyRules.length })}
                     </Badge>
@@ -261,8 +262,8 @@ export function OverviewTab({
             {run.stop_reason && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("Stop reason")}</span>
-                <Badge variant="outline" className="font-mono text-[11px]">
-                  {run.stop_reason}
+                <Badge variant="outline" className="text-[11px]" title={run.stop_reason}>
+                  {stopReasonLabel(run.stop_reason)}
                 </Badge>
               </div>
             )}
@@ -277,11 +278,14 @@ export function OverviewTab({
                     })}
                   </span>
                 </div>
-                {depth.current_hypothesis_title && (
+                {(depth.current_hypothesis_title || depth.current_hypothesis) && (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-muted-foreground shrink-0">{t("Active hypothesis")}</span>
-                    <span className="truncate text-right font-medium" title={depth.current_hypothesis_title}>
-                      {depth.current_hypothesis_title}
+                    <span
+                      className="truncate text-right font-medium"
+                      title={depth.current_hypothesis_title || depth.current_hypothesis}
+                    >
+                      {depth.current_hypothesis_title || depth.current_hypothesis}
                     </span>
                   </div>
                 )}
@@ -346,15 +350,24 @@ export function OverviewTab({
               <span className="text-muted-foreground">{t("Ended")}</span>
               <span className="font-mono">{formatShortDateTime(run.ended_at, { empty: "—" })}</span>
             </div>
-            {run.error && (
-              <div className="mt-1 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-red-700 dark:text-red-300">
-                <div className="mb-0.5 flex items-center gap-1 font-medium">
-                  <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
-                  {t("Error")}
+            {run.error &&
+              (isGracefulStop(run.status, run.stop_reason) ? (
+                <div className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-amber-800 dark:text-amber-300">
+                  <div className="mb-0.5 flex items-center gap-1 font-medium">
+                    <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                    {t("Stop note")}
+                  </div>
+                  <p className="text-[11px] break-words">{run.error}</p>
                 </div>
-                <p className="font-mono text-[11px] break-words">{run.error}</p>
-              </div>
-            )}
+              ) : (
+                <div className="mt-1 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-red-700 dark:text-red-300">
+                  <div className="mb-0.5 flex items-center gap-1 font-medium">
+                    <ShieldAlertIcon className="size-3.5" aria-hidden="true" />
+                    {t("Error")}
+                  </div>
+                  <p className="font-mono text-[11px] break-words">{run.error}</p>
+                </div>
+              ))}
           </CardContent>
         </Card>
       </div>

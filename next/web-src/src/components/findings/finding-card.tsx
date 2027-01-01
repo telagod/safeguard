@@ -56,6 +56,7 @@ interface FindingCardProps {
   policy?: FindingsPolicy | null;
   categoryOptions: CategoryOption[];
   selected: boolean;
+  focused?: boolean;
   detail?: Loot;
   detailLoading: boolean;
   detailError?: string;
@@ -70,6 +71,7 @@ export const FindingCard = React.memo(function FindingCard({
   policy,
   categoryOptions,
   selected,
+  focused = false,
   detail,
   detailLoading,
   detailError,
@@ -77,10 +79,19 @@ export const FindingCard = React.memo(function FindingCard({
   onRequestDetail,
   onUpdated,
 }: FindingCardProps) {
-  const [expanded, setExpanded] = React.useState(false);
+  const [expanded, setExpanded] = React.useState(focused);
   const [savingSev, setSavingSev] = React.useState(false);
   const [savingCat, setSavingCat] = React.useState(false);
   const [savingTriage, setSavingTriage] = React.useState(false);
+
+  React.useEffect(() => {
+    if (focused) {
+      setExpanded(true);
+      if (!detail && !detailLoading) {
+        onRequestDetail(item.id);
+      }
+    }
+  }, [focused, detail, detailLoading, item.id, onRequestDetail]);
 
   const activeDisp = detail?.disposition ?? item.disposition ?? "open";
   const activeNote = detail?.note ?? item.note ?? "";
@@ -166,7 +177,7 @@ export const FindingCard = React.memo(function FindingCard({
       size="sm"
       className={cn(
         "shadow-none transition-colors",
-        selected && "border-primary/50 bg-primary/[0.025] ring-primary/20 ring-1",
+        (selected || focused) && "border-primary/50 bg-primary/[0.025] ring-primary/20 ring-1",
       )}
     >
       <CardContent className="flex gap-3 px-3.5 py-3 sm:px-4">
@@ -190,9 +201,6 @@ export const FindingCard = React.memo(function FindingCard({
               >
                 {titleText}
               </button>
-              <Badge variant="outline" className="text-[10px] font-normal">
-                {categoryLabel(item.category, item.kind, policy)}
-              </Badge>
               <Badge
                 variant="outline"
                 className={cn(
@@ -348,7 +356,7 @@ export const FindingCard = React.memo(function FindingCard({
                     </div>
                   )}
 
-                  <LootPlaintextBlocks item={detail} />
+                  <LootPlaintextBlocks item={detail} hideSecret={showInlineSecret} />
 
                   {detail.reason && (
                     <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-amber-800 dark:text-amber-300">

@@ -28,6 +28,7 @@ interface CredentialGroupSectionProps {
   expanded: boolean;
   onToggleExpand: () => void;
   category: string;
+  provider: string;
   httpStatus: number | null;
   statusClass: string;
   query: string;
@@ -39,6 +40,7 @@ interface CredentialGroupSectionProps {
   probingId: number | null;
   onProbe: (cred: CredentialItem) => void;
   onDelete: (cred: CredentialItem, group: CredentialGroup, onAfterDelete: () => Promise<void>) => void;
+  onSelectProvider: (provider: string) => void;
   onMeta: (res: CredentialsResponse) => void;
   registerRefresh: (group: CredentialGroup, fn: (() => Promise<void>) | null) => void;
 }
@@ -48,6 +50,7 @@ export function CredentialGroupSection({
   expanded,
   onToggleExpand,
   category,
+  provider,
   httpStatus,
   statusClass,
   query,
@@ -59,11 +62,12 @@ export function CredentialGroupSection({
   probingId,
   onProbe,
   onDelete,
+  onSelectProvider,
   onMeta,
   registerRefresh,
 }: CredentialGroupSectionProps) {
   const meta = GROUP_META[group];
-  const filterKey = `${category}:${httpStatus ?? 0}:${statusClass}:${query}`;
+  const filterKey = `${category}:${provider}:${httpStatus ?? 0}:${statusClass}:${query}`;
 
   const [pageState, setPageState] = React.useState<{ key: string; page: number }>({
     key: filterKey,
@@ -91,6 +95,7 @@ export function CredentialGroupSection({
         {
           group,
           category,
+          provider,
           httpStatus: httpStatus ?? undefined,
           statusClass,
           q: query,
@@ -118,7 +123,19 @@ export function CredentialGroupSection({
   const data = snap.value;
   const items = data?.items ?? [];
   const filteredTotal = data?.total;
-  const displayCount = expanded && filteredTotal !== undefined ? filteredTotal : globalGroupCount;
+  const [cachedFiltered, setCachedFiltered] = React.useState<{ key: string; total: number } | null>(null);
+  React.useEffect(() => {
+    if (filteredTotal !== undefined) {
+      setCachedFiltered({ key: filterKey, total: filteredTotal });
+    }
+  }, [filterKey, filteredTotal]);
+
+  const resolvedFilteredTotal =
+    filteredTotal !== undefined
+      ? filteredTotal
+      : cachedFiltered?.key === filterKey
+        ? cachedFiltered.total
+        : undefined;
   const pageCount = Math.max(1, Math.ceil((filteredTotal ?? 0) / GROUP_PAGE_SIZE));
   const rangeStart = (filteredTotal ?? 0) === 0 ? 0 : offset + 1;
   const rangeEnd = (filteredTotal ?? 0) === 0 ? 0 : Math.min(offset + items.length, filteredTotal ?? 0);
@@ -153,9 +170,13 @@ export function CredentialGroupSection({
           />
           <span className={cn("text-sm font-semibold", meta.accentClass)}>{t(meta.labelKey)}</span>
           <Badge variant="outline" className={cn("h-5 px-2 font-mono text-[11px] tabular-nums", meta.badgeClass)}>
-            {displayCount}
+            {hasActiveFilter && resolvedFilteredTotal !== undefined
+              ? `${resolvedFilteredTotal} / ${globalGroupCount}`
+              : globalGroupCount}
           </Badge>
-          {!expanded && hasActiveFilter && <span className="text-muted-foreground text-[11px]">{t("All vault")}</span>}
+          {!expanded && hasActiveFilter && resolvedFilteredTotal === undefined && (
+            <span className="text-muted-foreground text-[11px]">{t("All vault")}</span>
+          )}
           {expanded && snap.refreshing && <Loader2Icon className="text-muted-foreground size-3.5 animate-spin" />}
         </div>
 
@@ -198,6 +219,7 @@ export function CredentialGroupSection({
                     onToggle={() => onToggleItem(cred.id)}
                     onProbe={onProbe}
                     onDelete={handleDeleteClick}
+                    onSelectProvider={onSelectProvider}
                   />
                 ))}
               </div>

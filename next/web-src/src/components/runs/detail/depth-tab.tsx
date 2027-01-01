@@ -34,7 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { formatShortDateTime } from "@/lib/format";
-import { type Tone, toneClasses, toneDot } from "@/lib/status";
+import { stopReasonLabel, type Tone, toneClasses, toneDot } from "@/lib/status";
 import { formatRelativeTime } from "@/lib/time";
 import type { ForkItem, HypothesisItem, HypothesisStatus, Run, RunDepth } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -508,12 +508,15 @@ export function DepthTab({
               )}
             </div>
 
-            {depth?.current_hypothesis_title ? (
+            {depth?.current_hypothesis_title || depth?.current_hypothesis ? (
               <div className="flex min-w-0 items-center gap-2 text-xs">
                 <span className="size-2 shrink-0 animate-pulse rounded-full bg-blue-500" aria-hidden="true" />
                 <span className="text-muted-foreground shrink-0">{t("Currently investigating")}:</span>
-                <span className="truncate font-medium" title={depth.current_hypothesis_title}>
-                  {depth.current_hypothesis_title}
+                <span
+                  className="truncate font-medium"
+                  title={depth.current_hypothesis_title || depth.current_hypothesis}
+                >
+                  {depth.current_hypothesis_title || depth.current_hypothesis}
                 </span>
                 {depth.current_hypothesis_id && (
                   <Badge variant="secondary" className="hidden shrink-0 font-mono text-[10px] sm:inline-flex">
@@ -544,6 +547,92 @@ export function DepthTab({
           <AlertDescription className="text-xs">{queueBlockedReason}</AlertDescription>
         </Alert>
       )}
+
+      {/* Watchdog status card */}
+      {depth?.stagnation && (() => {
+        const st = depth.stagnation;
+        const warn =
+          st.idle_minutes >= 30 ||
+          st.consec_timeouts >= 3 ||
+          st.consec_backend_errors >= 3 ||
+          Boolean(st.exit_reason);
+        return (
+          <Card
+            size="sm"
+            className={cn(warn && "border-amber-500/40 bg-amber-500/5")}
+          >
+            <CardContent className="grid gap-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium",
+                      warn ? toneClasses.amber : toneClasses.green,
+                    )}
+                  >
+                    <span className={cn("size-1.5 rounded-full", warn ? "bg-amber-500" : "bg-emerald-500")} />
+                    {t("Watchdog")}
+                    {": "}
+                    {st.exit_reason
+                      ? stopReasonLabel(st.exit_reason)
+                      : warn
+                        ? t("Nearing graceful exit")
+                        : t("Progressing normally")}
+                  </span>
+                  <span className="text-muted-foreground font-mono">
+                    {t("{min} min since last progress", { min: Math.round(st.idle_minutes) })}
+                  </span>
+                </div>
+                <span className="text-muted-foreground font-mono text-[11px]">
+                  {t("{count} progress signals", { count: st.progress_signals })}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="bg-background/60 rounded-md border px-2.5 py-1.5">
+                  <p className="text-muted-foreground text-[11px]">{t("Last progress")}</p>
+                  <p
+                    className="mt-0.5 font-mono font-medium"
+                    title={st.last_progress_at ? formatShortDateTime(st.last_progress_at) : undefined}
+                  >
+                    {st.last_progress_at ? formatRelativeTime(st.last_progress_at) : "—"}
+                  </p>
+                </div>
+                <div className="bg-background/60 rounded-md border px-2.5 py-1.5">
+                  <p className="text-muted-foreground text-[11px]">{t("Last nudge")}</p>
+                  <p
+                    className="mt-0.5 font-mono font-medium"
+                    title={st.last_nudge_at ? formatShortDateTime(st.last_nudge_at) : undefined}
+                  >
+                    {st.last_nudge_at ? formatRelativeTime(st.last_nudge_at) : "—"}
+                  </p>
+                </div>
+                <div className="bg-background/60 rounded-md border px-2.5 py-1.5">
+                  <p className="text-muted-foreground text-[11px]">{t("Consecutive timeouts")}</p>
+                  <p
+                    className={cn(
+                      "mt-0.5 font-mono font-medium tabular-nums",
+                      st.consec_timeouts >= 3 && "text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    {st.consec_timeouts}
+                  </p>
+                </div>
+                <div className="bg-background/60 rounded-md border px-2.5 py-1.5">
+                  <p className="text-muted-foreground text-[11px]">{t("Consecutive backend errors")}</p>
+                  <p
+                    className={cn(
+                      "mt-0.5 font-mono font-medium tabular-nums",
+                      st.consec_backend_errors >= 3 && "text-amber-600 dark:text-amber-400",
+                    )}
+                  >
+                    {st.consec_backend_errors}
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {/* KPI cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -258,6 +258,7 @@ function MobileBottomNav() {
   const { toggleSidebar, openMobile } = useSidebar();
   const path = normalizePath(pathname);
   const anyActive = mobilePrimaryItems.some((item) => isItemActive(path, item.url));
+  const moreActive = openMobile || !anyActive;
 
   return (
     <nav
@@ -267,7 +268,7 @@ function MobileBottomNav() {
       <div className="mx-auto grid h-14 max-w-md grid-cols-5">
         {mobilePrimaryItems.map((item) => {
           const Icon = item.icon;
-          const active = isItemActive(path, item.url);
+          const active = !openMobile && isItemActive(path, item.url);
           return (
             <Link
               key={item.id}
@@ -292,13 +293,13 @@ function MobileBottomNav() {
           aria-expanded={openMobile}
           className={cn(
             "flex min-w-0 touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium transition-colors",
-            !anyActive || openMobile ? "text-primary" : "text-muted-foreground hover:text-foreground",
+            moreActive ? "text-primary" : "text-muted-foreground hover:text-foreground",
           )}
         >
           <span
             className={cn(
               "flex h-7 w-11 items-center justify-center rounded-full",
-              (!anyActive || openMobile) && "bg-primary/10",
+              moreActive && "bg-primary/10",
             )}
           >
             <MenuIcon className="size-[18px]" aria-hidden="true" />
@@ -512,7 +513,7 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5 sm:mb-5 sm:gap-3">
       <div className="min-w-0 space-y-1">
         <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h1>
         {description && <p className="text-muted-foreground max-w-3xl text-sm">{description}</p>}

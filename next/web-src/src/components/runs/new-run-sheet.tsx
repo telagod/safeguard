@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { AlertCircleIcon, ChevronDownIcon, Loader2Icon, PlusIcon, RocketIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { CANONICAL_EGRESS_RULE_KINDS, normalizeEgressRuleKind } from "@/components/runs/run-action-dialogs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -73,7 +74,7 @@ export function NewRunSheet({
   const [objective, setObjective] = React.useState("");
   const [scopeDomains, setScopeDomains] = React.useState("");
   const [scopeCidrs, setScopeCidrs] = React.useState("");
-  const [allowPublicEgress, setAllowPublicEgress] = React.useState(false);
+  const [allowPublicEgress, setAllowPublicEgress] = React.useState(true);
   const [enableIntel, setEnableIntel] = React.useState(false);
   const [maxRounds, setMaxRounds] = React.useState("");
   const [maxDurationSec, setMaxDurationSec] = React.useState("");
@@ -82,12 +83,19 @@ export function NewRunSheet({
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState("");
 
+  const wasOpenRef = React.useRef(false);
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
     setError("");
-    if (defaults) {
-      setMaxRounds((prev) => prev || String(defaults.max_rounds));
-      setMaxDurationSec((prev) => prev || String(defaults.max_duration_sec));
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      if (defaults) {
+        setMaxRounds(defaults.max_rounds > 0 ? String(defaults.max_rounds) : "");
+        setMaxDurationSec(defaults.max_duration_sec > 0 ? String(defaults.max_duration_sec) : "");
+      }
     }
   }, [open, defaults]);
 
@@ -103,10 +111,10 @@ export function NewRunSheet({
     setObjective("");
     setScopeDomains("");
     setScopeCidrs("");
-    setAllowPublicEgress(false);
+    setAllowPublicEgress(true);
     setEnableIntel(false);
-    setMaxRounds(defaults ? String(defaults.max_rounds) : "");
-    setMaxDurationSec(defaults ? String(defaults.max_duration_sec) : "");
+    setMaxRounds(defaults && defaults.max_rounds > 0 ? String(defaults.max_rounds) : "");
+    setMaxDurationSec(defaults && defaults.max_duration_sec > 0 ? String(defaults.max_duration_sec) : "");
     setSelectedProfileIds([]);
     setRotate(true);
     setDenyRules([]);
@@ -254,7 +262,9 @@ export function NewRunSheet({
                   {t("Allow public egress")}
                 </Label>
                 <p className="text-muted-foreground text-[11px]">
-                  {t("Permit the sandbox to reach public hosts beyond scoped domains.")}
+                  {t(
+                    "Public egress is enabled by default; turning it off restricts the sandbox to scoped domains/CIDRs only.",
+                  )}
                 </p>
               </div>
               <Switch
@@ -294,7 +304,7 @@ export function NewRunSheet({
                 min={0}
                 value={maxRounds}
                 disabled={submitting}
-                placeholder="0（不限）"
+                placeholder={t("0 = unlimited")}
                 onChange={(e) => setMaxRounds(e.target.value)}
               />
             </div>
@@ -308,7 +318,7 @@ export function NewRunSheet({
                 min={0}
                 value={maxDurationSec}
                 disabled={submitting}
-                placeholder="0（不限）"
+                placeholder={t("0 = unlimited")}
                 onChange={(e) => setMaxDurationSec(e.target.value)}
               />
             </div>
@@ -379,7 +389,7 @@ export function NewRunSheet({
                     onClick={() =>
                       setDenyRules((prev) => [
                         ...prev,
-                        { key: String(nextRuleKey.current++), rule: { kind: "domain", pattern: "" } },
+                        { key: String(nextRuleKey.current++), rule: { kind: "domain_suffix", pattern: "" } },
                       ])
                     }
                   >
@@ -393,7 +403,7 @@ export function NewRunSheet({
                   denyRules.map((row, idx) => (
                     <div key={row.key} className="flex items-center gap-1.5">
                       <Select
-                        value={row.rule.kind}
+                        value={normalizeEgressRuleKind(row.rule.kind)}
                         onValueChange={(v) =>
                           setDenyRules((prev) =>
                             prev.map((r, i) =>
@@ -402,13 +412,15 @@ export function NewRunSheet({
                           )
                         }
                       >
-                        <SelectTrigger className="h-8 w-24 text-xs">
+                        <SelectTrigger className="h-8 w-36 text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="domain">domain</SelectItem>
-                          <SelectItem value="cidr">cidr</SelectItem>
-                          <SelectItem value="url_prefix">url_prefix</SelectItem>
+                          {CANONICAL_EGRESS_RULE_KINDS.map((k) => (
+                            <SelectItem key={k.value} value={k.value} className="text-xs">
+                              {k.label()}
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                       <Input

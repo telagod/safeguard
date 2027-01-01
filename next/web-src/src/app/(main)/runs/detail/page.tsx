@@ -60,6 +60,8 @@ import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { formatRunElapsed } from "@/lib/download";
 import { formatDurationMs, formatTokens } from "@/lib/format";
+import { isGracefulStop, stopReasonLabel } from "@/lib/status";
+import { formatRelativeTime } from "@/lib/time";
 import type { BotInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -88,6 +90,7 @@ export default function RunDetailPage() {
       ]);
       return {
         run: detail.run,
+        userDenyRules: detail.user_deny_rules,
         brief: detail.brief ?? detail.run.brief,
         itemNumber: detail.run.item_number ?? detail.item_number,
         itemTitle: detail.run.item_title ?? detail.item_title,
@@ -108,6 +111,7 @@ export default function RunDetailPage() {
   );
 
   const run = detailSnap.value?.run;
+  const userDenyRules = detailSnap.value?.userDenyRules;
   const brief = detailSnap.value?.brief;
   const itemNumber = detailSnap.value?.itemNumber;
   const itemTitle = detailSnap.value?.itemTitle;
@@ -294,7 +298,11 @@ export default function RunDetailPage() {
                   </Badge>
                 </div>
 
-                {(depth?.is_cve_focused || runOriginLabel || itemBadgeLabel || run.stop_reason || queue) && (
+                {(depth?.is_cve_focused ||
+                  runOriginLabel ||
+                  itemBadgeLabel ||
+                  run.stop_reason ||
+                  (run.status === "queued" && queue)) && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {depth?.is_cve_focused && (
                       <Badge
@@ -328,17 +336,25 @@ export default function RunDetailPage() {
                       </Link>
                     )}
                     {run.stop_reason && (
-                      <Badge variant="secondary" className="font-mono text-xs">
-                        {run.stop_reason}
+                      <Badge variant="secondary" className="text-xs" title={run.stop_reason}>
+                        {stopReasonLabel(run.stop_reason)}
                       </Badge>
                     )}
-                    {queue && (
-                      <Badge variant="outline" className="text-muted-foreground font-mono text-[11px]">
+                    {run.status === "queued" && queue && (
+                      <Badge variant="outline" className="border-amber-500/35 bg-amber-500/10 font-mono text-[11px] text-amber-800 dark:text-amber-300">
                         {t("Queue: {running}/{max} running · {queued} queued", {
                           running: queue.running,
-                          max: queue.max_concurrent,
+                          max: queue.max_concurrent > 0 ? queue.max_concurrent : "∞",
                           queued: queue.queued,
                         })}
+                      </Badge>
+                    )}
+                    {run.status === "queued" && (depth?.queue_blocked_reason || (queue?.paused && queue.paused_reason)) && (
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+                      >
+                        {depth?.queue_blocked_reason || queue?.paused_reason}
                       </Badge>
                     )}
                   </div>
@@ -370,10 +386,12 @@ export default function RunDetailPage() {
                     {t("Rerun")}
                   </Button>
                 )}
-                <Button type="button" size="sm" variant="default" onClick={() => setSteerOpen(true)}>
-                  <CompassIcon className="size-3.5" />
-                  {t("Steer run")}
-                </Button>
+                {isActive && (
+                  <Button type="button" size="sm" variant="default" onClick={() => setSteerOpen(true)}>
+                    <CompassIcon className="size-3.5" />
+                    {t("Steer run")}
+                  </Button>
+                )}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button type="button" size="sm" variant="outline">
@@ -382,16 +400,18 @@ export default function RunDetailPage() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-44">
-                    {run.status === "running" && (
+                    {run.status === "running" && run.max_duration_sec > 0 && (
                       <DropdownMenuItem onSelect={() => setExtendOpen(true)}>
                         <ClockIcon className="size-3.5" />
                         {t("Extend")}
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onSelect={() => setScopeOpen(true)}>
-                      <GlobeIcon className="size-3.5" />
-                      {t("Add scope")}
-                    </DropdownMenuItem>
+                    {isActive && (
+                      <DropdownMenuItem onSelect={() => setScopeOpen(true)}>
+                        <GlobeIcon className="size-3.5" />
+                        {t("Add scope")}
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem onSelect={() => setDenyOpen(true)}>
                       <ShieldBanIcon className="size-3.5" />
                       {t("Deny rules")}
@@ -405,13 +425,20 @@ export default function RunDetailPage() {
               </div>
             </div>
 
-            {run.error && (
-              <Alert variant="destructive">
-                <AlertTriangleIcon />
-                <AlertTitle>{t("Run error")}</AlertTitle>
-                <AlertDescription className="font-mono text-xs">{run.error}</AlertDescription>
-              </Alert>
-            )}
+            {run.error &&
+              (isGracefulStop(run.status, run.stop_reason) ? (
+                <Alert className="border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+                  <AlertTriangleIcon className="text-amber-600 dark:text-amber-400" />
+                  <AlertTitle>{t("Stop note")}</AlertTitle>
+                  <AlertDescription className="text-xs">{run.error}</AlertDescription>
+                </Alert>
+              ) : (
+                <Alert variant="destructive">
+                  <AlertTriangleIcon />
+                  <AlertTitle>{t("Run error")}</AlertTitle>
+                  <AlertDescription className="font-mono text-xs">{run.error}</AlertDescription>
+                </Alert>
+              ))}
 
             {detailSnap.error && (
               <Alert variant="destructive">
@@ -432,7 +459,11 @@ export default function RunDetailPage() {
                       {run.rounds} / {run.max_rounds > 0 ? run.max_rounds : "∞"}
                     </span>
                   </div>
-                  <Progress value={roundsPct} className="h-1.5" />
+                  {run.max_rounds > 0 ? (
+                    <Progress value={roundsPct} className="h-1.5" />
+                  ) : (
+                    <span className="text-muted-foreground text-[11px]">{t("Unlimited")}</span>
+                  )}
                 </CardContent>
               </Card>
               <Card size="sm">
@@ -461,13 +492,77 @@ export default function RunDetailPage() {
                     <span className="text-muted-foreground">{t("Duration")}</span>
                     <span className="font-mono font-medium">
                       {formatRunElapsed(run.started_at, run.ended_at)}
-                      {run.max_duration_sec > 0 ? ` / ${formatDurationMs(run.max_duration_sec * 1000)}` : ""}
+                      {" / "}
+                      {run.max_duration_sec > 0 ? formatDurationMs(run.max_duration_sec * 1000) : "∞"}
                     </span>
                   </div>
-                  <Progress value={durationPct} className="h-1.5" />
+                  {run.max_duration_sec > 0 ? (
+                    <Progress value={durationPct} className="h-1.5" />
+                  ) : (
+                    <span className="text-muted-foreground text-[11px]">{t("Unlimited")}</span>
+                  )}
                 </CardContent>
               </Card>
             </div>
+
+            {depth?.stagnation && (run.status === "running" || depth.stagnation.exit_reason) && (
+              <div
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs",
+                  depth.stagnation.idle_minutes >= 30 ||
+                    depth.stagnation.consec_timeouts >= 3 ||
+                    depth.stagnation.consec_backend_errors >= 3 ||
+                    depth.stagnation.exit_reason
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                    : "bg-muted/30 text-muted-foreground",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-foreground font-medium">{t("Watchdog")}</span>
+                  <span className="font-mono">
+                    {t("{min}m since progress", { min: Math.round(depth.stagnation.idle_minutes) })}
+                  </span>
+                  {depth.stagnation.last_progress_at && (
+                    <span>({formatRelativeTime(depth.stagnation.last_progress_at)})</span>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">
+                    {t("{count} signals", { count: depth.stagnation.progress_signals })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  {depth.stagnation.consec_timeouts > 0 && (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "font-mono text-[10px]",
+                        depth.stagnation.consec_timeouts >= 3 &&
+                          "border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                      )}
+                    >
+                      {t("Timeouts: {count}", { count: depth.stagnation.consec_timeouts })}
+                    </Badge>
+                  )}
+                  {depth.stagnation.consec_backend_errors > 0 && (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "font-mono text-[10px]",
+                        depth.stagnation.consec_backend_errors >= 3 &&
+                          "border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                      )}
+                    >
+                      {t("Backend errors: {count}", { count: depth.stagnation.consec_backend_errors })}
+                    </Badge>
+                  )}
+                  {depth.stagnation.exit_reason && (
+                    <Badge variant="secondary" className="text-[10px]">
+                      {stopReasonLabel(depth.stagnation.exit_reason)}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* 7 Tabs */}
             <Tabs value={tab} onValueChange={setTab} className="min-w-0 gap-4">
@@ -569,6 +664,7 @@ export default function RunDetailPage() {
             />
             <DenyRulesDialog
               run={run}
+              userDenyRules={userDenyRules}
               open={denyOpen}
               onOpenChange={setDenyOpen}
               onUpdated={() => void detailSnap.refresh(true)}
