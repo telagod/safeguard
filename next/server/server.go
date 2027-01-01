@@ -17,6 +17,7 @@ import (
 	"github.com/telagod/safeguard/next/agents"
 	"github.com/telagod/safeguard/next/auth"
 	briefpkg "github.com/telagod/safeguard/next/brief"
+	"github.com/telagod/safeguard/next/compliance"
 	"github.com/telagod/safeguard/next/findings"
 	"github.com/telagod/safeguard/next/manager"
 	"github.com/telagod/safeguard/next/models"
@@ -616,10 +617,11 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	run.Brief = bc
 	run.Title = cardTitleForRun(run, bc)
 	writeJSON(w, 200, map[string]any{
-		"run":      run,
-		"brief":    bc,
-		"verified": nonNil(verified),
-		"excluded": nonNil(excluded),
+		"run":             run,
+		"brief":           bc,
+		"verified":        nonNil(verified),
+		"excluded":        nonNil(excluded),
+		"user_deny_rules": userDenyRules(run.DenyRules),
 	})
 }
 
@@ -830,4 +832,23 @@ func cardTitleForRun(run *store.Run, bc *store.BriefCardData) string {
 		return string(r[:56]) + "…"
 	}
 	return t
+}
+
+// userDenyRules returns only the operator/Bot-configured deny rules (canonical
+// kinds domain_suffix / exact_domain / exact_ip / cidr / fuzzy_ip), excluding
+// the non-disableable compliance blocklist merged into every run. UI editors
+// must edit this list, not the full deny_rules array.
+func userDenyRules(all []store.EgressRule) []store.EgressRule {
+	comp := map[store.EgressRule]bool{}
+	for _, cr := range compliance.DenyRules() {
+		comp[store.EgressRule{Kind: cr.Kind, Pattern: cr.Pattern}] = true
+	}
+	out := make([]store.EgressRule, 0, len(all))
+	for _, r := range all {
+		if comp[r] {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
