@@ -468,6 +468,27 @@ ssh -o 'ProxyCommand=ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 - **可观测**：`GET /api/runs/{id}/depth` 新增 `stagnation` 快照（`last_progress_at / progress_signals / idle_minutes / consec_timeouts / consec_backend_errors / exit_reason`）。
 - **验证**：5 个看门狗单测 + 全量 `kernel/orch` 测试通过；部署后线上 depth API 已返回实时 `stagnation` 字段（`progress_signals: 2`），13 个运行中任务正常推进。
 
+### 14.7 凭据噪声治理、Bot 凭据直连工具与调度饥饿修复（2027-01-01，已上线）
+
+针对线上核查发现的三个问题（凭据库 6100+ 行 92% 为无用凭据、Bot 看不到明文/只能开 Worker 验证、Worker 排队饥饿）的根因修复：
+
+- **凭据噪声源头过滤**（`next/credvault/filter.go` + `vault.go`）
+  - `Ingest` 一律拒绝 `ya29.*` 临时 Google OAuth access token（约 1 小时过期，此前线上 660+ 行、绝大多数 `oauth_revoked`）。
+  - 自动来源（`sandbox_file` / `notes` / `auto_bash` / `loot`）经 `ShouldSkipAutoIngest` 过滤：残缺的 service_account JSON、无 verifier 的 `credential` 占位符不入库；worker 显式 claim 与主人手动录入不受该过滤影响（保留人工可控性）。
+  - `extractKeysFromText` 在收割阶段就跳过 `ya29.`，不再对临时 token 反复判活。
+  - `probeBatch` 的 `ListCredentialsNeedingProbe` 增加冷却：永久死类（revoked/oauth_revoked/billing_depleted/malformed_secret/incomplete_pair/unsupported_verifier/proxy_blocked）不再被反复探测；`network_error` 6 小时冷却。
+  - **存量一次性清理**（`RunNoisePruneIfNeeded`，幂等 setting 标记 `credential_noise_prune_version=1`）：删除 `oauth_revoked`、`malformed_secret`、`incomplete_pair`、`kind=google_access_token`、以及 `provider IN ('credential','openai_compatible') AND status_class='unsupported_verifier'` 的行。真正 revoked 的 AI Studio/OpenAI/GitHub key 仍保留为去重墓碑（避免重新入库重复探测），UI 默认折叠在 dead 组。
+- **Bot 原生凭据工具**（`next/agents/credential_tools.go`，总管与专家 Bot 均可用）
+  - `search_credentials`：按关键词/组/状态类/分类/provider 查凭据库，返回**完整明文 secret** + 判活状态 + 来源任务 ID，只读不探测；替代「为看明文开 Worker」。
+  - `probe_credential`：宿主侧单 key 复验（`credvault.ProbeByID` / `Ingest+Probe`，经 `proxyhttp` 代理沙箱与合规门禁，几秒返回），不走 Docker Worker 队列。
+  - Bot 提示词明确：查/验单个 key 必须用这两个工具，禁止为此 `launch_run` / `verify_in_sandbox`。
+- **调度与队列修复**（`next/manager/manager.go`）
+  - CPU 压力暂停时（仅 CPU 高压、非内存/磁盘硬压力、非 LLM 冷却），`origin='verification'` 的短验证 worker 仍可放行；普通排队任务继续等待。
+  - 目标主机租约（`target_lease_enabled`）不再阻塞/占用 verification worker：验证 worker 本来就是要对正在深挖的同一主机做交互测试。
+  - Bot 自身 `max_concurrent_runs` 配额增加饥饿逃生：排队超过 10 分钟的任务不再被 Bot 自己的配额卡死（配额只抑制突发启动）。
+  - 顺带修复两处存量 bug：`scanBot` 未把 `pgx.ErrNoRows` 映射为 `ErrNotFound` 导致 `GetChiefBot`/`GetBot` 找不到记录时报原始错误；`EnqueueWakeup` 在并发插入冲突时同语句快照看不到胜出行会报 `no rows`，现增加二次读兜底。
+- **测试**：`next/credvault/filter_test.go`、`next/agents/credential_tools_test.go`、`scheduler_extra_test.go`、`scheduler_pressure_test.go`（租约绕过、CPU 压力放行验证、凭据明文搜索与合规门禁短路）与全量 `next/agents` 集成测试（本地 PostgreSQL）通过。
+
 ## 15. 已知遗留优化候选（未在本轮实施，供后续排期）
 
 以下项已在评审中识别，但因风险或工作量暂未在本轮落地：

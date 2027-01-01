@@ -791,6 +791,14 @@ func (s *Store) EnqueueWakeup(ctx context.Context, w *Wakeup) (bool, error) {
         SELECT id, run_at, created_at, false FROM v2_wakeups WHERE agent=$1 AND dedupe_key=$3
         LIMIT 1`,
 		w.Agent, w.Kind, w.DedupeKey, w.Payload, w.Status, w.RunAt).Scan(&w.ID, &w.RunAt, &w.CreatedAt, &created)
+	if err != nil && errors.Is(err, pgx.ErrNoRows) {
+		// Under READ COMMITTED the statement snapshot cannot see a row a concurrent
+		// producer inserted milliseconds ago (ON CONFLICT DO NOTHING skipped ours),
+		// so re-read the winning row in a fresh statement.
+		err = s.pool.QueryRow(ctx, `SELECT id, run_at, created_at FROM v2_wakeups WHERE agent=$1 AND dedupe_key=$2 LIMIT 1`,
+			w.Agent, w.DedupeKey).Scan(&w.ID, &w.RunAt, &w.CreatedAt)
+		return false, err
+	}
 	return err == nil && created, err
 }
 

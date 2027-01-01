@@ -49,6 +49,7 @@ type CredentialFilter struct {
 	StatusClass string
 	Group       string // available | pending | dead
 	Category    string
+	Provider    string // optional provider filter (e.g. aistudio, openai, google_oauth)
 	HTTPStatus  int
 	Query       string // non-secret metadata SQL filter (legacy)
 	Search      string // case-insensitive search across secret plaintext AND metadata
@@ -217,6 +218,10 @@ func (s *Store) ListCredentialsFiltered(ctx context.Context, f CredentialFilter,
 		args = append(args, f.Category)
 		conds = append(conds, `category=$`+itoaSQL(len(args)))
 	}
+	if f.Provider != "" && f.Provider != "all" {
+		args = append(args, f.Provider)
+		conds = append(conds, `provider=$`+itoaSQL(len(args)))
+	}
 	if f.HTTPStatus > 0 {
 		args = append(args, f.HTTPStatus)
 		conds = append(conds, `http_status=$`+itoaSQL(len(args)))
@@ -267,8 +272,14 @@ func (s *Store) ListCredentialsNeedingProbe(ctx context.Context, minAgeMinutes i
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	// Never re-probe permanently unverifiable / dead classes (they keep coarse
+	// status='unverified' or 'error' but will never flip); transient network
+	// errors get a 6h cooldown instead of being hammered every janitor tick.
 	rows, err := s.pool.Query(ctx, `SELECT `+credCols+` FROM v2_credentials
-        WHERE status IN ('unverified', 'error') AND (last_checked_at IS NULL OR last_checked_at < now() - make_interval(mins => $1))
+        WHERE status IN ('unverified', 'error')
+          AND status_class NOT IN ('revoked','oauth_revoked','billing_depleted','malformed_secret','incomplete_pair','unsupported_verifier','proxy_blocked')
+          AND (status_class <> 'network_error' OR last_checked_at IS NULL OR last_checked_at < now() - interval '6 hours')
+          AND (last_checked_at IS NULL OR last_checked_at < now() - make_interval(mins => $1))
         ORDER BY last_checked_at ASC NULLS FIRST LIMIT $2`, minAgeMinutes, limit)
 	if err != nil {
 		return nil, err
@@ -557,4 +568,23 @@ func (s *Store) ApplyBackfillRow(ctx context.Context, id int64, kind, provider, 
         kind=$2, provider=$3, category=$4, identity_hint=$5, status=$6, status_class=$7, http_status=$8, model_callable=$9
         WHERE id=$1`, id, kind, provider, category, hint, coarse, class, httpStatus, modelCallable && class == ClassLiveCallable)
 	return err
+}
+
+// PruneNoiseCredentials deletes credential rows that are inherently useless noise:
+//   - ephemeral Google OAuth access tokens (ya29.*, expire in ~1h) and revoked OAuth tokens
+//   - malformed / truncated secrets and incomplete key pairs (no verifier can ever use them)
+//   - generic placeholder rows (provider='credential' / 'openai_compatible') that no
+//     Stage-2 verifier pack can check (unsupported_verifier)
+//
+// Real revoked keys (AI Studio / OpenAI / GitHub etc.) are kept as dedup tombstones so
+// the janitor does not re-probe the same dead secret; they are collapsed in the UI dead group.
+func (s *Store) PruneNoiseCredentials(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM v2_credentials
+        WHERE status_class IN ('oauth_revoked','malformed_secret','incomplete_pair')
+           OR kind = 'google_access_token'
+           OR (provider IN ('credential','openai_compatible') AND status_class = 'unsupported_verifier')`)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

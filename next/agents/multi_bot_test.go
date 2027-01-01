@@ -121,7 +121,7 @@ func testSetup(t *testing.T, provFn func(ctx context.Context, b *store.Bot) (llm
 		InjectLLM: func(cfg *models.Config) (llm.Provider, string, error) { return &scriptedLLM{}, cfg.Model, nil },
 	}, st, mm)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("manager.New: %v", err)
 	}
 	t.Cleanup(mgr.Close)
 
@@ -132,7 +132,7 @@ func testSetup(t *testing.T, provFn func(ctx context.Context, b *store.Bot) (llm
 	}
 	svc := NewService(Config{DataDir: t.TempDir(), DisableBackgroundLoops: true, InjectProvider: provFn}, st, mgr)
 	if err := svc.Start(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("svc.Start: %v", err)
 	}
 	t.Cleanup(svc.Close)
 	return svc, mgr, st
@@ -450,6 +450,11 @@ func TestManagerTargetHostLeaseAndBotQuota(t *testing.T) {
 	svc, mgr, st := testSetup(t, nil)
 	_ = svc
 	ctx := context.Background()
+	// Target lease is off by default since the full-auto rewrite; this test explicitly
+	// verifies the lease governor when an operator turns it on.
+	if _, err := mgr.Settings().Update(ctx, json.RawMessage(`{"autoscale":{"target_lease_enabled":true}}`)); err != nil {
+		t.Fatal(err)
+	}
 	b1, _ := svc.CreateBotForOperator(ctx, CreateBotInput{Name: "bquota1", Title: "B1", RoleTemplate: "custom"})
 	capOne := 1
 	_, _ = svc.UpdateBot(ctx, b1.ID, UpdateBotInput{MaxConcurrentRuns: &capOne}, "admin")

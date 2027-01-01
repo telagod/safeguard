@@ -86,6 +86,15 @@ func (s *Service) Ingest(ctx context.Context, c *store.Credential) (*store.Crede
 		return nil, fmt.Errorf("empty secret")
 	}
 	NormalizeCredentialIdentity(c)
+	// Noise gate: ephemeral Google OAuth access tokens (ya29.*, expire ~1h) are
+	// never worth storing even from explicit claims; other low-value shapes are
+	// filtered only for automatic harvesting so deliberate claims are preserved.
+	if IsEphemeralGoogleAccessToken(c.Secret) {
+		return nil, fmt.Errorf("skipped ephemeral Google OAuth access token (ya29.* expires within ~1h)")
+	}
+	if IsAutoSource(c.SourceKind) && ShouldSkipAutoIngest(c) {
+		return nil, fmt.Errorf("skipped low-value auto-harvested credential")
+	}
 	out, err := s.st.UpsertCredential(ctx, c, s.encrypt)
 	if err != nil {
 		return nil, err
@@ -275,6 +284,7 @@ func (s *Service) RunJanitorLoop(ctx context.Context, workspaceRoot string) {
 	case <-initT.C:
 		go s.st.BackfillStatusClasses(context.Background())
 		go s.RunTaxonomyBackfillIfNeeded(context.Background())
+		s.RunNoisePruneIfNeeded(ctx)
 		s.fixMisclassifiedGoogleKeys(ctx)
 		s.harvestWorkspaceFiles(ctx, workspaceRoot)
 		s.probeBatch(ctx)
@@ -305,7 +315,10 @@ func extractKeysFromText(text string) []string {
 		if len(k) < 18 || len(k) > 600 || seen[k] || strings.Contains(k, "...") || strings.Contains(k, "***") || strings.Contains(k, " ") {
 			return
 		}
-		// Skip pure placeholders
+		// Skip pure placeholders and ephemeral Google OAuth access tokens (expire ~1h).
+		if IsEphemeralGoogleAccessToken(k) {
+			return
+		}
 		low := strings.ToLower(k)
 		if strings.Contains(low, "your_") || strings.Contains(low, "example") || strings.Contains(low, "redacted") {
 			return
@@ -554,4 +567,26 @@ func NormalizeCredentialIdentity(c *store.Credential) {
 			c.Kind = "gemini"
 		}
 	}
+}
+
+// SearchPlaintext returns decrypted credentials for the Bot/API credential
+// lookup tools. It never probes; callers may separately call Probe(id).
+func (s *Service) SearchPlaintext(ctx context.Context, f store.CredentialFilter) ([]*store.Credential, int, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
+	if f.Limit > 200 {
+		f.Limit = 200
+	}
+	items, total, _, err := s.st.ListCredentialsFiltered(ctx, f, s.decrypt)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
+// ProbeByID re-runs liveness verification on one stored credential and returns
+// the updated plaintext record.
+func (s *Service) ProbeByID(ctx context.Context, id int64) (*store.Credential, error) {
+	return s.Probe(ctx, id)
 }

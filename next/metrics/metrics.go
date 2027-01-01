@@ -286,6 +286,22 @@ func (m *Monitor) Snapshot() Snapshot {
 	return out
 }
 
+// OverrideHostSample injects a synthetic host sample (tests / deterministic
+// scheduler simulations).
+func (m *Monitor) OverrideHostSample(cpu, mem, disk float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.history = append(m.history, HostSample{
+		TS: time.Now().Unix(), CPUPercent: cpu, CPUEMA: cpu,
+		MemPercent: mem, MemEMA: mem, DiskPercent: disk,
+	})
+	if len(m.history) > m.maxHist {
+		m.history = m.history[len(m.history)-m.maxHist:]
+	}
+	m.ema = cpu
+	m.memEMA = mem
+}
+
 // HostPressure returns the latest CPU and memory percentages (EMA-smoothed).
 func (m *Monitor) HostPressure() (cpuPct, memPct float64) {
 	m.mu.RLock()

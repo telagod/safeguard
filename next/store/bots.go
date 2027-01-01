@@ -143,7 +143,7 @@ func scanBot(row pgx.Row) (*Bot, error) {
 	if err := row.Scan(&b.ID, &b.Name, &b.Title, &b.RoleTemplate, &b.Soul, &b.ModelProfileID, &b.IsChief, &b.Enabled, &b.Autonomy,
 		&b.MaxConcurrentRuns, &b.PublicLaunchRequiresApproval,
 		&b.State, &b.LastSummary, &b.LastError, &b.TurnsTotal, &b.HomeChatID, &b.CreatedBy, &b.CreatedAt, &b.UpdatedAt); err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, err

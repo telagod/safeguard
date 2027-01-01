@@ -777,18 +777,29 @@ func (m *Manager) scheduleOnce() {
 	if !paused && !unlimitedConcurrent && running >= maxC {
 		reason = fmt.Sprintf("并发已满（%d/%d）", running, maxC)
 	}
-	// Hard pressure / host-pressure hysteresis / LLM cooling block EVERYTHING.
+	// Hard pressure / host-pressure hysteresis / LLM cooling block ordinary runs.
 	// The AIMD soft target cap only throttles ordinary background runs: interactive
 	// verification runs (origin='verification') and runs queued > 10 minutes bypass
 	// it so infinite DeepLoop runs never starve new work forever.
 	hardPaused := paused && !strings.HasPrefix(reason, "CPU 自适应稳态并发控制")
+	memDiskPressure := mem >= float64(s.Autoscale.PressureMemHigh) || disk >= float64(s.Autoscale.PressureDiskHigh)
+	// During CPU-only pressure pauses still let short interactive verification runs
+	// through (memory/disk pressure and LLM cooling block everything).
+	verifyOnly := false
+	if hardPaused {
+		if memDiskPressure || !strings.Contains(reason, "压力") {
+			m.mu.Lock()
+			m.paused = true
+			m.pausedReason = reason
+			m.mu.Unlock()
+			return
+		}
+		verifyOnly = true
+	}
 	m.mu.Lock()
 	m.paused = paused || (!unlimitedConcurrent && running >= maxC)
 	m.pausedReason = reason
 	m.mu.Unlock()
-	if hardPaused {
-		return
-	}
 	if paused {
 		// Soft AIMD pause: still admit verification runs and starvation-aged queued runs.
 		m.mu.Lock()
@@ -858,14 +869,19 @@ func (m *Manager) scheduleOnce() {
 		})
 		var chosen *store.Run
 		for _, cand := range queued {
+			candAge := time.Since(cand.CreatedAt)
 			if paused {
-				age := time.Since(cand.CreatedAt)
-				if cand.Origin != "verification" && age < 10*time.Minute {
-					continue // soft-pause throttles non-urgent candidates only
+				if cand.Origin != "verification" {
+					if verifyOnly || candAge < 10*time.Minute {
+						continue // pressure pause throttles non-urgent candidates only
+					}
 				}
 			}
 			// Per-bot concurrent cap (only when bot_id is assigned and exists).
-			if cand.BotID != "" {
+			// Starvation escape: a run queued > 10 minutes on a Bot whose long
+			// DeepLoop run holds the Bot's own cap may proceed (the cap protects
+			// bursty launches, not means to starve new work forever).
+			if cand.BotID != "" && candAge < 10*time.Minute {
 				if !botKnown[cand.BotID] {
 					botKnown[cand.BotID] = true
 					if b, berr := m.store.GetBot(ctx, cand.BotID); berr == nil {
@@ -877,8 +893,10 @@ func (m *Manager) scheduleOnce() {
 					continue
 				}
 			}
-			// Target host lease: skip candidates sharing a host with a running or already-picked run.
-			if targetLease {
+			// Target host lease: skip ordinary candidates sharing a host with a running
+			// or already-picked run. Interactive verification workers are exempt —
+			// they deliberately test the same host the deep run is working on.
+			if targetLease && cand.Origin != "verification" {
 				conflict := false
 				for _, h := range store.RunTargetKeys(cand) {
 					if lockedHosts[h] {
@@ -897,7 +915,7 @@ func (m *Manager) scheduleOnce() {
 			return
 		}
 		r := chosen
-		if targetLease {
+		if targetLease && r.Origin != "verification" {
 			for _, h := range store.RunTargetKeys(r) {
 				lockedHosts[h] = true
 			}
