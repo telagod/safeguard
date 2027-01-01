@@ -1157,6 +1157,7 @@
   "No matching bots": "没有匹配的 Bot",
   "No bots yet": "暂无 Bot",
   "{count} active tasks": "{count} 个进行中任务",
+  "{count} active": "{count} 个活跃",
   "Give me a target or goal and I will coordinate specialist bots to get it done.": "给我一个目标或要求，我会协调专家 Bot 去完成。",
   "I map attack surfaces, subdomains, ports and fingerprints.": "我负责子域名、端口与 Web 指纹测绘。",
   "I verify vulnerabilities with PoCs and collect evidence.": "我负责漏洞 PoC 验证与证据收集。",

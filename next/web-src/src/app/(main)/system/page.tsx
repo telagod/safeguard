@@ -681,7 +681,7 @@ export default function SystemPage() {
                                     verified: run.hyp_verified ?? 0,
                                     total: run.hyp_total ?? 0,
                                   })}
-                                  {(run.hyp_active ?? 0) > 0 ? ` (${run.hyp_active} active)` : ""}
+                                  {(run.hyp_active ?? 0) > 0 ? ` (${t("{count} active", { count: run.hyp_active ?? 0 })})` : ""}
                                 </span>
                               </>
                             )}

@@ -289,9 +289,18 @@ export function DenyRulesDialog({
   const nextKey = React.useRef(1);
   const [rows, setRows] = React.useState<KeyedRule[]>([]);
   const [saving, setSaving] = React.useState(false);
+  // Seed rows only when the dialog opens (or switches to another run) so background
+  // polling refreshes of userDenyRules never wipe unsaved edits while it stays open.
+  const seededRef = React.useRef<{ open: boolean; runId: string | null }>({ open: false, runId: null });
 
   React.useEffect(() => {
-    if (!open || !run) return;
+    if (!open || !run) {
+      seededRef.current = { open: false, runId: null };
+      return;
+    }
+    const prev = seededRef.current;
+    if (prev.open && prev.runId === run.id) return;
+    seededRef.current = { open: true, runId: run.id };
     const sourceRules = userDenyRules ?? run.deny_rules ?? [];
     setRows(
       sourceRules.map((rule) => ({

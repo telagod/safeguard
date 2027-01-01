@@ -112,7 +112,7 @@ export function AutomationSection({
       setAutoError(t("Max concurrency cap must be between 1 and 256 and >= max concurrent runs"));
       return;
     }
-    if (Number.isNaN(minC) || minC < 1 || (maxC > 0 && minC > maxC) || minC > capC) {
+    if (Number.isNaN(minC) || minC < 1 || (maxC > 0 && minC > maxC)) {
       setAutoError(t("Min concurrent runs must be >= 1 and <= max concurrent runs"));
       return;
     }

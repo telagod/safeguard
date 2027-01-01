@@ -803,7 +803,14 @@ export default function CredentialsPage() {
               key={group}
               group={group}
               expanded={activeGroup === group ? true : groupOpen[group]}
-              onToggleExpand={() => toggleGroup(group)}
+              onToggleExpand={() => {
+                if (activeGroup === group) {
+                  setActiveGroup("all");
+                  setGroupOpen((prev) => ({ ...prev, [group]: false }));
+                } else {
+                  toggleGroup(group);
+                }
+              }}
               category={category}
               provider={provider}
               httpStatus={httpStatus}
