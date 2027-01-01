@@ -49,9 +49,21 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
+	var catCountsOverride map[string]int
+	providerFilter := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if providerFilter == "all" {
+		providerFilter = ""
+	}
 	f := store.CredentialFilter{
 		Status: r.URL.Query().Get("status"), StatusClass: classFilter, Group: groupFilter,
-		Category: categoryFilter, HTTPStatus: httpStatus, Search: q, Limit: limit, Offset: offset,
+		Category: categoryFilter, Provider: providerFilter, HTTPStatus: httpStatus, Search: q, Limit: limit, Offset: offset,
+	}
+	// Provider facet counts: when a provider filter is active, compute category counts
+	// for that provider so the category tabs don't mix in other providers' totals.
+	if providerFilter != "" {
+		if pc, perr := s.Store.CredentialCategoryCountsForProvider(r.Context(), providerFilter); perr == nil && pc != nil {
+			catCountsOverride = pc
+		}
 	}
 	items, total, counts, err := s.Store.ListCredentialsFiltered(r.Context(), f, func(enc string) string {
 		return v.DecryptString(enc)
@@ -69,9 +81,14 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	groupCounts := store.GroupCounts(classCounts)
 	catCounts := s.credentialCategoryCountsCached(r)
+	if catCountsOverride != nil {
+		catCounts = catCountsOverride
+	}
+	provCounts := s.credentialProviderCountsCached(r)
 	writeJSON(w, 200, map[string]any{
 		"items": items, "total": total, "counts": counts, "class_counts": classCounts,
-		"group_counts": groupCounts, "category_counts": catCounts, "limit": limit, "offset": offset,
+		"group_counts": groupCounts, "category_counts": catCounts, "provider_counts": provCounts,
+		"limit": limit, "offset": offset,
 	})
 }
 
@@ -194,4 +211,26 @@ func (s *Server) credentialCategoryCountsCached(r *http.Request) map[string]int 
 	credCatCountsCache.cat = cat
 	credCatCountsCache.at = time.Now()
 	return cat
+}
+
+var credProviderCountsCache struct {
+	mu   sync.Mutex
+	data map[string]int
+	at   time.Time
+}
+
+// credentialProviderCountsCached returns full-vault counts grouped by provider (10s cache).
+func (s *Server) credentialProviderCountsCached(r *http.Request) map[string]int {
+	credProviderCountsCache.mu.Lock()
+	defer credProviderCountsCache.mu.Unlock()
+	if credProviderCountsCache.data != nil && time.Since(credProviderCountsCache.at) < 10*time.Second {
+		return credProviderCountsCache.data
+	}
+	counts, err := s.Store.CredentialProviderCounts(r.Context())
+	if err != nil {
+		return credProviderCountsCache.data
+	}
+	credProviderCountsCache.data = counts
+	credProviderCountsCache.at = time.Now()
+	return counts
 }

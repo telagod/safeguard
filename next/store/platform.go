@@ -208,8 +208,12 @@ func (s *Store) UsageByRun(ctx context.Context, days int) ([]UsageSummary, error
 	rows, err := s.pool.Query(ctx, `SELECT u.run_id, count(*), count(*) FILTER (WHERE u.status<>'ok'),
         COALESCE(sum(u.input_tokens),0), COALESCE(sum(u.output_tokens),0),
         COALESCE(sum(u.cache_read_tokens),0), COALESCE(sum(u.cache_write_tokens),0),
+        COALESCE(sum(u.input_tokens::float8/1e6 * COALESCE(m.price_input_per_m,0) +
+            u.output_tokens::float8/1e6 * COALESCE(m.price_output_per_m,0) +
+            u.cache_read_tokens::float8/1e6 * COALESCE(m.price_cache_read_per_m,0) +
+            u.cache_write_tokens::float8/1e6 * COALESCE(m.price_cache_write_per_m,0)),0),
         COALESCE(avg(u.latency_ms),0)
-        FROM v2_llm_usage u
+        FROM v2_llm_usage u LEFT JOIN v2_model_configs m ON m.id=u.profile_id
         WHERE u.created_at >= now() - make_interval(days => $1) AND u.run_id <> ''
         GROUP BY 1 ORDER BY (COALESCE(sum(u.input_tokens),0)+COALESCE(sum(u.output_tokens),0)) DESC LIMIT 100`, days)
 	if err != nil {
@@ -219,11 +223,38 @@ func (s *Store) UsageByRun(ctx context.Context, days int) ([]UsageSummary, error
 	var out []UsageSummary
 	for rows.Next() {
 		var x UsageSummary
-		if err := rows.Scan(&x.ProfileName, &x.Calls, &x.Errors, &x.InputTokens, &x.OutputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.AvgLatencyMS); err != nil {
+		if err := rows.Scan(&x.ProfileName, &x.Calls, &x.Errors, &x.InputTokens, &x.OutputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.CostEUR, &x.AvgLatencyMS); err != nil {
 			return nil, err
 		}
 		// ProfileName field carries the run id for this grouping.
 		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// ListRecentUsageSince returns the latest calls within the last `days` days.
+func (s *Store) ListRecentUsageSince(ctx context.Context, days, limit int) ([]LLMUsage, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 1000
+	}
+	if days < 1 {
+		days = 30
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, run_id, round, purpose, profile_id, profile_name, model, format,
+        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, latency_ms, status, error_class, created_at
+        FROM v2_llm_usage WHERE created_at >= now() - make_interval(days => $1) ORDER BY id DESC LIMIT $2`, days, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LLMUsage
+	for rows.Next() {
+		var u LLMUsage
+		if err := rows.Scan(&u.ID, &u.RunID, &u.Round, &u.Purpose, &u.ProfileID, &u.ProfileName, &u.Model, &u.Format,
+			&u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens, &u.LatencyMS, &u.Status, &u.ErrorClass, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }

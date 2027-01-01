@@ -210,7 +210,13 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 5000 {
 		limit = 1000
 	}
-	list, err := s.Store.ListRecentUsage(r.Context(), limit)
+	var list []store.LLMUsage
+	var err error
+	if days, derr := strconv.Atoi(r.URL.Query().Get("days")); derr == nil && days >= 1 && days <= 3650 {
+		list, err = s.Store.ListRecentUsageSince(r.Context(), days, limit)
+	} else {
+		list, err = s.Store.ListRecentUsage(r.Context(), limit)
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

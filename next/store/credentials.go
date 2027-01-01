@@ -588,3 +588,39 @@ func (s *Store) PruneNoiseCredentials(ctx context.Context) (int64, error) {
 	}
 	return tag.RowsAffected(), nil
 }
+
+// CredentialCategoryCountsForProvider returns category counts limited to one provider.
+func (s *Store) CredentialCategoryCountsForProvider(ctx context.Context, provider string) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT category, count(*) FROM v2_credentials WHERE provider=$1 GROUP BY 1`, provider)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int
+		if rows.Scan(&k, &n) == nil {
+			out[k] = n
+		}
+	}
+	return out, nil
+}
+
+// CredentialProviderCounts returns full-vault counts grouped by provider.
+func (s *Store) CredentialProviderCounts(ctx context.Context) (map[string]int, error) {
+	out := map[string]int{}
+	rows, err := s.pool.Query(ctx, `SELECT provider, count(*) FROM v2_credentials WHERE provider <> '' GROUP BY 1 ORDER BY 2 DESC`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var n int
+		if rows.Scan(&k, &n) == nil {
+			out[k] = n
+		}
+	}
+	return out, nil
+}
