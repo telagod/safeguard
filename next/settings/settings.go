@@ -82,10 +82,10 @@ type Retention struct {
 	// L0 (credentials/loot/PoC) and L1 (reports/NOTES/ledger/sessions) are NEVER deleted.
 	RunDays int `json:"run_days"`
 
-	DiskSoftPercent       int `json:"disk_soft_percent,omitempty"`       // default 62
-	DiskHardPercent       int `json:"disk_hard_percent,omitempty"`       // default 72
-	SessionCompressDays   int `json:"session_compress_days,omitempty"`   // default 3
-	HTTPKeepDays          int `json:"http_keep_days,omitempty"`          // default 7
+	DiskSoftPercent     int `json:"disk_soft_percent,omitempty"`     // default 62
+	DiskHardPercent     int `json:"disk_hard_percent,omitempty"`     // default 72
+	SessionCompressDays int `json:"session_compress_days,omitempty"` // default 3
+	HTTPKeepDays        int `json:"http_keep_days,omitempty"`        // default 7
 }
 
 // Notify global settings.
@@ -141,6 +141,17 @@ type Agents struct {
 	// AutoModelSelect picks each bot's model profile from historical per-profile
 	// success rate / latency instead of the static default (0 = off).
 	AutoModelSelect bool `json:"auto_model_select"`
+
+	// Stagnation watchdog (DeepLoop has NO round/time cap; these govern graceful
+	// exit only when a run stops producing progress or its sandbox dies).
+	// 0 = built-in defaults (45m soft nudge, 120m hard exit, 10m nudge cadence,
+	// 6 consecutive timeouts within 30m, 8 consecutive backend errors).
+	StagnationNoProgressMin int `json:"stagnation_no_progress_min"`
+	StagnationHardExitMin   int `json:"stagnation_hard_exit_min"`
+	StagnationNudgeMin      int `json:"stagnation_nudge_min"`
+	SandboxStallTimeouts    int `json:"sandbox_stall_timeouts"`
+	SandboxStallWindowMin   int `json:"sandbox_stall_window_min"`
+	SandboxErrorBurst       int `json:"sandbox_error_burst"`
 }
 
 // Settings is the full settings document (secrets included, server-side only).
@@ -179,6 +190,12 @@ func Default() Settings {
 			PatrolBackoffMinutes:    60,
 			PatrolBackoffCapMinutes: 480,
 			KnowledgeRetrieval:      true,
+			StagnationNoProgressMin: 45,
+			StagnationHardExitMin:   120,
+			StagnationNudgeMin:      10,
+			SandboxStallTimeouts:    6,
+			SandboxStallWindowMin:   30,
+			SandboxErrorBurst:       8,
 		},
 	}
 }
@@ -408,6 +425,24 @@ func withDefaults(s Settings) Settings {
 	}
 	if s.Agents.PatrolBackoffCapMinutes <= 0 {
 		s.Agents.PatrolBackoffCapMinutes = d.Agents.PatrolBackoffCapMinutes
+	}
+	if s.Agents.StagnationNoProgressMin <= 0 {
+		s.Agents.StagnationNoProgressMin = d.Agents.StagnationNoProgressMin
+	}
+	if s.Agents.StagnationHardExitMin <= 0 {
+		s.Agents.StagnationHardExitMin = d.Agents.StagnationHardExitMin
+	}
+	if s.Agents.StagnationNudgeMin <= 0 {
+		s.Agents.StagnationNudgeMin = d.Agents.StagnationNudgeMin
+	}
+	if s.Agents.SandboxStallTimeouts <= 0 {
+		s.Agents.SandboxStallTimeouts = d.Agents.SandboxStallTimeouts
+	}
+	if s.Agents.SandboxStallWindowMin <= 0 {
+		s.Agents.SandboxStallWindowMin = d.Agents.SandboxStallWindowMin
+	}
+	if s.Agents.SandboxErrorBurst <= 0 {
+		s.Agents.SandboxErrorBurst = d.Agents.SandboxErrorBurst
 	}
 	if s.Retention.UsageDays <= 0 && s.Retention.EventsDays == 0 && s.Retention.EgressDays == 0 && s.Retention.RunDays == 0 {
 		s.Retention.UsageDays = d.Retention.UsageDays

@@ -112,6 +112,17 @@ type Config struct {
 	// InitPassBudget bounds the initial recon turn count (default 14 outer turns).
 	InitPassBudget int
 
+	// Stagnation watchdog: DeepLoop runs have no round/wall-clock cap, but a run
+	// that produces no progress signal for a long time (or whose sandbox is dead)
+	// exits gracefully to release the concurrency slot. Zero values use defaults
+	// (45m soft nudge, 2h hard exit, 6 consecutive timeouts in 30m, 8 backend errors).
+	StagnationNoProgress    time.Duration
+	StagnationHardExit      time.Duration
+	StagnationNudgeInterval time.Duration
+	SandboxStallTimeouts    int
+	SandboxStallWindow      time.Duration
+	SandboxErrorBurst       int
+
 	// Forks (host-spawned read-only scouts). Default enabled; DisableForks turns off.
 	DisableForks      bool
 	ForkMaxConcurrent int
@@ -210,6 +221,17 @@ type Orch struct {
 	// resumeRound is the highest round number seen in a replayed journal so a
 	// restarted run keeps its MaxRounds budget instead of resetting to zero.
 	resumeRound int
+
+	// Stagnation watchdog state (see stagnation.go).
+	stagMu               sync.Mutex
+	stagLastProgress     time.Time
+	stagLastNudge        time.Time
+	stagProgressSignals  int64
+	stagConsecTimeouts   int
+	stagConsecBackendErr int
+	stagTimeoutTimes     []time.Time
+	stagExitReason       string
+	nowFn                func() time.Time
 }
 
 // New constructs an Orch. It creates WorkDir and opens (or resumes) run.jsonl.

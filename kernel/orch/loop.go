@@ -90,6 +90,11 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 	globalCompactions := 0
 	stopReason := "completed"
 	done := false
+	o.stagMu.Lock()
+	if o.stagLastProgress.IsZero() {
+		o.stagLastProgress = o.now()
+	}
+	o.stagMu.Unlock()
 
 	if err := o.deploySandboxHelpers(ctx, sandboxWorkdir); err != nil {
 		o.emit("verify", 0, "沙箱 helper 部署警告："+err.Error())
@@ -146,6 +151,13 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 						break
 					}
 				}
+				if exitReason, nudge := o.checkStagnation(); exitReason != "" {
+					stopReason = exitReason
+					o.emitData("status", res.Rounds, "任务优雅退出："+nudge, map[string]any{"stop_reason": exitReason, "graceful": true})
+					break
+				} else if nudge != "" {
+					o.emitData("stagnation", res.Rounds, nudge, map[string]any{"msg_kind": "stagnation", "watchdog": true})
+				}
 				o.reopenExhaustedForDeepCycle()
 				o.runDeepExpansionCycle(ctx, sandboxWorkdir, &res, o.expansionCycle)
 				hyp = o.ledger.NextOpen(o.cfg.MaxHypothesisAttempts)
@@ -191,7 +203,22 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 			stopReason = "bot_wrap_up"
 			break
 		}
+		if exitReason, nudge := o.checkStagnation(); exitReason != "" {
+			stopReason = exitReason
+			o.emitData("status", res.Rounds, "任务优雅退出："+nudge, map[string]any{"stop_reason": exitReason, "graceful": true})
+			break
+		} else if nudge != "" {
+			o.emitData("stagnation", res.Rounds, nudge, map[string]any{"msg_kind": "stagnation", "watchdog": true})
+		}
 		switch seg.Kind {
+		case "stagnation":
+			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypOpen })
+			_, why := o.GracefulExitRequested()
+			if why == "" {
+				why = "stagnation"
+			}
+			stopReason = why
+			goto finish
 		case "timeout", "cancelled":
 			o.ledger.Mutate(hyp.ID, func(h *Hypothesis) { h.Status = HypOpen })
 			stopReason = seg.Kind
@@ -256,6 +283,9 @@ func (o *Orch) runPrimary(ctx context.Context) primaryResult {
 				h.PriorityScore += scoreDelta
 			})
 			if vStatus == HypRefuted {
+				o.stagMu.Lock()
+				o.markProgressLocked("hypothesis_refuted")
+				o.stagMu.Unlock()
 				o.emitData("hypothesis_closed", res.Rounds, "战线 "+hyp.ID+" 已证伪："+lastErrVal, map[string]any{"hypothesis_id": hyp.ID, "hyp_title": hyp.Title, "outcome": "refuted", "reason": lastErrVal})
 				o.ledger.RecordDeadEnd(hyp.Title + " (" + hyp.Target + "): " + clipRunesStr(lastErrVal, 160))
 			} else if deadEntry != "" {
@@ -452,6 +482,13 @@ func (o *Orch) runAttackSegment(
 	baseCompactions := int(localCompactions.Load())
 	_ = baseCompactions
 	preStepStop := func() bool {
+		// Fast sandbox-stall check: consecutive command timeouts / backend errors
+		// inside this segment can abort the LLM loop without waiting for the
+		// outer boundary, releasing the concurrency slot promptly.
+		if o.stagnationStopRequested() {
+			out.Kind = "stagnation"
+			return true
+		}
 		if !o.cfg.DisableRestart && int(localCompactions.Load()) >= o.cfg.RestartAfterCompactions {
 			out.Kind = "hot_handoff"
 			return true
@@ -470,6 +507,18 @@ func (o *Orch) runAttackSegment(
 			out.Kind = "step_pause"
 			return true
 		}
+		// Persistent sandbox stalls (timeouts / backend errors) stop the session
+		// early and let the outer watchdog decide graceful exit.
+		o.stagMu.Lock()
+		stalled, why := o.sandboxStalledLocked()
+		if stalled && o.stagExitReason == "" {
+			o.stagExitReason = "sandbox_stalled"
+			o.stagMu.Unlock()
+			o.emitData("status", res.Rounds, "任务优雅退出："+why, map[string]any{"stop_reason": "sandbox_stalled", "graceful": true})
+			out.Kind = "stagnation"
+			return true
+		}
+		o.stagMu.Unlock()
 		return false
 	}
 
@@ -493,6 +542,12 @@ func (o *Orch) runAttackSegment(
 		if ctx.Err() != nil {
 			out.Kind = o.stopReasonForCtx(ctx)
 			out.Err = ctx.Err()
+			return out
+		}
+		if o.stagnationStopRequested() {
+			_, why := o.GracefulExitRequested()
+			out.Kind = "stagnation"
+			out.Text = why
 			return out
 		}
 		res.Rounds = int(o.roundsUsedSnapshot())
@@ -548,6 +603,9 @@ func (o *Orch) runAttackSegment(
 		if stats.ToolCalls > 0 {
 			if o.measureInformationGain(sess, seenOutputHash) {
 				noProgressTools = 0
+				o.stagMu.Lock()
+				o.markProgressLocked("output")
+				o.stagMu.Unlock()
 			} else {
 				noProgressTools += stats.ToolCalls
 			}
@@ -643,6 +701,14 @@ func (o *Orch) runAttackSegment(
 		// Plain text without VERDICT never ends the chain.
 		if stats.ToolCalls == 0 {
 			idleTextCount++
+			if exitReason, nudge := o.checkStagnation(); exitReason != "" {
+				o.emitData("status", res.Rounds, "任务优雅退出："+nudge, map[string]any{"stop_reason": exitReason, "graceful": true})
+				out.Kind = "stagnation"
+				out.Text = nudge
+				return out
+			} else if nudge != "" {
+				o.emitData("stagnation", res.Rounds, nudge, map[string]any{"msg_kind": "stagnation", "watchdog": true})
+			}
 			if idleTextCount >= o.cfg.IdlePromptLimit {
 				out.Kind = "idle"
 				out.Text = o.generateHandoffSummary(ctx, sess, hyp, "idle")
@@ -896,6 +962,16 @@ func maxAssistantSeq(sess *session.Session) int64 {
 // --- PostExecute repeat hints ---
 
 func (o *Orch) postExecute(ctx context.Context, call llm.Block, res kernelTool.Result) kernelTool.Result {
+	if call.Name == "bash" {
+		o.recordSandboxOutcome(res.Content, res.IsError)
+		// A non-timeout, non-error bash run that produced new output is real
+		// forward progress; reset the stagnation clock.
+		if !res.IsError && !strings.Contains(res.Content, "Your command timed out after") && strings.TrimSpace(res.Content) != "" && res.Content != "(no output)" {
+			o.stagMu.Lock()
+			o.markProgressLocked("bash_ok")
+			o.stagMu.Unlock()
+		}
+	}
 	if call.Name != "bash" || o.cfg.RepeatCommandLimit <= 0 {
 		return res
 	}
@@ -1188,6 +1264,9 @@ func (o *Orch) collectLedgerItems(sess *session.Session, afterSeq int64) {
 			}
 			newH, added := o.ledger.AddHypothesis(h.Title, target, h.Kind, h.Location, firstNonEmptyStr(h.Note, h.Reason))
 			if added && newH != nil {
+				o.stagMu.Lock()
+				o.markProgressLocked("hypothesis")
+				o.stagMu.Unlock()
 				o.emitData("hypothesis_new", 0, "新候选战线入账："+h.Title, map[string]any{"hypothesis_id": newH.ID, "hyp_title": h.Title, "hyp_kind": newH.Kind, "target": target, "location": h.Location})
 			}
 		}
@@ -1242,6 +1321,14 @@ func (o *Orch) verifyModelClaimsInSegment(ctx context.Context, sess *session.Ses
 	vds := o.verifier.VerifyAll(ctx, newClaims, sess)
 	roundsSnap := int(o.roundsUsedSnapshot())
 	o.mu.Lock()
+	for _, vd := range vds {
+		if vd.Status == VerdictVerified {
+			o.stagMu.Lock()
+			o.markProgressLocked("verified")
+			o.stagMu.Unlock()
+			break
+		}
+	}
 	var out []Verdict
 	for _, vd := range vds {
 		prev, exists := o.verdicts[vd.Key]
@@ -1295,6 +1382,9 @@ func (o *Orch) autoHarvestCredentials(_ context.Context, sess *session.Session, 
 		o.seenAutoSecrets[vd.Key] = true
 		o.verdicts[vd.Key] = vd
 		o.mu.Unlock()
+		o.stagMu.Lock()
+		o.markProgressLocked("credential")
+		o.stagMu.Unlock()
 		out = append(out, vd)
 		if o.cfg.OnVerdict != nil {
 			o.cfg.OnVerdict(vd)
@@ -1589,6 +1679,9 @@ func (o *Orch) runDeepExpansionCycle(ctx context.Context, workdir string, res *p
 	processedSeq := int64(0)
 	for r := 0; r < maxRounds; r++ {
 		if ctx.Err() != nil || (o.cfg.MaxRounds > 0 && res.Rounds >= o.cfg.MaxRounds) {
+			return
+		}
+		if o.stagnationStopRequested() {
 			return
 		}
 		stats := runOnePrompt(ctx, ag, prompt)

@@ -1478,6 +1478,15 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		maxDur = -1 // unlimited duration
 	}
 	polTail := findings.LoadPolicy(context.Background(), m.store).PromptBlock()
+	// Stagnation watchdog: no round/time cap; exit gracefully only after prolonged
+	// zero-progress or dead sandbox. Verification runs keep defaults short too.
+	ws := m.settings.Current(context.Background())
+	stagnationNoProgress := time.Duration(ws.Agents.StagnationNoProgressMin) * time.Minute
+	stagnationHardExit := time.Duration(ws.Agents.StagnationHardExitMin) * time.Minute
+	stagnationNudgeInterval := time.Duration(ws.Agents.StagnationNudgeMin) * time.Minute
+	sandboxStallTimeouts := ws.Agents.SandboxStallTimeouts
+	sandboxStallWindow := time.Duration(ws.Agents.SandboxStallWindowMin) * time.Minute
+	sandboxErrorBurst := ws.Agents.SandboxErrorBurst
 	orchCfg := orch.Config{
 		ExtraHelpers:    map[string]string{"orch-platform": orchPlatformHelper},
 		ExtraPromptTail: polTail + "\n\n" + platformPromptTail + "\n\n" + workerAutonomyPromptTail + "\n\n" + compliance.PromptBlock(),
@@ -1488,14 +1497,20 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 		MaxRounds:       maxRounds,
 		MaxDuration:     maxDur,
 		// Worker agents (fork scouts): unlimited concurrency & unlimited scout rounds by default.
-		MaxHypothesisAttempts: map[bool]int{true: 3, false: -1}[isVerification], // interactive verification bounded; deep runs unlimited
-		DeepLoop:              !isVerification,                                  // interactive verification exits after completing the requested test & reporting back to Bot
-		DeepExpansionRounds:   map[bool]int{true: 2, false: 8}[isVerification],
-		ForkMaxConcurrent:     0,
-		ForkMaxRounds:         0,
-		ForkTimeout:           0,
-		ContextTokenBudget:    contextBudget,
-		ModelMaxTokens:        modelMaxTokens,
+		MaxHypothesisAttempts:   map[bool]int{true: 3, false: -1}[isVerification], // interactive verification bounded; deep runs unlimited
+		DeepLoop:                !isVerification,                                  // interactive verification exits after completing the requested test & reporting back to Bot
+		DeepExpansionRounds:     map[bool]int{true: 2, false: 8}[isVerification],
+		ForkMaxConcurrent:       0,
+		ForkMaxRounds:           0,
+		ForkTimeout:             0,
+		ContextTokenBudget:      contextBudget,
+		ModelMaxTokens:          modelMaxTokens,
+		StagnationNoProgress:    stagnationNoProgress,
+		StagnationHardExit:      stagnationHardExit,
+		StagnationNudgeInterval: stagnationNudgeInterval,
+		SandboxStallTimeouts:    sandboxStallTimeouts,
+		SandboxStallWindow:      sandboxStallWindow,
+		SandboxErrorBurst:       sandboxErrorBurst,
 		HostSyncLedger: func(rel string, data []byte) bool {
 			clean := filepath.Clean(rel)
 			if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") || strings.Contains(clean, ".."+string(os.PathSeparator)) {
@@ -1567,9 +1582,24 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 				}
 			case "status":
 				// Persist deep-expansion status messages (not noisy per-step status)
-				if strings.Contains(ev.Message, "深度") {
-					m.emitEvent(r.ID, &store.Event{Kind: "status", Text: ev.Message, Data: map[string]any{"round": ev.Round, "is_deep": true}})
+				if strings.Contains(ev.Message, "深度") || (ev.Data != nil && ev.Data["graceful"] == true) {
+					data := map[string]any{"round": ev.Round, "is_deep": true}
+					if ev.Data != nil {
+						for k, v := range ev.Data {
+							data[k] = v
+						}
+					}
+					m.emitEvent(r.ID, &store.Event{Kind: "status", Text: ev.Message, Data: data})
 				}
+			case "stagnation":
+				// Watchdog soft nudge: tell the supervising Bot so it can steer a
+				// new direction or wrap up before the hard graceful-exit threshold.
+				txt := ev.Message
+				if len([]rune(txt)) > 1000 {
+					txt = string([]rune(txt)[:1000]) + "…"
+				}
+				m.emitEvent(r.ID, &store.Event{Kind: "status", Text: txt, Data: map[string]any{"round": ev.Round, "stagnation": true}})
+				m.forwardMessageToBot(r.ID, r.BotID, r.OriginChatID, "stagnation", txt, map[string]any{"round": ev.Round})
 			}
 		},
 		OnVerdict: func(v orch.Verdict) {
@@ -1711,6 +1741,12 @@ func (m *Manager) execute(runCtx context.Context, runID string) {
 	case stopReason == "max_rounds":
 		finalStatus = store.RunStatusStopped
 		errMsg = "达到最大轮数上限"
+	case stopReason == "stagnation":
+		finalStatus = store.RunStatusStopped
+		errMsg = "长期无新进展，看门狗优雅退出释放并发槽位（可重新指派方向后继续）"
+	case stopReason == "sandbox_stalled":
+		finalStatus = store.RunStatusStopped
+		errMsg = "沙箱连续超时或后端不可用，看门狗优雅退出（已保留账本与证据）"
 	case strings.HasPrefix(stopReason, "error:") || strings.HasPrefix(stopReason, "backend_init_error:"):
 		finalStatus = store.RunStatusError
 		errMsg = stopReason

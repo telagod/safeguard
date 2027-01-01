@@ -43,25 +43,26 @@ type DepthCounts struct {
 
 // RunDepth is returned by GET /api/runs/{id}/depth and embedded in cards.
 type RunDepth struct {
-	RunID                  string            `json:"run_id"`
-	Status                 string            `json:"status"`
-	Phase                  string            `json:"phase"` // queued | init | exploit | expansion | done
-	ExpansionCycle         int               `json:"expansion_cycle"`
-	CurrentHypothesisID    string            `json:"current_hypothesis_id,omitempty"`
-	CurrentHypothesis      string            `json:"current_hypothesis,omitempty"` // UI contract field: title
-	CurrentHypothesisTitle string            `json:"current_hypothesis_title,omitempty"`
-	IsCVEFocused           bool              `json:"is_cve_focused"`
-	QueueBlockedReason     string            `json:"queue_blocked_reason,omitempty"`
-	MaxRounds              int               `json:"max_rounds"`
-	MaxDurationSec         int               `json:"max_duration_sec"`
-	Rounds                 int               `json:"rounds"`
-	TokensUsed             int64             `json:"tokens_used"`
-	Restarts               int               `json:"restarts"`
-	Counts                 DepthCounts       `json:"counts"`
-	Hypotheses             []*HypothesisView `json:"hypotheses"`
-	DeadEnds               []string          `json:"dead_ends"`
-	Forks                  []ForkSnapshot    `json:"forks"`
-	UpdatedAt              time.Time         `json:"updated_at"`
+	RunID                  string                `json:"run_id"`
+	Status                 string                `json:"status"`
+	Phase                  string                `json:"phase"` // queued | init | exploit | expansion | done
+	ExpansionCycle         int                   `json:"expansion_cycle"`
+	CurrentHypothesisID    string                `json:"current_hypothesis_id,omitempty"`
+	CurrentHypothesis      string                `json:"current_hypothesis,omitempty"` // UI contract field: title
+	CurrentHypothesisTitle string                `json:"current_hypothesis_title,omitempty"`
+	IsCVEFocused           bool                  `json:"is_cve_focused"`
+	QueueBlockedReason     string                `json:"queue_blocked_reason,omitempty"`
+	MaxRounds              int                   `json:"max_rounds"`
+	MaxDurationSec         int                   `json:"max_duration_sec"`
+	Rounds                 int                   `json:"rounds"`
+	TokensUsed             int64                 `json:"tokens_used"`
+	Restarts               int                   `json:"restarts"`
+	Counts                 DepthCounts           `json:"counts"`
+	Hypotheses             []*HypothesisView     `json:"hypotheses"`
+	DeadEnds               []string              `json:"dead_ends"`
+	Forks                  []ForkSnapshot        `json:"forks"`
+	Stagnation             *orch.StagnationState `json:"stagnation,omitempty"`
+	UpdatedAt              time.Time             `json:"updated_at"`
 }
 
 // runDepthLive tracks per-run in-memory live depth telemetry fed by OnEvent.
@@ -196,6 +197,8 @@ func (m *Manager) RunDepthFor(ctx context.Context, r *store.Run) *RunDepth {
 				hyps = rawHyps
 				deadEnds = rawDead
 			}
+			ss := o.StagnationSnapshot()
+			out.Stagnation = &ss
 			aid, cyc, fks := o.SnapshotRuntimeInfo()
 			activeID = aid
 			expansionCycle = cyc
