@@ -184,6 +184,9 @@ func New(s *Server) http.Handler {
 
 	// Loot triage
 	mux.HandleFunc("GET /api/loot", s.handleListLoot)
+	mux.HandleFunc("GET /api/loot/export", s.handleExportLoot)
+	mux.HandleFunc("POST /api/loot/batch", s.handleBatchPatchLoot)
+	mux.HandleFunc("GET /api/loot/{id}", s.handleGetLoot)
 	mux.HandleFunc("PATCH /api/loot/{id}", s.handlePatchLoot)
 	mux.HandleFunc("GET /api/findings/policy", s.handleGetFindingsPolicy)
 	mux.HandleFunc("PUT /api/findings/policy", s.handlePutFindingsPolicy)

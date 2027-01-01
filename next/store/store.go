@@ -688,6 +688,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.migrateHypothesisRegistry(ctx); err != nil {
 		return fmt.Errorf("v2 hypothesis registry migrate: %w", err)
 	}
+	if err := MigrateLootAdvancedQueryIndexes(ctx, s); err != nil {
+		return fmt.Errorf("v2 loot query indexes migrate: %w", err)
+	}
 	return nil
 }
 
