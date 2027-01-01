@@ -76,6 +76,7 @@ func (s *Store) InsertLLMUsage(ctx context.Context, u *LLMUsage) error {
 // UsageSummary is one aggregated bucket (by day, profile or model).
 type UsageSummary struct {
 	Day              string  `json:"day,omitempty"`
+	RunID            string  `json:"run_id,omitempty"`
 	ProfileID        int64   `json:"profile_id,omitempty"`
 	ProfileName      string  `json:"profile_name,omitempty"`
 	Model            string  `json:"model,omitempty"`
@@ -223,10 +224,9 @@ func (s *Store) UsageByRun(ctx context.Context, days int) ([]UsageSummary, error
 	var out []UsageSummary
 	for rows.Next() {
 		var x UsageSummary
-		if err := rows.Scan(&x.ProfileName, &x.Calls, &x.Errors, &x.InputTokens, &x.OutputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.CostEUR, &x.AvgLatencyMS); err != nil {
+		if err := rows.Scan(&x.RunID, &x.Calls, &x.Errors, &x.InputTokens, &x.OutputTokens, &x.CacheReadTokens, &x.CacheWriteTokens, &x.CostEUR, &x.AvgLatencyMS); err != nil {
 			return nil, err
 		}
-		// ProfileName field carries the run id for this grouping.
 		out = append(out, x)
 	}
 	return out, rows.Err()
